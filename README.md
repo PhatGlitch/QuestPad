@@ -1,5 +1,8 @@
 # QuestPad — Real-Time Azeroth GPS, Quest Companion & Dungeon Atlas
 
+[![Install on CurseForge](https://img.shields.io/badge/CurseForge-Install%20QuestPad-F16436?style=for-the-badge&logo=curseforge&logoColor=white)](https://www.curseforge.com/projects/1840923)
+[![WoW: Forever 1.60.1](https://img.shields.io/badge/WoW%3A%20Forever-1.60.1-2B6CB0?style=for-the-badge)](https://github.com/PhatGlitch/QuestPad/releases/latest)
+
 > **Built for World of Warcraft: Forever (`1.60.1` / Interface `16001`)**  
 > **Controller-First (PlayStation & Xbox) • Full Mouse & Keyboard Support • Zero Combat Taint**
 
@@ -9,20 +12,28 @@ Whether you're playing from the couch with a **DualSense / Xbox controller** or 
 
 ---
 
-## Quick Download & Install
+## Install
 
-1. **Download QuestPad:**
-   - **CurseForge (1-Click App Install):** [**Download QuestPad on CurseForge**](https://www.curseforge.com/wow/addons/questpad) *(automatically installs required `QuestieDB`!)*
-   - **Direct GitHub ZIP (Ready-to-Extract):** [**QuestPad-v1.0.0.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.0.zip) *(or browse all versions on [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*
-   - If installing manually from ZIP, extract straight into your WoW: Forever AddOns folder so the final path is:
-     ```text
-     World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc
-     ```
-2. **Install Required Dependency — Standalone [QuestieDB](https://www.curseforge.com/wow/addons/questiedb) *(Database Only!)*:**  
-   QuestPad requires standalone **QuestieDB** for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, dungeon quest matching, and available `!` quest pickups. **You do NOT need to install the full Questie addon** — QuestPad queries `QuestieDB` (`LibQuestieDB-1.0`) directly at runtime and never bundles any QuestieDB files:
-   - **CurseForge (Standalone QuestieDB):** [Download QuestieDB on CurseForge](https://www.curseforge.com/wow/addons/questiedb) *(installed automatically if you use the CurseForge App!)*
-   - **Direct Download (WoW: Forever ZIP):** [QuestieDB-1.1.7-Forever.zip](https://github.com/Questie/QuestieDB/releases/download/v1.1.7/QuestieDB-1.1.7-Forever.zip) *(or grab the newest `*-Forever.zip` from [QuestieDB Latest Releases](https://github.com/Questie/QuestieDB/releases/latest) — do **not** download GitHub's "Source code" archive)*
-3. Log in and **talk to any Flight Master once per continent** so QuestPad can sync your character's exact unlocked flight paths!
+### Recommended: CurseForge App (1-Click Install & Auto-Updates)
+
+1. Open [**QuestPad on CurseForge**](https://www.curseforge.com/projects/1840923) and click **Install** (with the CurseForge App).
+   - Automatically installs the required standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** database *(no full Questie addon needed!)* and keeps QuestPad updated automatically.
+2. Log in to **WoW: Forever** and **talk to any Flight Master once per continent** so QuestPad can sync your character's exact unlocked flight paths!
+
+<details>
+<summary><strong>Alternative: Manual ZIP Install (GitHub Releases)</strong></summary>
+
+1. Download the latest ready-to-extract release ZIP: [**QuestPad-v1.0.0.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.0.zip) *(or browse [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*.
+2. Extract into your WoW: Forever AddOns folder so the path is:
+   ```text
+   World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc
+   ```
+3. Install standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** *(database only — QuestPad queries `LibQuestieDB-1.0` at runtime and never bundles QuestieDB files)*:
+   - **CurseForge:** [Download QuestieDB](https://www.curseforge.com/wow/addons/questiedb)
+   - **Direct ZIP (WoW: Forever):** [QuestieDB-1.1.7-Forever.zip](https://github.com/Questie/QuestieDB/releases/download/v1.1.7/QuestieDB-1.1.7-Forever.zip) *(or grab the newest `*-Forever.zip` from [QuestieDB Releases](https://github.com/Questie/QuestieDB/releases/latest) — do **not** download GitHub's "Source code" archive)*.
+4. Log in and **talk to any Flight Master once per continent** to sync your unlocked flight paths.
+
+</details>
 
 ---
 
