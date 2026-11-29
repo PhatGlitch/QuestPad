@@ -9,6 +9,21 @@ Whether you're playing from the couch with a **DualSense / Xbox controller** or 
 
 ---
 
+## Quick Download & Install
+
+1. **Download QuestPad (Ready-to-Extract ZIP):**
+   - **Direct Download:** [**QuestPad-v1.0.0.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.0.zip) *(or browse all versions on [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*
+   - Extract the ZIP straight into your WoW: Forever AddOns folder so the final path is:
+     ```text
+     World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc
+     ```
+2. *(Strongly Recommended — Database Only!)* Install standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, and available `!` quest pickups. **You do NOT need to install the full Questie addon** — QuestPad queries `QuestieDB` (`LibQuestieDB-1.0`) directly at runtime and never bundles any QuestieDB files:
+   - **CurseForge (Standalone QuestieDB):** [Download QuestieDB on CurseForge](https://www.curseforge.com/wow/addons/questiedb)
+   - **Direct Download (WoW: Forever ZIP):** [QuestieDB-1.1.7-Forever.zip](https://github.com/Questie/QuestieDB/releases/download/v1.1.7/QuestieDB-1.1.7-Forever.zip) *(or grab the newest `*-Forever.zip` from [QuestieDB Latest Releases](https://github.com/Questie/QuestieDB/releases/latest) — do **not** download GitHub's "Source code" archive)*
+3. Log in and **talk to any Flight Master once per continent** so QuestPad can sync your character's exact unlocked flight paths!
+
+---
+
 ## Highlights at a Glance
 
 ### 1. Real-Time Multimodal Azeroth GPS (`Safe` vs. `Fast`)
@@ -90,21 +105,6 @@ QuestPad's GPS doesn't just know the map — it understands your quests:
 | `/qpad sparkles` | Toggle persistent Quest Loot Sparkles |
 | `/qpad unpin` | Clear pinned quest/waypoint and return to auto-closest objective |
 | `/qpad reset` | Reset HUD window positions |
-
----
-
-## Installation
-
-1. **Download QuestPad (Ready-to-Extract ZIP):**
-   - **Direct Download:** [**QuestPad-v1.0.0.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.0.zip) *(or browse all versions on [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*
-   - Extract the ZIP straight into your WoW: Forever AddOns folder so the final path is:
-     ```text
-     World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc
-     ```
-2. *(Strongly Recommended — Database Only!)* Install standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, and available `!` quest pickups. **You do NOT need to install the full Questie addon** — QuestPad queries `QuestieDB` (`LibQuestieDB-1.0`) directly at runtime and never bundles any QuestieDB files:
-   - **CurseForge (Standalone QuestieDB):** [Download QuestieDB on CurseForge](https://www.curseforge.com/wow/addons/questiedb)
-   - **Direct Download (WoW: Forever ZIP):** [QuestieDB-1.1.7-Forever.zip](https://github.com/Questie/QuestieDB/releases/download/v1.1.7/QuestieDB-1.1.7-Forever.zip) *(or grab the newest `*-Forever.zip` from [QuestieDB Latest Releases](https://github.com/Questie/QuestieDB/releases/latest) — do **not** download GitHub's "Source code" archive)*
-3. Log in and **talk to any Flight Master once per continent** so QuestPad can sync your character's exact unlocked flight paths!
 
 ---
 
