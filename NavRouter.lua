@@ -313,6 +313,12 @@ local taxiTipShown = {}
 
 local function GetKnownTaxiSet()
     if not ns.charDb then return nil, 0 end
+    -- One-time cleanup of v1 syncs that accidentally included Blizzard's "DISTANT" (undiscovered/locked) nodes!
+    if (ns.charDb.taxiSyncVer or 0) < 2 then
+        ns.charDb.knownTaxiNodes = {}
+        ns.charDb.taxiSyncedContinents = {}
+        ns.charDb.taxiSyncVer = 2
+    end
     ns.charDb.knownTaxiNodes = ns.charDb.knownTaxiNodes or {}
     ns.charDb.taxiSyncedContinents = ns.charDb.taxiSyncedContinents or {}
     local count = 0
@@ -365,8 +371,8 @@ local function SyncKnownTaxiNodesFromMap()
         for i = 1, num do
             local okT, nType = pcall(TaxiNodeGetType, i)
             local tStr = okT and ns.SafeString(nType, "NONE") or "NONE"
-            -- CURRENT, REACHABLE, and DISTANT are all unlocked flight masters on this continent!
-            if tStr == "CURRENT" or tStr == "REACHABLE" or tStr == "DISTANT" then
+            -- STRICTLY CURRENT and REACHABLE only! ("DISTANT" / "NONE" are undiscovered/locked flight masters!)
+            if tStr == "CURRENT" or tStr == "REACHABLE" then
                 local okName, rawName = pcall(TaxiNodeName, i)
                 local nm = okName and NormTaxiName(ns.SafeString(rawName, "")) or ""
                 local matchedId = (nm ~= "") and nameLookup[nm] or nil
@@ -433,6 +439,7 @@ local function SyncKnownTaxiNodesFromMap()
         end
         local firstSync = not ns.charDb.taxiSyncedContinents[pCont]
         ns.charDb.taxiSyncedContinents[pCont] = true
+        ns.charDb.taxiSyncVer = 2
         if firstSync or newContCount ~= prevContCount then
             ns.Print(string.format("Synced |cff00ff96%d|r unlocked Flight Master%s on |cff4fd1ff%s|r! GPS routes now match your unlocked flight paths.",
                 newContCount, (newContCount == 1) and "" or "s", ContinentDisplayName(pCont)))
@@ -1621,6 +1628,15 @@ local function BuildStepSummary(route, pCont, px, py)
     local totalLegs = #route.legs
     local accentHex = (route.mode == "SAFE") and "|cff00ff96" or "|cffffd100"
     local stepPrefix = (totalLegs > 1) and string.format("%s%d/%d|r ", accentHex, activeLegIdx, totalLegs) or (accentHex .. "»|r ")
+    if curLeg.kind == "WALK" and curLeg.points then
+        local curPt = curLeg.points[bestWalkPtIdx] or curLeg.points[1]
+        if curPt and (curPt.danger or 0) >= 2 then
+            local dTag = curPt.dangerHostile and "Hostile!" or ("Lv" .. tostring(curPt.dangerLv or "?") .. "+!")
+            stepPrefix = "|cffff3838[" .. dTag .. "]|r " .. stepPrefix
+        elseif curPt and (curPt.danger or 0) == 1 then
+            stepPrefix = "|cffff9428[Lv" .. tostring(curPt.dangerLv or "?") .. "+]|r " .. stepPrefix
+        end
+    end
 
     local steerX, steerY, steerMap = route.goalX, route.goalY, route.goalMap
     local stepText = ""
@@ -1800,6 +1816,32 @@ local function AnnotateWalkLegLocations(route, destLocKind, destUiMapId)
     local gx, gy = route.goalX, route.goalY
     local fadeStart = (destLocKind == "DUNGEON") and 165.0 or 150.0
     local solidEnd  = (destLocKind == "DUNGEON") and 50.0 or 45.0
+    local playerLv = GetPlayerLevelSafe()
+    local playerFac = GetPlayerFaction()
+    local T = ns.NavTransit
+    local maxDanger = 0
+    local maxDangerLv = 0
+    local hasHostileDanger = false
+
+    -- Helper: check if world point sits inside a hostile single-faction town (<= 95 yd from enemy Flight Master)
+    local function IsNearEnemyTown(contId, wx, wy)
+        if not (playerFac and T and T.taxiNodes) then return false end
+        for _, tn in pairs(T.taxiNodes) do
+            if tn.map == contId and tn.faction and tn.faction ~= playerFac then
+                local nm = NormTaxiName(tn.name)
+                if nm ~= "booty bay" and nm ~= "gadgetzan" and nm ~= "everlook"
+                    and nm ~= "cenarion hold" and nm ~= "lights hope chapel"
+                    and nm ~= "thorium point" and nm ~= "moonglade" and nm ~= "ratchet" then
+                    local dx = wx - tn.x
+                    local dy = wy - tn.y
+                    if (dx * dx + dy * dy) <= 105 * 105 then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
 
     for li = 1, #route.legs do
         local lg = route.legs[li]
@@ -1838,11 +1880,30 @@ local function AnnotateWalkLegLocations(route, destLocKind, destUiMapId)
                     end
                 end
 
+                -- 3) High-level / Hostile Danger Zone classification ("IRL GPS Construction/Hazard" stripes!)
+                local zMinLv, zFac = ClassifyWorldPoint(lg.map, pt.x, pt.y)
+                local hostileTown = (zFac and playerFac and zFac ~= playerFac) or IsNearEnemyTown(lg.map, pt.x, pt.y)
+                local dLevel = 0
+                if hostileTown or (zMinLv and zMinLv >= playerLv + 6) then
+                    dLevel = 2 -- Red/Skull danger or Hostile guards!
+                elseif zMinLv and zMinLv >= playerLv + 3 then
+                    dLevel = 1 -- Caution: Orange-level zone!
+                end
+                if dLevel > maxDanger then maxDanger = dLevel end
+                if zMinLv and zMinLv > maxDangerLv and dLevel >= 1 then maxDangerLv = zMinLv end
+                if hostileTown then hasHostileDanger = true end
+
                 pt.locKind = lk
                 pt.locBlend = lb
+                pt.danger = dLevel
+                pt.dangerLv = zMinLv or 0
+                pt.dangerHostile = hostileTown
             end
         end
     end
+    route.maxDanger = maxDanger
+    route.maxDangerLv = maxDangerLv
+    route.hasHostileDanger = hasHostileDanger
 end
 
 -- Evaluate personal / party-portal / Hearthstone / Astral Recall shortcuts as ALTERNATE suggestions
@@ -2013,6 +2074,100 @@ local function BuildAlternateAreaBranches(route, pCont, px, py, gCont, gx, gy, t
     end
 end
 
+-- Resolve a curated QuestNavGuides multi-step guide (e.g. Cozy Sleeping Bag wall climbs & dam drops)
+local function ResolveCuratedGuideSteps(target, pCont, px, py)
+    if not (ns.QuestNavGuides and ns.QuestNavGuides.GetGuide) then return nil end
+    if not target or target.isComplete or target.isWaypointPin then return nil end
+    local cleanTitle = target.title
+    if target.isParty and type(cleanTitle) == "string" then
+        cleanTitle = string.gsub(cleanTitle, "^[^:]+:%s*", "")
+    end
+    local guide = ns.QuestNavGuides.GetGuide(target.questId, cleanTitle, GetPlayerFaction(), target.uiMapId)
+    if not guide or not guide.steps or #guide.steps == 0 then return nil end
+
+    local resolved = {}
+    for i = 1, #guide.steps do
+        local st = guide.steps[i]
+        local c, wx, wy = NavRouter.MapPosToWorld(st.map, st.x, st.y)
+        if c and wx and wy then
+            resolved[#resolved + 1] = {
+                idx = i,
+                cont = c,
+                x = wx,
+                y = wy,
+                map = st.map,
+                kind = st.kind or "TRAIL",
+                tip = st.tip or "",
+            }
+        end
+    end
+    if #resolved == 0 then return nil end
+
+    -- Pick active step: advance cleanly if player already reached step k (<= 22 yd) or is already right beside a later step!
+    local activeStep = 1
+    for i = 1, #resolved - 1 do
+        local curS = resolved[i]
+        local nxtS = resolved[i + 1]
+        if curS.cont == pCont then
+            local dCur = math.sqrt((px - curS.x) ^ 2 + (py - curS.y) ^ 2)
+            if dCur <= 22 then
+                activeStep = i + 1
+            elseif nxtS.cont == pCont then
+                local dNxt = math.sqrt((px - nxtS.x) ^ 2 + (py - nxtS.y) ^ 2)
+                if dNxt < dCur and dNxt <= 75 then
+                    activeStep = i + 1
+                end
+            end
+        end
+    end
+
+    return {
+        chain = guide.chain,
+        steps = resolved,
+        activeStep = activeStep,
+    }
+end
+
+-- Build automatic Escort Quest path overlay from runtime QuestieDB (exact npc.waypoints or road from Escort Start -> Finish!)
+local function BuildEscortPathOverlay(route, target)
+    if not route or not target or target.isComplete or target.isWaypointPin or not target.questId then return end
+    route.escortOverlay = nil
+    local isEscort = target.isEscort or (ns.QuestData and ns.QuestData.IsEscortQuest and ns.QuestData.IsEscortQuest(target.questId))
+    if not isEscort then return end
+    if not (ns.QuestData and ns.QuestData.GetEscortPath) then return end
+
+    local ep = ns.QuestData.GetEscortPath(target.questId)
+    if not ep then return end
+
+    if ep.kind == "WAYPOINTS" and ep.points and #ep.points >= 2 then
+        route.escortOverlay = {
+            map = ep.map,
+            points = ep.points,
+            npcName = ep.npcName or "Escort",
+        }
+    elseif ep.kind == "ENDPOINTS" and ep.startX and ep.endX then
+        local escRoute = RunAStar(ep.map, ep.startX, ep.startY, ep.map, ep.endX, ep.endY, "SAFE")
+        if escRoute and escRoute.legs then
+            local pts = {}
+            for li = 1, #escRoute.legs do
+                local lg = escRoute.legs[li]
+                if lg.kind == "WALK" and lg.map == ep.map and lg.points then
+                    for pi = 1, #lg.points do
+                        pts[#pts + 1] = lg.points[pi]
+                    end
+                end
+            end
+            if #pts >= 2 then
+                route.escortOverlay = {
+                    map = ep.map,
+                    points = pts,
+                    npcName = ep.npcName or "Escort",
+                }
+            end
+        end
+    end
+end
+
 function NavRouter.GetActiveRoute(playerPos, target)
     if not NavRouter.IsEnabled() or not playerPos or not target then
         return nil
@@ -2027,10 +2182,22 @@ function NavRouter.GetActiveRoute(playerPos, target)
         return nil
     end
 
+    -- Check for curated quest-aware step guide (e.g. Cozy Sleeping Bag wall climbs, dam drops, hidden trails!)
+    local guideInfo = ResolveCuratedGuideSteps(target, pCont, px, py)
+    local guideStepIdx = 0
+    if guideInfo then
+        guideStepIdx = guideInfo.activeStep
+        local activeSt = guideInfo.steps[guideStepIdx]
+        if activeSt then
+            gCont, gx, gy = activeSt.cont, activeSt.x, activeSt.y
+        end
+    end
+
     local mode = NavRouter.GetMode()
     local destLocKind = ResolveTargetLocKind(target)
     local now = (type(GetTime) == "function") and GetTime() or 0
-    local destKey = string.format("%s:%s:%d:%d:%d", mode, destLocKind or "OUT", gCont, math.floor(gx / 8), math.floor(gy / 8))
+    local destKey = string.format("%s:%s:%d:%d:%d:%d:%d",
+        mode, destLocKind or "OUT", target.questId or 0, guideStepIdx, gCont, math.floor(gx / 8), math.floor(gy / 8))
 
     local needRecalc = (not cachedRoute) or (cachedKey ~= destKey)
     if not needRecalc and cachedRoute then
@@ -2062,7 +2229,35 @@ function NavRouter.GetActiveRoute(playerPos, target)
             AnnotateWalkLegLocations(cachedRoute, destLocKind, target.uiMapId)
             BuildStepSummary(cachedRoute, pCont, px, py)
             EvaluateAlternateShortcuts(cachedRoute, pCont, px, py, gCont, gx, gy, mode)
-            BuildAlternateAreaBranches(cachedRoute, pCont, px, py, gCont, gx, gy, target, mode)
+            if guideInfo then
+                cachedRoute.guideOverlay = guideInfo
+            else
+                BuildAlternateAreaBranches(cachedRoute, pCont, px, py, gCont, gx, gy, target, mode)
+                BuildEscortPathOverlay(cachedRoute, target)
+                if target.questId and ns.QuestData and ns.QuestData.GetQuestExtraStepHint then
+                    cachedRoute.extraStepHint = ns.QuestData.GetQuestExtraStepHint(target.questId)
+                end
+            end
+        end
+    end
+
+    -- Apply live curated guide callout on the Compass GPS strip when approaching the trick/parkour step (<= 220 yd)!
+    if cachedRoute and cachedRoute.guideOverlay then
+        local gInf = cachedRoute.guideOverlay
+        local st = gInf.steps[gInf.activeStep]
+        if st and st.tip and st.tip ~= "" then
+            cachedRoute.guideActiveTip = st.tip
+            cachedRoute.guideActiveKind = st.kind
+            if pCont == st.cont then
+                local dSt = math.sqrt((px - st.x) ^ 2 + (py - st.y) ^ 2)
+                if dSt <= 220 then
+                    local kTag = (st.kind == "CLIMB" and "|cfff06cffClimb|r")
+                        or (st.kind == "JUMP" and "|cffffb84dJump|r")
+                        or (st.kind == "INTERACT" and "|cff00ff96Click|r")
+                        or "|cffd2a4ffTrail|r"
+                    cachedRoute.stepText = string.format("%s %s (%d yd)", kTag, st.tip, math.floor(dSt + 0.5))
+                end
+            end
         end
     end
 
@@ -2093,6 +2288,7 @@ function NavRouter.GetMinimapPolyline(playerPos)
         local firstNext = leg.points[startPt]
         local pLocKind = firstNext and firstNext.locKind or nil
         local pLocBlend = firstNext and firstNext.locBlend or 0.0
+        local pDanger = firstNext and firstNext.danger or 0
         if playerIndoors then
             if destLocKind == "CAVE" then
                 pLocKind = "CAVE"; pLocBlend = 1.0
@@ -2100,11 +2296,11 @@ function NavRouter.GetMinimapPolyline(playerPos)
                 pLocKind = "INDOORS"; pLocBlend = 0.85
             end
         end
-        pts[1] = { x = px, y = py, locKind = pLocKind, locBlend = pLocBlend }
+        pts[1] = { x = px, y = py, locKind = pLocKind, locBlend = pLocBlend, danger = pDanger }
         for i = startPt, #leg.points do
             local lp = leg.points[i]
             if playerIndoors and destLocKind == "CAVE" and (lp.locBlend or 0) < 1.0 then
-                pts[#pts + 1] = { x = lp.x, y = lp.y, locKind = "CAVE", locBlend = 1.0 }
+                pts[#pts + 1] = { x = lp.x, y = lp.y, locKind = "CAVE", locBlend = 1.0, danger = lp.danger or 0 }
             else
                 pts[#pts + 1] = lp
             end
@@ -2122,7 +2318,7 @@ function NavRouter.GetMinimapPolyline(playerPos)
 
     if #pts < 2 then return nil end
 
-    -- Also gather any nearby alternate spawn-area branch polylines on this continent
+    -- Also gather any nearby alternate spawn-area branch polylines, escort path, or curated quest guide trail
     local branchPolylines = nil
     if cachedRoute.altBranches and #cachedRoute.altBranches > 0 then
         for bi = 1, #cachedRoute.altBranches do
@@ -2145,9 +2341,40 @@ function NavRouter.GetMinimapPolyline(playerPos)
                 end
                 if anyNear and #bpts >= 2 then
                     branchPolylines = branchPolylines or {}
-                    branchPolylines[#branchPolylines + 1] = bpts
+                    branchPolylines[#branchPolylines + 1] = { kind = "BRANCH", points = bpts }
                 end
             end
+        end
+    end
+
+    -- Automatic Escort Path ribbon on Minimap!
+    if cachedRoute.escortOverlay and cachedRoute.escortOverlay.map == pCont and cachedRoute.escortOverlay.points then
+        local ePts = cachedRoute.escortOverlay.points
+        local anyNear = false
+        for pi = 1, #ePts do
+            local dx = ePts[pi].x - px
+            local dy = ePts[pi].y - py
+            if (dx * dx + dy * dy) <= 680 * 680 then anyNear = true; break end
+        end
+        if anyNear and #ePts >= 2 then
+            branchPolylines = branchPolylines or {}
+            branchPolylines[#branchPolylines + 1] = { kind = "ESCORT", points = ePts }
+        end
+    end
+
+    -- Curated Guide step trail on Minimap (e.g. Cozy Sleeping Bag wall climb -> tower -> satchel)!
+    if cachedRoute.guideOverlay and cachedRoute.guideOverlay.steps and #cachedRoute.guideOverlay.steps >= 2 then
+        local gPts = {}
+        local gInf = cachedRoute.guideOverlay
+        for si = gInf.activeStep, #gInf.steps do
+            local st = gInf.steps[si]
+            if st.cont == pCont then
+                gPts[#gPts + 1] = { x = st.x, y = st.y }
+            end
+        end
+        if #gPts >= 2 then
+            branchPolylines = branchPolylines or {}
+            branchPolylines[#branchPolylines + 1] = { kind = "GUIDE", points = gPts }
         end
     end
 
@@ -2211,7 +2438,7 @@ function NavRouter.GetWorldMapSegments(viewUiMapId)
     local activeIdx = cachedRoute.activeLegIdx or 1
     local pCont, px, py = NavRouter.GetPlayerWorldPos()
 
-    local function PushClippedSeg(x1, y1, x2, y2, kind, locKind, locBlend, isBranch)
+    local function PushClippedSeg(x1, y1, x2, y2, kind, locKind, locBlend, isBranch, danger)
         if not (x1 and y1 and x2 and y2) then return end
         local cx1, cy1, cx2, cy2 = ClipSegmentToUnitBox(x1, y1, x2, y2)
         if cx1 then
@@ -2222,13 +2449,19 @@ function NavRouter.GetWorldMapSegments(viewUiMapId)
                 locKind = locKind,
                 locBlend = locBlend or 0.0,
                 isBranch = isBranch and true or false,
+                danger = danger or 0,
             }
         end
     end
 
-    local function PushStop(mx, my, kind)
+    local function PushStop(mx, my, kind, title, detail)
         if mx and my and mx >= 0.005 and mx <= 0.995 and my >= 0.005 and my <= 0.995 then
-            stops[#stops + 1] = { x = mx, y = my, kind = kind }
+            stops[#stops + 1] = {
+                x = mx, y = my,
+                kind = kind,
+                title = title,
+                detail = detail,
+            }
         end
     end
 
@@ -2282,7 +2515,7 @@ function NavRouter.GetWorldMapSegments(viewUiMapId)
         local lg = cachedRoute.legs[li]
         if lg.kind == "WALK" and lg.points then
             local prevMx, prevMy = nil, nil
-            local prevLk, prevLb = nil, 0.0
+            local prevLk, prevLb, prevDanger = nil, 0.0, 0
             local startPt = 1
             if li == activeIdx then
                 startPt = cachedRoute.activeWalkPtIdx or 1
@@ -2291,6 +2524,7 @@ function NavRouter.GetWorldMapSegments(viewUiMapId)
                     local firstNext = lg.points[startPt]
                     prevLk = firstNext and firstNext.locKind or nil
                     prevLb = firstNext and firstNext.locBlend or 0.0
+                    prevDanger = firstNext and firstNext.danger or 0
                     if playerIndoors then
                         if destLocKind == "CAVE" then
                             prevLk = "CAVE"; prevLb = 1.0
@@ -2306,34 +2540,38 @@ function NavRouter.GetWorldMapSegments(viewUiMapId)
                 local mx, my = NavRouter.WorldToMapPos(lg.map, pt.x, pt.y, viewUiMapId)
                 local curLk = pt.locKind
                 local curLb = pt.locBlend or 0.0
+                local curDanger = pt.danger or 0
                 if playerIndoors and destLocKind == "CAVE" and li == activeIdx then
                     curLk = "CAVE"; curLb = 1.0
                 end
                 if mx and my then
                     if prevMx and prevMy then
                         local d2 = (mx - prevMx) * (mx - prevMx) + (my - prevMy) * (my - prevMy)
-                        if d2 >= minStep2 or pi == totalPts or curLk ~= prevLk then
+                        if d2 >= minStep2 or pi == totalPts or curLk ~= prevLk or curDanger ~= prevDanger then
                             local segLk = curLk or prevLk
                             local segLb = (prevLb + curLb) * 0.5
-                            PushClippedSeg(prevMx, prevMy, mx, my, "WALK", segLk, segLb)
+                            local segDanger = math.max(prevDanger, curDanger)
+                            PushClippedSeg(prevMx, prevMy, mx, my, "WALK", segLk, segLb, false, segDanger)
                             prevMx, prevMy = mx, my
-                            prevLk, prevLb = curLk, curLb
+                            prevLk, prevLb, prevDanger = curLk, curLb, curDanger
                         end
                     else
                         prevMx, prevMy = mx, my
-                        prevLk, prevLb = curLk, curLb
+                        prevLk, prevLb, prevDanger = curLk, curLb, curDanger
                     end
                 else
                     prevMx, prevMy = nil, nil
-                    prevLk, prevLb = nil, 0.0
+                    prevLk, prevLb, prevDanger = nil, 0.0, 0
                 end
             end
         elseif lg.kind == "FLIGHT" then
             local x1, y1 = NavRouter.WorldToMapPos(lg.map, lg.fromX, lg.fromY, viewUiMapId)
             local x2, y2 = NavRouter.WorldToMapPos(lg.map, lg.toX, lg.toY, viewUiMapId)
+            local fInfo = string.format("Fly: %s > %s (~%s)",
+                ShortPlaceName(lg.fromName or "?"), ShortPlaceName(lg.toName or "?"), FormatEta(lg.sec or 60))
             PushClippedSeg(x1, y1, x2, y2, "FLIGHT")
-            PushStop(x1, y1, "FLIGHT")
-            PushStop(x2, y2, "FLIGHT")
+            PushStop(x1, y1, "FLIGHT", "Flight Master: " .. tostring(lg.fromName or "Depart"), fInfo)
+            PushStop(x2, y2, "FLIGHT", "Flight Landing: " .. tostring(lg.toName or "Arrive"), fInfo)
         elseif lg.kind == "TRAM" or lg.kind == "PORTAL" or lg.kind == "BOAT" or lg.kind == "ZEPPELIN" then
             local x1, y1 = NavRouter.WorldToMapPos(lg.fromMap, lg.fromX, lg.fromY, viewUiMapId)
             local x2, y2 = NavRouter.WorldToMapPos(lg.toMap, lg.toX, lg.toY, viewUiMapId)
@@ -2341,10 +2579,70 @@ function NavRouter.GetWorldMapSegments(viewUiMapId)
             if x1 and y1 and x2 and y2 then
                 PushClippedSeg(x1, y1, x2, y2, lg.kind)
             end
-            PushStop(x1, y1, lg.kind)
-            PushStop(x2, y2, lg.kind)
+            if lg.kind == "BOAT" or lg.kind == "ZEPPELIN" then
+                local lbl = (lg.kind == "BOAT") and "Boat" or "Zeppelin"
+                local tInfo = string.format("%s: %s > %s (~%s)", lbl,
+                    ShortPlaceName(lg.fromName or "?"), ShortPlaceName(lg.toName or "?"), FormatEta(lg.sec or 120))
+                PushStop(x1, y1, lg.kind, "Board " .. lbl .. ": " .. tostring(lg.fromName or "Pier"), tInfo)
+                PushStop(x2, y2, lg.kind, lbl .. " Arrival: " .. tostring(lg.toName or "Pier"), tInfo)
+            else
+                local pName = tostring(lg.name or (lg.kind == "TRAM" and "Deeprun Tram" or "Portal"))
+                PushStop(x1, y1, lg.kind, "Enter: " .. pName, "GPS Transit Step (~" .. FormatEta(lg.sec or 15) .. ")")
+                PushStop(x2, y2, lg.kind, "Exit: " .. pName, "GPS Transit Step")
+            end
         end
     end
+
+    -- 3) Automatic Escort Path Overlay (World Map — warm Escort Gold-Orange ribbon!)
+    if cachedRoute.escortOverlay and cachedRoute.escortOverlay.points and #cachedRoute.escortOverlay.points >= 2 then
+        local eo = cachedRoute.escortOverlay
+        local prevMx, prevMy = nil, nil
+        local nE = #eo.points
+        local npcLbl = tostring(eo.npcName or "Escort NPC")
+        for pi = 1, nE do
+            local pt = eo.points[pi]
+            local mx, my = NavRouter.WorldToMapPos(eo.map, pt.x, pt.y, viewUiMapId)
+            if mx and my then
+                if pi == 1 then
+                    PushStop(mx, my, "ESCORT", "Escort Start: " .. npcLbl, "Quest escort path begins here")
+                elseif pi == nE then
+                    PushStop(mx, my, "ESCORT", "Escort Finish: " .. npcLbl, "Quest escort completes here")
+                end
+                if prevMx and prevMy then
+                    local d2 = (mx - prevMx) * (mx - prevMx) + (my - prevMy) * (my - prevMy)
+                    if d2 >= minStep2 or pi == nE then
+                        PushClippedSeg(prevMx, prevMy, mx, my, "ESCORT")
+                        prevMx, prevMy = mx, my
+                    end
+                else
+                    prevMx, prevMy = mx, my
+                end
+            else
+                prevMx, prevMy = nil, nil
+            end
+        end
+    end
+
+    -- 4) Curated Quest Guide Overlay (Cozy Sleeping Bag wall climbs, dam drops & custom trails!)
+    if cachedRoute.guideOverlay and cachedRoute.guideOverlay.steps then
+        local gInf = cachedRoute.guideOverlay
+        local prevMx, prevMy = nil, nil
+        for si = gInf.activeStep, #gInf.steps do
+            local st = gInf.steps[si]
+            local mx, my = NavRouter.WorldToMapPos(st.cont, st.x, st.y, viewUiMapId)
+            if mx and my then
+                local stepTitle = string.format("Quest Guide Step %d (%s)", si, tostring(st.kind or "Step"))
+                PushStop(mx, my, "GUIDE", stepTitle, tostring(st.tip or ""))
+                if prevMx and prevMy then
+                    PushClippedSeg(prevMx, prevMy, mx, my, "GUIDE")
+                end
+                prevMx, prevMy = mx, my
+            else
+                prevMx, prevMy = nil, nil
+            end
+        end
+    end
+
     return segs, cachedRoute.mode, stops
 end
 
@@ -2412,6 +2710,10 @@ end)
 
 ns.RegisterEvent("BIND_LOCATION_CHANGED", function()
     RecordCurrentBindLocation()
+    NavRouter.Invalidate()
+end)
+
+ns.RegisterCallback("PIN_CHANGED", function()
     NavRouter.Invalidate()
 end)
 

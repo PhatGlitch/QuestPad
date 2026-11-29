@@ -18,6 +18,7 @@ local TEX_BADGE_DUNGEON = ICON_BASE .. "map_badge_dungeon.tga"
 local TEX_BADGE_PVP     = ICON_BASE .. "map_badge_pvp.tga"
 local TEX_BADGE_CAVE    = ICON_BASE .. "map_badge_cave.tga"
 local TEX_NAV_LINE      = ICON_BASE .. "nav_line.tga"
+local TEX_NAV_HAZARD    = ICON_BASE .. "nav_hazard.tga"
 local TEX_NAV_JOINT     = ICON_BASE .. "nav_joint.tga"
 local TEX_DOT           = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 
@@ -1171,6 +1172,7 @@ local wmHooked = false
 local function GetPinTexture(kind)
     if kind == "TURNIN" then return TEX_TURNIN end
     if kind == "PICKUP" then return TEX_AVAIL end
+    if kind == "CUSTOM" then return TEX_PINNED end
     return TEX_OBJ
 end
 
@@ -1209,6 +1211,14 @@ local function AcquireWMPin(idx)
             end
             return
         end
+        if d.kind == "CUSTOM" then
+            if button == "RightButton" then
+                ns.PlayClickSound(false)
+                ns.QuestData.ClearPin()
+                ns.Print("Custom Map Pin cleared — resuming quest navigation.")
+            end
+            return
+        end
         if d.kind == "PICKUP" then
             ns.QuestData.PinWaypoint(d)
         else
@@ -1231,6 +1241,19 @@ local function AcquireWMPin(idx)
         end
         local lvPrefix = (d.level and d.level > 0) and string.format("[%d] ", d.level) or ""
         GameTooltip:AddLine(lvPrefix .. ns.SafeString(d.title, ""), tr, tg, tb)
+
+        if d.kind == "CUSTOM" then
+            if ns.IsGamepadActive and ns.IsGamepadActive() then
+                GameTooltip:AddLine("|cffff6666L1 / LB:|r Clear Custom Map Pin", 1.0, 0.55, 0.45)
+            else
+                GameTooltip:AddLine("|cffff6666Right-Click:|r Clear Custom Map Pin", 1.0, 0.55, 0.45)
+            end
+            if d.subtext and d.subtext ~= "" then
+                GameTooltip:AddLine(d.subtext, 0.80, 0.90, 1.0)
+            end
+            GameTooltip:Show()
+            return
+        end
 
         -- Action prompt(s) right below title (pixel-for-pixel identical to Blizzard's native crosshair tooltip!)
         if ns.IsGamepadActive and ns.IsGamepadActive() then
@@ -1487,12 +1510,42 @@ local function AcquireWMGpsLine(idx)
 end
 
 local function AcquireWMGpsDot(idx)
-    local dot = wmGpsDotPool[idx]
-    if dot then return dot end
-    dot = wmOverlay:CreateTexture(nil, "OVERLAY", nil, 3)
-    dot:SetTexture(TEX_NAV_JOINT)
-    wmGpsDotPool[idx] = dot
-    return dot
+    local btn = wmGpsDotPool[idx]
+    if btn then return btn end
+    btn = CreateFrame("Button", nil, wmOverlay)
+    btn:SetSize(12, 12)
+    btn:EnableMouse(true)
+    local tex = btn:CreateTexture(nil, "OVERLAY", nil, 3)
+    tex:SetAllPoints(btn)
+    tex:SetTexture(TEX_NAV_JOINT)
+    btn.tex = tex
+
+    btn:SetScript("OnEnter", function(self)
+        local d = self._data
+        if not GameTooltip or not d then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 12, 0)
+        local r, g, b = 0.35, 0.85, 1.00
+        if d.kind == "ZEPPELIN" then
+            r, g, b = 1.00, 0.56, 0.28
+        elseif d.kind == "TRAM" or d.kind == "PORTAL" then
+            r, g, b = 0.78, 0.52, 1.00
+        elseif d.kind == "ESCORT" then
+            r, g, b = 1.00, 0.66, 0.16
+        elseif d.kind == "GUIDE" then
+            r, g, b = 0.96, 0.42, 1.00
+        end
+        GameTooltip:AddLine(ns.SafeString(d.title, "GPS Transit Waypoint"), r, g, b)
+        if d.detail and d.detail ~= "" then
+            GameTooltip:AddLine(d.detail, 0.88, 0.93, 1.0, true)
+        end
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
+    wmGpsDotPool[idx] = btn
+    return btn
 end
 
 local function HideWorldMapGPS()
@@ -1572,7 +1625,15 @@ local function RefreshWorldMapGPS(canvas, mapId, cScale)
             if gIdx < 560 then
                 local seg = gpsSegs[si]
                 local gr, gg, gb, ga
-                if seg.kind == "FLIGHT" then
+                local segDanger = (seg.kind == "WALK") and (seg.danger or 0) or 0
+                local isHazard = (segDanger >= 1)
+                if isHazard then
+                    if segDanger >= 2 then
+                        gr, gg, gb, ga = 1.00, 0.22, 0.20, 0.98 -- Crimson Danger / Skull / Hostile Guard Hazard!
+                    else
+                        gr, gg, gb, ga = 1.00, 0.56, 0.14, 0.96 -- Construction-Amber Caution (Higher-Level Zone!)
+                    end
+                elseif seg.kind == "FLIGHT" then
                     gr, gg, gb, ga = 0.35, 0.85, 1.00, 0.94
                 elseif seg.kind == "BOAT" then
                     gr, gg, gb, ga = 0.20, 0.74, 1.00, 0.94
@@ -1580,6 +1641,10 @@ local function RefreshWorldMapGPS(canvas, mapId, cScale)
                     gr, gg, gb, ga = 1.00, 0.56, 0.28, 0.95
                 elseif seg.kind == "TRAM" or seg.kind == "PORTAL" then
                     gr, gg, gb, ga = 0.78, 0.52, 1.00, 0.95
+                elseif seg.kind == "ESCORT" then
+                    gr, gg, gb, ga = 1.00, 0.66, 0.16, 0.96 -- Warm Escort Gold-Orange (matches [Escort])
+                elseif seg.kind == "GUIDE" then
+                    gr, gg, gb, ga = 0.96, 0.42, 1.00, 0.98 -- Vivid Guide Magenta-Violet (climb / jump / custom trail)
                 elseif gpsMode == "FAST" then
                     gr, gg, gb, ga = 1.00, 0.86, 0.20, 0.98
                     gr, gg, gb = BlendGpsLocationColor(gr, gg, gb, seg.locKind, seg.locBlend)
@@ -1598,19 +1663,36 @@ local function RefreshWorldMapGPS(canvas, mapId, cScale)
                     ex, ey = ex + ox, ey + oy
                 end
                 gIdx = gIdx + 1
-                local segThick = seg.isBranch and (gpsThick * 0.72) or gpsThick
-                local segBgThick = seg.isBranch and (bgThick * 0.76) or bgThick
-                local segBgA = seg.isBranch and (bgAlpha * 0.45) or bgAlpha
+                local segThick = seg.isBranch and (gpsThick * 0.72) or (isHazard and (gpsThick * 1.12) or gpsThick)
+                local segBgThick = seg.isBranch and (bgThick * 0.76) or (isHazard and (bgThick * 1.12) or bgThick)
+                local segBgA = seg.isBranch and (bgAlpha * 0.45) or (isHazard and math.min(0.85, bgAlpha * 1.25) or bgAlpha)
                 local segLineA = seg.isBranch and (ga * lineAlpha * 0.56) or (ga * lineAlpha)
 
                 local bg = AcquireWMGpsBgLine(gIdx)
-                bg:SetVertexColor(0.03, 0.06, 0.09, segBgA)
+                if isHazard and segDanger >= 2 then
+                    bg:SetVertexColor(0.16, 0.02, 0.02, segBgA)
+                else
+                    bg:SetVertexColor(0.03, 0.06, 0.09, segBgA)
+                end
                 bg:SetThickness(segBgThick)
                 bg:SetStartPoint("TOPLEFT", canvas, sx, sy)
                 bg:SetEndPoint("TOPLEFT", canvas, ex, ey)
                 bg:Show()
 
                 local line = AcquireWMGpsLine(gIdx)
+                if isHazard then
+                    if not line._isHazard then
+                        line:SetTexture(TEX_NAV_HAZARD, "REPEAT", "CLAMP")
+                        line._isHazard = true
+                    end
+                    line:SetTexCoord(0, math.max(1.0, slen / 14.0), 0, 1)
+                else
+                    if line._isHazard then
+                        line:SetTexture(TEX_NAV_LINE)
+                        line:SetTexCoord(0, 1, 0, 1)
+                        line._isHazard = false
+                    end
+                end
                 line:SetVertexColor(gr, gg, gb, segLineA)
                 line:SetThickness(segThick)
                 line:SetStartPoint("TOPLEFT", canvas, sx, sy)
@@ -1634,11 +1716,17 @@ local function RefreshWorldMapGPS(canvas, mapId, cScale)
                     sr, sg, sb = 0.78, 0.52, 1.00
                 elseif st.kind == "BOAT" then
                     sr, sg, sb = 0.20, 0.74, 1.00
+                elseif st.kind == "ESCORT" then
+                    sr, sg, sb = 1.00, 0.66, 0.16
+                elseif st.kind == "GUIDE" then
+                    sr, sg, sb = 0.96, 0.42, 1.00
                 end
                 gdIdx = gdIdx + 1
                 local dot = AcquireWMGpsDot(gdIdx)
+                dot._data = st
                 dot:SetSize(stopSz, stopSz)
-                dot:SetVertexColor(sr, sg, sb, stopAlpha)
+                dot.tex:SetVertexColor(sr, sg, sb, stopAlpha)
+                dot:SetFrameLevel(wmOverlay:GetFrameLevel() + 14)
                 dot:ClearAllPoints()
                 dot:SetPoint("CENTER", canvas, "TOPLEFT", st.x * w, -st.y * h)
                 dot:Show()
@@ -1988,6 +2076,13 @@ local function InitWorldMapOverlay()
                 return
             end
         end
+        for i = 1, #wmGpsDotPool do
+            local b = wmGpsDotPool[i]
+            if b and b:IsShown() and b:IsMouseOver() then
+                gamepadHoverBtn = nil
+                return
+            end
+        end
 
         local okP, gx, gy = pcall(WorldMapFrame.GetNormalizedGamepadCursorPosition, WorldMapFrame)
         if not okP or type(gx) ~= "number" or type(gy) ~= "number" or ns.IsSecret(gx) or ns.IsSecret(gy) then
@@ -2036,7 +2131,25 @@ local function InitWorldMapOverlay()
             end
         end
 
-        -- 2) If no main quest pin directly under crosshair (and no native crosshair tooltip active), check Mob/Loot/Object spawn dots!
+        -- 2) If no main quest pin directly under crosshair, check GPS Transit / Escort / Guide dots!
+        if not bestBtn and not nativeMapTooltipActive then
+            for i = 1, #wmGpsDotPool do
+                local btn = wmGpsDotPool[i]
+                local d = btn and btn:IsShown() and btn._data
+                if d and type(d.x) == "number" and type(d.y) == "number" then
+                    local dx = (gx - d.x) * w * scale
+                    local dy = (gy - d.y) * h * scale
+                    local dist = math.sqrt(dx * dx + dy * dy)
+                    local hitR = math.max(14, (btn:GetWidth() or 12) * 1.15) + ((btn == gamepadHoverBtn) and 3 or 0)
+                    if dist <= hitR and dist < bestScore then
+                        bestScore = dist
+                        bestBtn = btn
+                    end
+                end
+            end
+        end
+
+        -- 3) If still no pin under crosshair, check Mob/Loot/Object spawn dots!
         if not bestBtn and not nativeMapTooltipActive then
             for i = 1, #wmSpawnPool do
                 local btn = wmSpawnPool[i]
@@ -2101,14 +2214,26 @@ local function InitWorldMapOverlay()
             UpdateWorldMapGamepadHover(curScale)
         end
 
-        -- Controller 1-tap Pin (R1/RB) & Open Zone Map (L1/LB) while joystick crosshair hovers a QuestPad pin!
-        if gamepadHoverBtn and gamepadHoverBtn:IsShown() and ns.IsControllerButtonDown then
+        -- Controller 1-tap Pin (R1/RB) & Open Zone / Clear Custom Pin (L1/LB):
+        -- • Over a QuestPad pin: R1 pins that quest, L1 opens its zone map.
+        -- • Over open map terrain: R1 drops a Custom GPS Map Pin at the joystick crosshair! L1 clears an active Custom Pin!
+        if ns.IsControllerButtonDown then
             local r1Down = ns.IsControllerButtonDown("PADRSHOULDER")
             if r1Down then
                 if mapPinBtnArmed then
                     mapPinBtnArmed = false
-                    local onClick = gamepadHoverBtn:GetScript("OnClick")
-                    if onClick then pcall(onClick, gamepadHoverBtn, "LeftButton") end
+                    if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
+                        local onClick = gamepadHoverBtn:GetScript("OnClick")
+                        if onClick then pcall(onClick, gamepadHoverBtn, "LeftButton") end
+                    elseif type(WorldMapFrame.GetNormalizedGamepadCursorPosition) == "function"
+                        and ns.QuestData and ns.QuestData.SetCustomMapPin and curMap and curMap > 0 then
+                        local okG, gx, gy = pcall(WorldMapFrame.GetNormalizedGamepadCursorPosition, WorldMapFrame)
+                        if okG and type(gx) == "number" and type(gy) == "number"
+                            and not ns.IsSecret(gx) and not ns.IsSecret(gy)
+                            and gx > 0.005 and gx < 0.995 and gy > 0.005 and gy < 0.995 then
+                            ns.QuestData.SetCustomMapPin(curMap, gx, gy, "Map Pin")
+                        end
+                    end
                 end
             else
                 mapPinBtnArmed = true
@@ -2118,8 +2243,17 @@ local function InitWorldMapOverlay()
             if l1Down then
                 if mapZoneBtnArmed then
                     mapZoneBtnArmed = false
-                    local onClick = gamepadHoverBtn:GetScript("OnClick")
-                    if onClick then pcall(onClick, gamepadHoverBtn, "RightButton") end
+                    if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
+                        local onClick = gamepadHoverBtn:GetScript("OnClick")
+                        if onClick then pcall(onClick, gamepadHoverBtn, "RightButton") end
+                    elseif ns.QuestData and ns.QuestData.GetPinnedWaypoint then
+                        local pwp = ns.QuestData.GetPinnedWaypoint()
+                        if pwp and pwp.kind == "CUSTOM" then
+                            ns.PlayClickSound(false)
+                            ns.QuestData.ClearPin()
+                            ns.Print("Custom Map Pin cleared — resuming quest navigation.")
+                        end
+                    end
                 end
             else
                 mapZoneBtnArmed = true
@@ -2146,6 +2280,37 @@ local function InitWorldMapOverlay()
         if type(hooksecurefunc) == "function" and type(WorldMapFrame.RefreshAllDataProviders) == "function" then
             pcall(hooksecurefunc, WorldMapFrame, "RefreshAllDataProviders", function()
                 ApplyBlizzardWorldMapPins()
+            end)
+        end
+        -- Zero-taint HookScript on ScrollContainer: Alt+Left-Click drops a Custom GPS Map Pin anywhere; Alt+Right-Click clears it!
+        local sc = WorldMapFrame.ScrollContainer
+        if sc and type(sc.HookScript) == "function" then
+            pcall(sc.HookScript, sc, "OnMouseUp", function(self, button)
+                if not (IsAltKeyDown and IsAltKeyDown()) then return end
+                if button == "RightButton" then
+                    if ns.QuestData and ns.QuestData.GetPinnedWaypoint then
+                        local pwp = ns.QuestData.GetPinnedWaypoint()
+                        if pwp and pwp.kind == "CUSTOM" then
+                            ns.PlayClickSound(false)
+                            ns.QuestData.ClearPin()
+                            ns.Print("Custom Map Pin cleared — resuming quest navigation.")
+                        end
+                    end
+                    return
+                end
+                if button == "LeftButton" and type(self.GetNormalizedCursorPosition) == "function" then
+                    local mapId = WorldMapFrame and WorldMapFrame:GetMapID()
+                    if mapId and not ns.IsSecret(mapId) and mapId > 0 then
+                        local okP, cx, cy = pcall(self.GetNormalizedCursorPosition, self)
+                        if okP and type(cx) == "number" and type(cy) == "number"
+                            and not ns.IsSecret(cx) and not ns.IsSecret(cy)
+                            and cx > 0.005 and cx < 0.995 and cy > 0.005 and cy < 0.995 then
+                            if ns.QuestData and ns.QuestData.SetCustomMapPin then
+                                ns.QuestData.SetCustomMapPin(mapId, cx, cy, "Map Pin")
+                            end
+                        end
+                    end
+                end
             end)
         end
     end
@@ -2205,9 +2370,17 @@ local function AcquireMMPin(idx)
     badge:Hide()
     btn.badge = badge
 
-    btn:SetScript("OnClick", function(self)
+    btn:SetScript("OnClick", function(self, button)
         local d = self._data
         if not d then return end
+        if d.kind == "CUSTOM" then
+            if button == "RightButton" then
+                ns.PlayClickSound(false)
+                ns.QuestData.ClearPin()
+                ns.Print("Custom Map Pin cleared — resuming quest navigation.")
+            end
+            return
+        end
         ns.PlayClickSound(true)
         if d.kind == "PICKUP" then
             ns.QuestData.PinWaypoint(d)
@@ -2221,6 +2394,15 @@ local function AcquireMMPin(idx)
         local d = self._data
         if not GameTooltip or not d then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        if d.kind == "CUSTOM" then
+            GameTooltip:AddLine("|cff4fd1ff[MAP]|r " .. ns.SafeString(d.title, "Map Pin"), 0.31, 0.85, 1.0)
+            if d.subtext and d.subtext ~= "" then
+                GameTooltip:AddLine(d.subtext, 0.82, 0.88, 0.94, true)
+            end
+            GameTooltip:AddLine("|cffff6666Right-Click:|r Clear Custom Map Pin", 1.0, 0.55, 0.45)
+            GameTooltip:Show()
+            return
+        end
         local prefix = d.kind == "PICKUP" and "|cffffd448[!]|r "
             or (d.kind == "TURNIN" and "|cff00ff96[?]|r " or "|cff4fd1ff[O]|r ")
         GameTooltip:AddLine(string.format("%s[%d] %s", prefix, d.level or 0, ns.SafeString(d.title, "")), 1, 1, 1)
@@ -2510,8 +2692,11 @@ local function UpdateMinimap(elapsed)
                 baseR, baseG, baseB, baseA = 0.08, 0.98, 0.68, 0.96 * lineAlpha
             end
 
-            local function DrawMMGpsPolyline(poly, isBranch)
-                local thick = isBranch and 3.3 or 4.4
+            local function DrawMMGpsPolyline(poly, styleKind)
+                local isBranch = (styleKind == "BRANCH")
+                local isEscort = (styleKind == "ESCORT")
+                local isGuide  = (styleKind == "GUIDE")
+                local thick = isBranch and 3.3 or (isEscort and 4.2 or 4.4)
                 local bgThick = isBranch and 4.8 or 6.4
                 local bA = isBranch and (bgAlpha * 0.45) or bgAlpha
                 local lA = isBranch and (baseA * 0.56) or baseA
@@ -2530,20 +2715,52 @@ local function UpdateMinimap(elapsed)
                                 cx1, cy1 = cx1 - ox, cy1 - oy
                                 cx2, cy2 = cx2 + ox, cy2 + oy
                             end
-                            local segLk = p2.locKind or p1.locKind
-                            local segLb = ((p1.locBlend or 0.0) + (p2.locBlend or 0.0)) * 0.5
-                            local gr, gg, gb = BlendGpsLocationColor(baseR, baseG, baseB, segLk, segLb)
+                            local segDanger = (not isEscort and not isGuide) and math.max(p1.danger or 0, p2.danger or 0) or 0
+                            local isHazard = (segDanger >= 1)
+                            local gr, gg, gb
+                            if isHazard then
+                                if segDanger >= 2 then
+                                    gr, gg, gb = 1.00, 0.22, 0.20 -- Crimson High-Level / Hostile Guard Hazard!
+                                else
+                                    gr, gg, gb = 1.00, 0.56, 0.14 -- Amber-Orange Caution Hazard!
+                                end
+                            elseif isEscort then
+                                gr, gg, gb = 1.00, 0.66, 0.16
+                            elseif isGuide then
+                                gr, gg, gb = 0.96, 0.42, 1.00
+                            else
+                                local segLk = p2.locKind or p1.locKind
+                                local segLb = ((p1.locBlend or 0.0) + (p2.locBlend or 0.0)) * 0.5
+                                gr, gg, gb = BlendGpsLocationColor(baseR, baseG, baseB, segLk, segLb)
+                            end
                             mgIdx = mgIdx + 1
                             local bg = AcquireMMGpsBgLine(mgIdx)
-                            bg:SetVertexColor(0.03, 0.06, 0.09, bA)
-                            bg:SetThickness(bgThick)
+                            if isHazard and segDanger >= 2 then
+                                bg:SetVertexColor(0.16, 0.02, 0.02, math.min(0.85, bA * 1.25))
+                            else
+                                bg:SetVertexColor(0.03, 0.06, 0.09, bA)
+                            end
+                            bg:SetThickness(isHazard and (bgThick * 1.10) or bgThick)
                             bg:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
                             bg:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
                             bg:Show()
 
                             local line = AcquireMMGpsLine(mgIdx)
+                            if isHazard then
+                                if not line._isHazard then
+                                    line:SetTexture(TEX_NAV_HAZARD, "REPEAT", "CLAMP")
+                                    line._isHazard = true
+                                end
+                                line:SetTexCoord(0, math.max(1.0, slen / 12.0), 0, 1)
+                            else
+                                if line._isHazard then
+                                    line:SetTexture(TEX_NAV_LINE)
+                                    line:SetTexCoord(0, 1, 0, 1)
+                                    line._isHazard = false
+                                end
+                            end
                             line:SetVertexColor(gr, gg, gb, lA)
-                            line:SetThickness(thick)
+                            line:SetThickness(isHazard and (thick * 1.12) or thick)
                             line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
                             line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
                             line:Show()
@@ -2552,13 +2769,16 @@ local function UpdateMinimap(elapsed)
                 end
             end
 
-            -- Draw softer alternate spawn-area branches first, then bright primary path on top!
+            -- Draw softer alternate spawn-area branches, escort trails, and curated quest guides cleanly!
             if branchPolys then
                 for bi = 1, #branchPolys do
-                    DrawMMGpsPolyline(branchPolys[bi], true)
+                    local bp = branchPolys[bi]
+                    if bp and bp.points then
+                        DrawMMGpsPolyline(bp.points, bp.kind or "BRANCH")
+                    end
                 end
             end
-            DrawMMGpsPolyline(gpsPts, false)
+            DrawMMGpsPolyline(gpsPts, "PRIMARY")
         end
     end
     for i = mgIdx + 1, #mmGpsBgLinePool do mmGpsBgLinePool[i]:Hide() end

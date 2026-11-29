@@ -938,6 +938,50 @@ function PartyQuests.PinQuestEntry(q, memberName)
         })
         ns.Print("Pinned last seen mob area for |cffb49bff" .. ns.SafeString(q.title, "") .. "|r!")
         return true
+    elseif memberName and C_Map and type(C_Map.GetBestMapForUnit) == "function" and type(C_Map.GetPlayerMapPosition) == "function" then
+        local memberUnit = nil
+        local wantLow = string.lower(tostring(memberName))
+        for i = 1, 4 do
+            local u = "party" .. i
+            if type(UnitExists) == "function" and UnitExists(u) and type(UnitName) == "function" then
+                local okN, un = pcall(UnitName, u)
+                if okN and un and string.lower(ns.SafeString(un, "")) == wantLow then
+                    memberUnit = u
+                    break
+                end
+            end
+        end
+        if memberUnit then
+            local okM, uMap = pcall(C_Map.GetBestMapForUnit, memberUnit)
+            uMap = okM and ns.SafeNumber(uMap, nil) or nil
+            if uMap and uMap > 0 then
+                local okP, pos = pcall(C_Map.GetPlayerMapPosition, uMap, memberUnit)
+                if okP and pos and not ns.IsSecret(pos) then
+                    local ux, uy
+                    if type(pos.GetXY) == "function" then
+                        ux, uy = pos:GetXY()
+                    else
+                        ux, uy = pos.x, pos.y
+                    end
+                    ux = ns.SafeNumber(ux, nil); uy = ns.SafeNumber(uy, nil)
+                    if ux and uy and ux > 0 and uy > 0 then
+                        ns.QuestData.PinWaypoint({
+                            uiMapId = uMap,
+                            x = ux,
+                            y = uy,
+                            title = (memberName and (memberName .. ": ") or "") .. ns.SafeString(q.title, "Party Quest"),
+                            subtext = "Party member's current location",
+                            kind = "OBJECTIVE",
+                            questId = q.questId,
+                            zoneName = q.zoneName,
+                            isParty = true,
+                        })
+                        ns.Print("Pinned party member |cffb49bff" .. tostring(memberName or "ally") .. "'s|r current location for GPS navigation!")
+                        return true
+                    end
+                end
+            end
+        end
     end
 
     if not (ns.QuestData and ns.QuestData.IsQuestieReady()) then

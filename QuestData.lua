@@ -168,6 +168,7 @@ local function BuildStandaloneLibQuestieDBAdapter()
         local finishedBy = LibQuestieDB.Quest.Get(questId, "finishedBy") or {}
         local rawObjs = LibQuestieDB.Quest.Get(questId, "objectives")
         local triggerEnd = LibQuestieDB.Quest.Get(questId, "triggerEnd")
+        local extraObjs = LibQuestieDB.Quest.Get(questId, "extraObjectives")
         local objData = {}
         local spellItemId = nil
 
@@ -204,6 +205,14 @@ local function BuildStandaloneLibQuestieDBAdapter()
         if type(triggerEnd) == "table" then
             table.insert(objData, { Type = "event", Text = triggerEnd[1], Coordinates = triggerEnd[2] })
         end
+        if type(extraObjs) == "table" then
+            for _, eo in pairs(extraObjs) do
+                if type(eo) == "table" and type(eo[1]) == "table" then
+                    -- Include hidden intermediate QuestieDB extraObjectives (use item at altar, trigger event, etc.)
+                    table.insert(objData, { Type = "event", Text = eo[3] or "Special Step", Coordinates = eo[1], IsExtra = true })
+                end
+            end
+        end
 
         local q = {
             Id = questId,
@@ -223,6 +232,7 @@ local function BuildStandaloneLibQuestieDBAdapter()
             SpellItemId = spellItemId,
             Starts = { NPC = startedBy[1], GameObject = startedBy[2], Item = startedBy[3] },
             Finisher = { NPC = finishedBy[1], GameObject = finishedBy[2] },
+            ExtraObjectives = extraObjs,
             ObjectiveData = objData,
             Objectives = {},
         }
@@ -3274,6 +3284,8 @@ function QuestData.PinQuest(questId)
     ns.FireCallback("PIN_CHANGED")
 end
 
+local suppressUserWpSync = false
+
 function QuestData.PinWaypoint(wp)
     if not ns.charDb or type(wp) ~= "table" then return end
     ns.charDb.pinnedQuestId = nil
@@ -3291,12 +3303,115 @@ function QuestData.PinWaypoint(wp)
     ns.FireCallback("PIN_CHANGED")
 end
 
+-- Place a custom user GPS map marker anywhere on a zone or continent map!
+function QuestData.SetCustomMapPin(uiMapId, x, y, label, fromBlizzEvent)
+    if not uiMapId or type(x) ~= "number" or type(y) ~= "number" then return false end
+    local nx, ny = x, y
+    if nx > 1.0 or ny > 1.0 then
+        nx = nx / 100.0
+        ny = ny / 100.0
+    end
+    nx = ns.Clamp(nx, 0.005, 0.995)
+    ny = ns.Clamp(ny, 0.005, 0.995)
+
+    -- If dropped on a zoomed-out Continent map (1415/1414), auto-resolve the exact child zone under the cursor!
+    if C_Map and type(C_Map.GetMapInfoAtPosition) == "function" and type(C_Map.GetMapRectOnMap) == "function" then
+        local okI, mInfo = pcall(C_Map.GetMapInfo, uiMapId)
+        local mt = okI and mInfo and mInfo.mapType
+        local contType = (Enum and Enum.UIMapType and Enum.UIMapType.Continent) or 2
+        if mt == contType then
+            local okC, child = pcall(C_Map.GetMapInfoAtPosition, uiMapId, nx, ny)
+            if okC and child and child.mapID and child.mapID ~= uiMapId then
+                local okR, a1, a2, b1, b2 = pcall(C_Map.GetMapRectOnMap, child.mapID, uiMapId)
+                if okR and type(a1) == "number" and (a2 > a1) and (b2 > b1) then
+                    uiMapId = child.mapID
+                    nx = ns.Clamp((nx - a1) / (a2 - a1), 0.005, 0.995)
+                    ny = ns.Clamp((ny - b1) / (b2 - b1), 0.005, 0.995)
+                end
+            end
+        end
+    end
+
+    local zName = GetMapName(uiMapId)
+    local title = (type(label) == "string" and label ~= "") and label or "Custom Map Pin"
+    local sub = string.format("%s (%.1f, %.1f)", zName ~= "" and zName or "Map", nx * 100, ny * 100)
+
+    QuestData.PinWaypoint({
+        uiMapId = uiMapId,
+        x = nx,
+        y = ny,
+        title = title,
+        subtext = sub,
+        kind = "CUSTOM",
+        zoneName = zName,
+    })
+
+    -- Mirror cleanly to Blizzard's native User Waypoint if supported on this map
+    if not fromBlizzEvent and C_Map and type(C_Map.SetUserWaypoint) == "function"
+        and UiMapPoint and type(UiMapPoint.CreateFromCoordinates) == "function" then
+        local canSet = true
+        if type(C_Map.CanSetUserWaypointOnMap) == "function" then
+            local okCan, res = pcall(C_Map.CanSetUserWaypointOnMap, uiMapId)
+            canSet = okCan and ns.SafeBool(res, false)
+        end
+        if canSet then
+            suppressUserWpSync = true
+            pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(uiMapId, nx, ny))
+            if C_SuperTrack and type(C_SuperTrack.SetSuperTrackedUserWaypoint) == "function" then
+                pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true)
+            end
+            suppressUserWpSync = false
+        end
+    end
+
+    ns.PlayClickSound(true)
+    ns.Print(string.format("GPS Map Pin set: |cff4fd1ff%s|r — %s", title, sub))
+    return true
+end
+
 function QuestData.ClearPin()
     if not ns.charDb then return end
+    local wasCustom = ns.charDb.pinnedWaypoint and ns.charDb.pinnedWaypoint.kind == "CUSTOM"
     ns.charDb.pinnedQuestId = nil
     ns.charDb.pinnedWaypoint = nil
+    if wasCustom and C_Map and type(C_Map.ClearUserWaypoint) == "function" and type(C_Map.HasUserWaypoint) == "function" then
+        local okH, hasWp = pcall(C_Map.HasUserWaypoint)
+        if okH and ns.SafeBool(hasWp, false) then
+            suppressUserWpSync = true
+            pcall(C_Map.ClearUserWaypoint)
+            suppressUserWpSync = false
+        end
+    end
     ns.FireCallback("PIN_CHANGED")
 end
+
+-- Automatically follow Blizzard's native World Map Pins (Ctrl + Left-Click or Map Pin button!)
+ns.RegisterEvent("USER_WAYPOINT_UPDATED", function()
+    if suppressUserWpSync then return end
+    if not (C_Map and type(C_Map.HasUserWaypoint) == "function" and type(C_Map.GetUserWaypoint) == "function") then
+        return
+    end
+    local okH, hasWp = pcall(C_Map.HasUserWaypoint)
+    if okH and ns.SafeBool(hasWp, false) then
+        local okP, pt = pcall(C_Map.GetUserWaypoint)
+        if okP and type(pt) == "table" and pt.uiMapID and pt.position then
+            local px, py
+            if type(pt.position.GetXY) == "function" then
+                px, py = pt.position:GetXY()
+            else
+                px, py = pt.position.x, pt.position.y
+            end
+            px = ns.SafeNumber(px, nil)
+            py = ns.SafeNumber(py, nil)
+            if px and py then
+                QuestData.SetCustomMapPin(pt.uiMapID, px, py, "Map Pin", true)
+            end
+        end
+    elseif ns.charDb and ns.charDb.pinnedWaypoint and ns.charDb.pinnedWaypoint.kind == "CUSTOM" then
+        ns.charDb.pinnedWaypoint = nil
+        ns.FireCallback("PIN_CHANGED")
+    end
+end)
 
 -- Controller-friendly 1-button Cycle Pinned Quest (cycles through closest active quests!)
 function QuestData.CyclePinnedQuest()
@@ -3337,7 +3452,7 @@ function QuestData.GetAlternateObjectiveAreas(questId, primaryCont, primaryWx, p
     if not (ns.NavRouter and ns.NavRouter.MapPosToWorld) then return nil end
 
     local q = activeById[questId]
-    if not q or q.isComplete then return nil end
+    if q and q.isComplete then return nil end
     local okQ, qObj = pcall(QuestieDB.GetQuest, questId)
     if not okQ or type(qObj) ~= "table" or type(qObj.ObjectiveData) ~= "table" then return nil end
 
@@ -3387,7 +3502,7 @@ function QuestData.GetAlternateObjectiveAreas(questId, primaryCont, primaryWx, p
         end
     end
 
-    local sameCount = (q.objectives and #q.objectives == #qObj.ObjectiveData)
+    local sameCount = (q and q.objectives and #q.objectives == #qObj.ObjectiveData)
     for idx = 1, #qObj.ObjectiveData do
         local skip = sameCount and q.objectives[idx] and q.objectives[idx].finished
         if not skip then
@@ -3489,6 +3604,140 @@ function QuestData.GetAlternateObjectiveAreas(questId, primaryCont, primaryWx, p
     return alts
 end
 
+-- Extract automatic Escort Quest path from runtime QuestieDB:
+-- 1) Prefers exact NPC waypoints (`npc.waypoints`) when present in QuestieDB,
+-- 2) Otherwise returns Escort Start (starter NPC) -> Escort Finish (`triggerEnd` / finisher) so NavRouter traces the road!
+function QuestData.GetEscortPath(questId)
+    if not questId or questId <= 0 then return nil end
+    if not (QuestData.IsQuestieReady() and QuestieDB and type(QuestieDB.GetQuest) == "function") then return nil end
+    if not (ns.NavRouter and ns.NavRouter.MapPosToWorld) then return nil end
+
+    local okQ, qObj = pcall(QuestieDB.GetQuest, questId)
+    if not okQ or type(qObj) ~= "table" then return nil end
+
+    local starterNpcs = qObj.Starts and qObj.Starts.NPC
+    local startMap, startX, startY, npcName = nil, nil, nil, nil
+
+    if type(starterNpcs) == "table" and type(QuestieDB.GetNPC) == "function" then
+        for i = 1, #starterNpcs do
+            local npcId = starterNpcs[i]
+            if type(npcId) == "number" and npcId > 0 then
+                local okN, npc = pcall(QuestieDB.GetNPC, QuestieDB, npcId)
+                if okN and type(npc) == "table" then
+                    npcName = npcName or ns.SafeString(npc.name, "Escort NPC")
+                    -- 1) Direct stored waypoint path on the escort NPC!
+                    if type(npc.waypoints) == "table" then
+                        local bestPts, bestCont = nil, nil
+                        for areaId, paths in pairs(npc.waypoints) do
+                            local uMap = AreaIdToUiMapId(areaId)
+                            if uMap and uMap > 0 and type(paths) == "table" then
+                                for pIdx = 1, #paths do
+                                    local path = paths[pIdx]
+                                    if type(path) == "table" and #path >= 2 then
+                                        local wPts = {}
+                                        local cont = nil
+                                        for k = 1, #path do
+                                            local pair = path[k]
+                                            if type(pair) == "table" and pair[1] and pair[2] and pair[1] >= 0 and pair[2] >= 0 then
+                                                local c, wx, wy = ns.NavRouter.MapPosToWorld(uMap, pair[1] / 100.0, pair[2] / 100.0)
+                                                if c and wx and wy then
+                                                    cont = cont or c
+                                                    if c == cont then
+                                                        wPts[#wPts + 1] = { x = wx, y = wy }
+                                                    end
+                                                end
+                                            end
+                                        end
+                                        if #wPts >= 2 and (not bestPts or #wPts > #bestPts) then
+                                            bestPts = wPts
+                                            bestCont = cont
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        if bestPts and bestCont ~= nil then
+                            return { kind = "WAYPOINTS", map = bestCont, points = bestPts, npcName = npcName }
+                        end
+                    end
+
+                    -- Record escort start spawn coordinate as fallback
+                    if not startMap and type(npc.spawns) == "table" then
+                        for areaId, coords in pairs(npc.spawns) do
+                            local uMap = AreaIdToUiMapId(areaId)
+                            if uMap and uMap > 0 and type(coords) == "table" and coords[1] then
+                                local p = coords[1]
+                                if type(p) == "table" and p[1] and p[2] and p[1] >= 0 and p[2] >= 0 then
+                                    local c, wx, wy = ns.NavRouter.MapPosToWorld(uMap, p[1] / 100.0, p[2] / 100.0)
+                                    if c and wx and wy then
+                                        startMap, startX, startY = c, wx, wy
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2) Fallback: Escort Start (starter NPC) -> Escort Finish (`triggerEnd` event coordinate)
+    local endMap, endX, endY = nil, nil, nil
+    if type(qObj.ObjectiveData) == "table" then
+        for i = 1, #qObj.ObjectiveData do
+            local od = qObj.ObjectiveData[i]
+            if od and od.Type == "event" and not od.IsExtra and type(od.Coordinates) == "table" then
+                for areaId, coords in pairs(od.Coordinates) do
+                    local uMap = AreaIdToUiMapId(areaId)
+                    if uMap and uMap > 0 and type(coords) == "table" and coords[1] then
+                        local p = coords[1]
+                        if type(p) == "table" and p[1] and p[2] and p[1] >= 0 and p[2] >= 0 then
+                            local c, wx, wy = ns.NavRouter.MapPosToWorld(uMap, p[1] / 100.0, p[2] / 100.0)
+                            if c and wx and wy then
+                                endMap, endX, endY = c, wx, wy
+                                break
+                            end
+                        end
+                    end
+                end
+                if endMap ~= nil then break end
+            end
+        end
+    end
+
+    if startMap ~= nil and endMap ~= nil and startMap == endMap then
+        local d2 = (endX - startX) ^ 2 + (endY - startY) ^ 2
+        if d2 >= 45 * 45 then
+            return {
+                kind = "ENDPOINTS",
+                map = startMap,
+                startX = startX, startY = startY,
+                endX = endX, endY = endY,
+                npcName = npcName or "Escort",
+            }
+        end
+    end
+    return nil
+end
+
+-- Extract hidden intermediate step hint from QuestieDB `extraObjectives` (e.g. "Use item at altar", "Click hidden trigger")
+function QuestData.GetQuestExtraStepHint(questId)
+    if not questId or questId <= 0 then return nil end
+    if not (QuestData.IsQuestieReady() and QuestieDB and type(QuestieDB.GetQuest) == "function") then return nil end
+    local okQ, qObj = pcall(QuestieDB.GetQuest, questId)
+    if not okQ or type(qObj) ~= "table" or type(qObj.ExtraObjectives) ~= "table" then return nil end
+    for _, eo in pairs(qObj.ExtraObjectives) do
+        if type(eo) == "table" and type(eo[3]) == "string" and eo[3] ~= "" then
+            local hint = ns.SafeString(eo[3], "")
+            if hint ~= "" then
+                return hint
+            end
+        end
+    end
+    return nil
+end
+
 function QuestData.GetPinnedWaypoint()
     return ns.charDb and ns.charDb.pinnedWaypoint or nil
 end
@@ -3524,7 +3773,7 @@ function QuestData.GetCompassTarget(playerPos)
                 bearing = bearing,
                 sameContinent = sameCont,
                 isPinned = true,
-                isWaypointPin = true,
+                isWaypointPin = not (wp.isParty and wp.questId and wp.questId > 0),
                 isParty = wp.isParty and true or false,
                 isComplete = (wp.kind == "TURNIN"),
                 isEscort = (wp.questId and QuestData.IsEscortQuest(wp.questId)) and true or false,

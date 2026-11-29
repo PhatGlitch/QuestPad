@@ -58,10 +58,23 @@ local function UpdateCompassDisplay(target, playerPos)
         frame:Show()
     end
 
+    -- Auto-clear custom Map Pins once the player arrives right on top of them (<= 15 yd) so quest nav resumes cleanly!
+    if target.kind == "CUSTOM" and target.sameContinent and type(target.dist) == "number" and target.dist <= 15 then
+        ns.PlayClickSound(true)
+        ns.Print("|cff00ff96Arrived at " .. ns.SafeString(target.title, "Map Pin") .. "!|r Resuming quest navigation.")
+        if ns.QuestData and ns.QuestData.ClearPin then
+            ns.QuestData.ClearPin()
+        end
+        return
+    end
+
     -- Tag & color palette by target kind / arrival
     local isArrived = (type(target.dist) == "number" and target.dist <= 18)
     local tagStr
-    if target.kind == "TURNIN" then
+    if target.kind == "CUSTOM" then
+        tagStr = "|cff4fd1ff[MAP]|r"
+        SetArrowColor(0.25, 0.90, 1.00)
+    elseif target.kind == "TURNIN" then
         tagStr = target.isParty and "|cffb49bff[PTY ?]|r" or (target.isPinned and "|cff00ff96[PIN ?]|r" or "|cff00ff96[?]|r")
         SetArrowColor(0.0, 1.0, 0.59)
     elseif target.kind == "PICKUP" then
@@ -353,6 +366,28 @@ local function CreateCompassFrame()
             end
             if cachedRoute.altSuggestion and cachedRoute.altSuggestion.tooltipText then
                 GameTooltip:AddLine("Shortcut: " .. cachedRoute.altSuggestion.tooltipText, 1.0, 0.88, 0.45, true)
+            end
+            if cachedRoute.maxDanger and cachedRoute.maxDanger >= 1 then
+                if cachedRoute.maxDanger >= 2 then
+                    local why = cachedRoute.hasHostileDanger and "hostile enemy guards" or ("Lv " .. tostring(cachedRoute.maxDangerLv or "?") .. "+ danger zone")
+                    GameTooltip:AddLine("|cffff3838Hazard:|r Striped red path crosses " .. why .. " — stick to roads & avoid mobs!", 1.0, 0.35, 0.35, true)
+                else
+                    GameTooltip:AddLine("|cffff9428Caution:|r Striped orange path crosses Lv " .. tostring(cachedRoute.maxDangerLv or "?") .. "+ zone — watch for aggro.", 1.0, 0.62, 0.24, true)
+                end
+            end
+            if cachedRoute.guideOverlay and cachedRoute.guideOverlay.steps then
+                local gInf = cachedRoute.guideOverlay
+                GameTooltip:AddLine(" ", 1, 1, 1)
+                GameTooltip:AddLine("|cfff06cffQuest Guide (" .. tostring(gInf.chain or "Custom Path") .. "):|r", 0.94, 0.42, 1.0)
+                for si = 1, #gInf.steps do
+                    local st = gInf.steps[si]
+                    local mk = (si == gInf.activeStep) and "|cff00ff96> |r" or ((si < gInf.activeStep) and "|cff667788v |r" or "  ")
+                    GameTooltip:AddLine(string.format("%s%d. %s", mk, si, tostring(st.tip or "")), 0.92, 0.86, 1.0, true)
+                end
+            elseif cachedRoute.escortOverlay then
+                GameTooltip:AddLine("|cffffaa33Escort Path:|r Orange trail marks " .. tostring(cachedRoute.escortOverlay.npcName or "Escort") .. "'s route.", 1.0, 0.72, 0.28, true)
+            elseif cachedRoute.extraStepHint and cachedRoute.extraStepHint ~= "" then
+                GameTooltip:AddLine("|cffd2a4ffSpecial Step:|r " .. tostring(cachedRoute.extraStepHint), 0.88, 0.82, 1.0, true)
             end
         end
         GameTooltip:AddLine(" ", 1, 1, 1)

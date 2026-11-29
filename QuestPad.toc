@@ -17,6 +17,7 @@ Core.lua
 QuestData.lua
 NavTransitData.lua
 NavRoadData.lua
+QuestNavGuides.lua
 NavRouter.lua
 PreviewCard.lua
 Tooltips.lua

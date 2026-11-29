@@ -1277,6 +1277,36 @@ SlashCmdList["QUESTPAD"] = function(msg)
         if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
         if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end
         if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+    elseif cmd == "way" or cmd == "waypoint" or cmd == "pin" or cmd == "mark" then
+        local sub = string.lower(tostring(arg or ""))
+        if sub == "clear" or sub == "off" or sub == "remove" or sub == "none" then
+            if ns.QuestData and ns.QuestData.ClearPin then
+                ns.QuestData.ClearPin()
+                ns.Print("Custom Map Pin cleared — resuming quest navigation.")
+            end
+        else
+            local xNum = tonumber((tostring(arg or ""):gsub(",", "")))
+            local yNum = tonumber((tostring(arg2 or ""):gsub(",", "")))
+            if xNum and yNum then
+                local label = string.match(tostring(msg or ""), "^%S+%s+%S+%s+%S+%s+(.+)$")
+                local mapId = nil
+                if WorldMapFrame and WorldMapFrame:IsShown() and type(WorldMapFrame.GetMapID) == "function" then
+                    local okM, mid = pcall(WorldMapFrame.GetMapID, WorldMapFrame)
+                    if okM and type(mid) == "number" and mid > 0 then mapId = mid end
+                end
+                if not mapId and ns.QuestData and ns.QuestData.GetPlayerPosition then
+                    local p = ns.QuestData.GetPlayerPosition()
+                    mapId = p and p.uiMapId or nil
+                end
+                if mapId and ns.QuestData and ns.QuestData.SetCustomMapPin then
+                    ns.QuestData.SetCustomMapPin(mapId, xNum, yNum, label)
+                else
+                    ns.Print("|cffff5555Could not determine map zone for waypoint.|r Open a zone map first.")
+                end
+            else
+                ns.Print("Usage: |cff4fd1ff/qpad way <x> <y> [label]|r (e.g. |cff00ff96/qpad way 49.4 12.9 Stonewrought Dam|r) or |cff4fd1ff/qpad way clear|r. You can also |cff00ff96Ctrl+Click|r / |cff00ff96Alt+Click|r or tap |cff00ff96R1/RB|r on the World Map!")
+            end
+        end
     elseif cmd == "borderless" or cmd == "borders" or cmd == "border" then
         ns.db.style.borderless = not ns.IsBorderlessUI()
         ns.ApplyAllStyles()
