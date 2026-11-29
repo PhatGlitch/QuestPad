@@ -1,49 +1,115 @@
-# QuestPad (Gamepad Questing & GPS Companion)
+# QuestPad — Real-Time Azeroth GPS, Quest Companion & Dungeon Atlas
 
-**QuestPad** is a controller-first questing, multimodal GPS navigation, and Classic dungeon atlas addon built for **World of Warcraft: Forever (Interface 16001)**.
+> **Built for World of Warcraft: Forever (`1.60.1` / Interface `16001`)**  
+> **Controller-First (PlayStation & Xbox) • Full Mouse & Keyboard Support • Zero Combat Taint**
 
-## Key Features
+**QuestPad** transforms Classic questing into a modern open-world RPG experience — combining a **real-life-style turn-by-turn Azeroth GPS**, **quest-aware routing**, **party quest navigation**, **transparent unexplored map fog**, **3D mob/NPC previews**, and a **full 21-instance Classic Dungeon Atlas** in one lightweight, zero-taint addon.
 
-- **Multimodal Turn-by-Turn GPS Navigation (`Safe` vs. `Fast` Modes)**
-  - Routes along real Azeroth paved roads, city streets, Flight Masters (Gryphons / Wind Riders), Boats, Zeppelins, the Deeprun Tram, and Portals.
-  - **Safest / Common-Sense Mode**: Sticks to paved roads, avoids zones higher than your character's level, avoids opposite-faction towns/guards, and prefers safe transit.
-  - **Shortest / Fastest Mode**: Minimizes raw travel time across roads and transit.
-  - Draws a glowing GPS route line directly on your **Minimap** (clipped cleanly inside the circular rim) and **World Map**, with live turn-by-turn directions on your **Compass**.
-  - Automatically syncs your character's unlocked Flight Masters whenever you visit a Flight Master.
-- **Classic Dungeon Atlas with Bosses, Quest Markers & Hints**
-  - All 21 Classic dungeons and raids using Blizzard's native floor maps.
-  - Highlights bosses tied to your active quests, displays live 3D boss previews on hover, shows tactical fight hints, and lists missing exterior `!` dungeon pickups with 1-tap Compass pinning.
-- **Transparent World Map Fog Reveal**
-  - Reveals unexplored zone terrain through a configurable translucent mist veil (`25%`–`100%`) while keeping explored areas crisp and bright.
-- **Gamepad-First UI (PlayStation & Xbox Support, Zero Combat Taint)**
-  - Full D-Pad / bumper / face-button navigation across the Quest Tracker, Party Quests box, QuestPad Hub, and Dungeon Atlas — secured with `SecureHandlerStateTemplate` combat auto-release so it never blocks Loot All or action bars in combat.
-  - 3D rotating mob/NPC preview cards, kill XP & fight win-odds estimates, underground cave & dungeon/PvP badges, quest loot sparkles, and smart quest-item helper.
+Whether you're playing from the couch with a **DualSense / Xbox controller** or running **Mouse & Keyboard**, QuestPad automatically detects your input mode in real time and adapts every tooltip, legend, and control seamlessly.
+
+---
+
+## Highlights at a Glance
+
+### 1. Real-Time Multimodal Azeroth GPS (`Safe` vs. `Fast`)
+Forget straight-line arrows pointing you straight into cliffs, oceans, or skull-level zones. QuestPad computes real paths across **10,600+ road nodes & 24,900+ road edges** covering Eastern Kingdoms and Kalimdor, chained seamlessly with every public transit network:
+
+- **Follows Real Roads & Transit:** Routes smoothly down paved Azeroth roads, capital city streets, **Gryphons / Wind Riders**, **Boats**, **Zeppelins**, the **Deeprun Tram**, and **World Portals** — with live **anti-aliased vector ribbons** on your **Minimap**, **Zone Map**, **Continent Map**, and even **cross-ocean Boat/Zeppelin lines across the full Azeroth World Map**.
+- **`Safe` vs. `Fast` Modes (1-Click Compass Pill):**
+  - **`Safe` (Common-Sense):** Sticks to paved roads, avoids zones above your level, routes around hostile enemy capitals & town guards, and prefers safe transit.
+  - **`Fast` (Shortest):** Raw fastest travel time across roads and transit.
+- **IRL-GPS Construction / Danger Zone Stripes:** Any stretch of road crossing a zone too high level for your character or guarded by hostile enemy NPCs automatically switches to **diagonal striped Amber-Orange (Caution) or Crimson-Red (High Danger / Skull / Hostile Guards)** hazard stripes on both maps, plus live `[Lv30+!]` / `[Hostile!]` Compass warnings so you know to stay glued to the road!
+- **Live Speed-Aware ETA:** Displays real-time estimated travel time right on the Compass (`~1m 12s`) that dynamically adapts the instant you mount up, pop Sprint, Ghost Wolf, Travel Form, or Aspect of the Cheetah — and even counts down live mid-flight!
+- **Per-Character Unlocked Flight Master Sync & Glowing Flight Map Highlight:**
+  - Automatically syncs your character's **exact unlocked Flight Masters** (`CURRENT` / `REACHABLE`) the moment you talk to any Flight Master — and auto-detects brand-new discoveries live (`"New flight path discovered!"`).
+  - Never tells you to fly to a locked Flight Master; instead flies you to your closest unlocked Flight Master and draws the road the rest of the way.
+  - When you open the Flight Master map, QuestPad lights up the exact button to click with a **pulsing glowing ring + `GPS: Fly Here (ETA)` badge**!
+- **Hoverable Transit, Escort & Guide Pins:** Hover any Flight, Boat, Zeppelin, Tram, Portal, Escort, or Quest Guide dot on the World Map (with either Mouse or Controller Crosshair) to see exact boarding/landing details and travel times.
+- **Strict Alliance / Horde & Class Awareness:** Automatically detects your character's faction, class, and level — enforcing Alliance vs. Horde transit, Druid-only Moonglade Flight Masters, and hostile town guard avoidance.
+- **Party-Safe Alternate Shortcut Suggestions:** Your primary route always stays universal so you never ditch party members — while a sleek optional **`Alt:`** row & tooltip alerts you whenever a level/reagent/cooldown-verified **Mage Teleport**, **Mage Party Portal (when grouped!)**, **Druid Teleport: Moonglade**, **Shaman Astral Recall**, or your auto-detected **Hearthstone Home** saves major time!
+- **Adjustable Line Transparency:** Slightly transparent by default (`70%`) so roads and map labels stay readable underneath, with a smooth **`Nav Line Opacity` (`20%–100%`)** slider in Settings.
+
+---
+
+### 2. Quest-Aware Navigation, Multi-Area Branches & Custom Map Pins
+QuestPad's GPS doesn't just know the map — it understands your quests:
+
+- **Multi-Area Branching Paths:** When quest mobs or objects spawn in multiple camps or mines, QuestPad draws your bright primary ribbon to the closest area and forks **softer translucent branch lines** cleanly off the road to up to 2 alternate camps — zero overlapping clutter!
+- **Cave, Dungeon, PvP & Indoor Color Fades:** As your route approaches or enters a cave/mine, dungeon entrance, PvP area, or exits indoors, the ribbon smoothly fades to match QuestPad's exact location palette:
+  - **Warm Cave Amber** (`[Cave]` / `Enter Cave / Below`)
+  - **Arcane Dungeon Purple** (`[Dungeon]` / `[Raid]`)
+  - **PvP Crimson** (`[PvP]`)
+  - **Sky-Cyan** (`Exit Outside`)
+- **Automatic Escort Quest Paths:** Whenever you track an escort quest, QuestPad automatically traces the escort NPC's route in warm **Escort Gold-Orange** on both the World Map and Minimap (using runtime QuestieDB `npc.waypoints` or escort start → finish routing).
+- **Curated Parkour & Tricky-Terrain Quest Guides (`QuestNavGuides.lua`):** Step-by-step custom waypoints & live Compass callouts (`Climb`, `Jump`, `Click`, `Trail`) for non-obvious terrain tricks — including the **entire 6-step WoW: Forever Cozy Sleeping Bag chain** (Alliance & Horde starts, Stonetalon ridge jump, Stonewrought Dam ledge drop, Thoradin's Wall wooden cart climb!) plus QuestieDB `extraObjectives` hidden intermediate step support.
+- **Drop Custom GPS Map Pins Anywhere:**
+  - **Controller:** Aim the World Map joystick crosshair anywhere (even on zoomed-out Continent maps!) and tap **`R1` / `RB`** to drop a custom GPS pin; tap **`L1` / `LB`** to clear.
+  - **Mouse:** **`Ctrl + Left-Click`** (syncs natively with Blizzard Map Pins!) or **`Alt + Left-Click`** anywhere on the map; **`Alt + Right-Click`** or Right-Click the pin to clear.
+  - **Chat:** `/qpad way 49.4 12.9 Stonewrought Dam` (and `/qpad way clear`).
+  - **Auto-Clears on Arrival** within 15 yards so quest navigation seamlessly resumes!
+
+---
+
+### 3. First-Class Party Quest Tracking & Navigation
+- Dedicated borderless **Party Quests HUD** and **Hub Party Tab** showing shared and teammate-only quests.
+- Click or select **any party member's quest** to get **full GPS routing** — roads, flights, multi-area branches, escort paths, curated guides, and even live fallback routing to your party member's current position if a quest has no database spawns yet!
+
+---
+
+### 4. Classic Dungeon Atlas (All 21 Dungeons & Raids)
+- Native Blizzard multi-floor maps for every Classic dungeon and raid, accessible via the **purple `Dungeon Map` button** on `WorldMapFrame`, `/qpad dungeon [name]`, or auto-opening inside instances.
+- Highlights bosses tied to your active quests, displays **live rotating 3D boss previews** on hover, shows tactical fight hints, lists missing exterior `!` dungeon quest pickups with 1-tap Compass pinning, and supports full D-Pad & Mouse navigation.
+
+---
+
+### 5. Transparent World Map Fog Reveal
+- Reveals unexplored sub-zones on the World Map through a clean translucent mist veil (**default `40%`**, adjustable `25%–100%` in Settings or `/qpad fog [25-100]`) using native WoW: Forever client overlay textures — see roads, rivers, and quest areas clearly while still knowing at a glance what you haven't explored yet.
+
+---
+
+### 6. Gamepad-First & Mouse/Keyboard-Friendly Polish
+- **Zero Combat Taint:** Every gamepad capture frame uses Blizzard's `SecureHandlerStateTemplate` to auto-release bindings the instant combat begins — never breaks Loot All, action bars, or combat clicks.
+- **PlayStation & Xbox Native Button Icons:** Switch cleanly between PlayStation (`✕ ○ □ △`) and Xbox (`A B X Y`) icons, or toggle **Pad: AUTO / ON / OFF**.
+- **3D Rotating Mob & NPC Preview Cards:** Hover map pins, spawn dots, tooltips, or dungeon bosses to see live 3D models.
+- **Combat & Leveling Intel:** Estimated **Solo/Party Kill XP**, **Fight Win Odds**, **Underground Cave / Dungeon / PvP Badges**, **Quest Loot Sparkles** (survives graphic preset resets), **Smart Quest-Item Helper** (combat-safe clickable button), and **AutoQuest + Smart Reward Picker** (hold `Shift` to pause).
+
+---
 
 ## Slash Commands
 
 | Command | Action |
 |---|---|
-| `/qpad` (or `/qp`) | Toggle QuestPad Hub |
-| `/qpad gps [safe\|fast\|on\|off]` | Toggle GPS routing or switch between Safest and Fastest mode |
-| `/qpad dungeon [name]` | Open Dungeon Map Atlas (e.g., `/qpad dungeon stockade`, `/qpad dungeon bfd`) |
-| `/qpad fog [25-100]` | Toggle transparent World Map fog or set visibility percentage |
+| `/qpad` *(or `/qp`, `/qpilot`)* | Toggle the QuestPad Hub |
+| `/qpad gps [safe\|fast\|on\|off]` | Toggle GPS routing or switch between **Safe** and **Fast** mode |
+| `/qpad gps alpha <20-100>` | Adjust GPS navigation ribbon opacity |
+| `/qpad gps flights` | Show your detected Faction, Class, Hearthstone Home, Ready Teleports & Synced Flight Masters |
+| `/qpad way <x> <y> [label]` | Drop a custom GPS waypoint on the open/current map (`/qpad way clear` to remove) |
+| `/qpad dungeon [name]` | Open the Classic Dungeon Atlas (e.g., `/qpad dungeon stockade`, `/qpad dungeon deadmines`) |
+| `/qpad fog [25-100]` | Toggle transparent World Map fog or set see-through visibility % |
 | `/qpad ps` / `/qpad xbox` | Switch controller button icon style |
-| `/qpad sparkles` | Toggle quest loot sparkles |
-| `/qpad unpin` | Clear pinned waypoint and return to auto-closest objective |
+| `/qpad sparkles` | Toggle persistent Quest Loot Sparkles |
+| `/qpad unpin` | Clear pinned quest/waypoint and return to auto-closest objective |
 | `/qpad reset` | Reset HUD window positions |
+
+---
 
 ## Installation
 
 1. Copy the **`QuestPad`** folder into your WoW AddOns directory:
-   `World of Warcraft\_forever_\Interface\AddOns\QuestPad`
-2. *(Strongly Recommended)* Install and enable **[QuestieDB](https://github.com/Questie/QuestieDB)** (or **[Questie](https://github.com/Questie/Questie)**) for exact mob/object spawn dots, drop rates, patrol paths, and available `!` quest pickups. QuestPad queries `LibQuestieDB-1.0` at runtime and does not bundle any QuestieDB files.
+   ```text
+   World of Warcraft\_forever_\Interface\AddOns\QuestPad
+   ```
+2. *(Strongly Recommended)* Install and enable **[QuestieDB](https://github.com/Questie/QuestieDB)** (or **[Questie](https://github.com/Questie/Questie)**) for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, and available `!` quest pickups. QuestPad queries `LibQuestieDB-1.0` strictly at runtime and does **not** bundle any QuestieDB files.
+3. Log in and **talk to any Flight Master once per continent** so QuestPad can sync your character's exact unlocked flight paths!
+
+---
 
 ## Credits & Acknowledgments
 
 QuestPad builds upon and integrates cleanly with the work of the WoW Classic / WoW: Forever open-source addon community:
 
 - **[Questie & QuestieDB](https://github.com/Questie/Questie)** (Questie Team) — Optional runtime quest database (`LibQuestieDB-1.0`, never bundled).
-- **[Shortest Path Forever](https://github.com/cjber/shortest-path-forever)** (Cillian Berragan / `cjber`, `GPL-3.0-or-later`) — Azeroth road texture graph, flight master network, boat/zeppelin schedules, portals, and zone safety ranges.
+- **[Shortest Path Forever](https://github.com/cjber/shortest-path-forever)** (Cillian Berragan / `cjber`, `GPL-3.0-or-later`) — Azeroth road texture graph, flight master network, boat/zeppelin schedules, portals, teleport landing coords, and zone safety ranges.
 - **[Polestar](https://github.com/fitzforge/polestar)** (Fitz, `GPL-3.0-or-later`) — Capital city walking trails (via Shortest Path Forever).
 - **[InFlight](https://github.com/LudiusMaximus/InFlight)** (TotalPackage, Deranjata, LudiusMaximus, `MIT`) — Measured Classic flight durations (via Shortest Path Forever).
 - **[OpenMap](https://github.com/openmap-world/openmap)** (OpenMap contributors, `MIT`) — WoW: Forever 1.60.1 native client `FileDataID` overlay & dungeon floor tile indices and journal boss coordinates.
@@ -53,5 +119,5 @@ QuestPad builds upon and integrates cleanly with the work of the WoW Classic / W
 
 ## License
 
-QuestPad is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**.
+QuestPad is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**.  
 See [LICENSE](LICENSE) and [CREDITS.md](CREDITS.md) for full license texts and detailed third-party notices.
