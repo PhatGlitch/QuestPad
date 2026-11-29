@@ -2,6 +2,9 @@ package-as: QuestPad
 
 license-output: LICENSE
 
+required-dependencies:
+  - questiedb
+
 ignore:
   - .gitignore
   - .pkgmeta

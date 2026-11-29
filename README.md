@@ -17,8 +17,9 @@ Whether you're playing from the couch with a **DualSense / Xbox controller** or 
      ```text
      World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc
      ```
-2. *(Strongly Recommended — Database Only!)* Install standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, and available `!` quest pickups. **You do NOT need to install the full Questie addon** — QuestPad queries `QuestieDB` (`LibQuestieDB-1.0`) directly at runtime and never bundles any QuestieDB files:
-   - **CurseForge (Standalone QuestieDB):** [Download QuestieDB on CurseForge](https://www.curseforge.com/wow/addons/questiedb)
+2. **Install Required Dependency — Standalone [QuestieDB](https://www.curseforge.com/wow/addons/questiedb) *(Database Only!)*:**  
+   QuestPad requires standalone **QuestieDB** for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, dungeon quest matching, and available `!` quest pickups. **You do NOT need to install the full Questie addon** — QuestPad queries `QuestieDB` (`LibQuestieDB-1.0`) directly at runtime and never bundles any QuestieDB files:
+   - **CurseForge (Standalone QuestieDB):** [Download QuestieDB on CurseForge](https://www.curseforge.com/wow/addons/questiedb) *(installed automatically if you use the CurseForge App!)*
    - **Direct Download (WoW: Forever ZIP):** [QuestieDB-1.1.7-Forever.zip](https://github.com/Questie/QuestieDB/releases/download/v1.1.7/QuestieDB-1.1.7-Forever.zip) *(or grab the newest `*-Forever.zip` from [QuestieDB Latest Releases](https://github.com/Questie/QuestieDB/releases/latest) — do **not** download GitHub's "Source code" archive)*
 3. Log in and **talk to any Flight Master once per continent** so QuestPad can sync your character's exact unlocked flight paths!
 
@@ -112,7 +113,7 @@ QuestPad's GPS doesn't just know the map — it understands your quests:
 
 QuestPad builds upon and integrates cleanly with the work of the WoW Classic / WoW: Forever open-source addon community:
 
-- **[Questie & QuestieDB](https://github.com/Questie/Questie)** (Questie Team) — Optional runtime quest database (`LibQuestieDB-1.0`, never bundled).
+- **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb) / [Questie](https://github.com/Questie/Questie)** (Questie Team) — Required runtime quest database (`LibQuestieDB-1.0`, never bundled).
 - **[Shortest Path Forever](https://github.com/cjber/shortest-path-forever)** (Cillian Berragan / `cjber`, `GPL-3.0-or-later`) — Azeroth road texture graph, flight master network, boat/zeppelin schedules, portals, teleport landing coords, and zone safety ranges.
 - **[Polestar](https://github.com/fitzforge/polestar)** (Fitz, `GPL-3.0-or-later`) — Capital city walking trails (via Shortest Path Forever).
 - **[InFlight](https://github.com/LudiusMaximus/InFlight)** (TotalPackage, Deranjata, LudiusMaximus, `MIT`) — Measured Classic flight durations (via Shortest Path Forever).

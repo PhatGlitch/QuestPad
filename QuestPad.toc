@@ -6,7 +6,8 @@
 ## License: GPL-3.0-or-later
 ## X-License: GPL-3.0-or-later
 ## X-Category: Quests & Leveling
-## OptionalDeps: Questie, QuestieDB, HumanTankEasyMode
+## RequiredDeps: QuestieDB
+## OptionalDeps: Questie, HumanTankEasyMode
 ## SavedVariables: QuestPadDB
 ## SavedVariablesPerCharacter: QuestPadCharDB
 ## IconTexture: Interface\AddOns\QuestPad\Icons\compass_arrow.tga
