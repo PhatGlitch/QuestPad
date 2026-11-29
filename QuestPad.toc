@@ -5,6 +5,7 @@
 ## Version: 1.0.0
 ## License: GPL-3.0-or-later
 ## X-License: GPL-3.0-or-later
+## X-Curse-Project-ID: 1840923
 ## X-Category: Quests & Leveling
 ## RequiredDeps: QuestieDB
 ## OptionalDeps: Questie, HumanTankEasyMode

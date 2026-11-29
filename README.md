@@ -11,9 +11,10 @@ Whether you're playing from the couch with a **DualSense / Xbox controller** or 
 
 ## Quick Download & Install
 
-1. **Download QuestPad (Ready-to-Extract ZIP):**
-   - **Direct Download:** [**QuestPad-v1.0.0.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.0.zip) *(or browse all versions on [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*
-   - Extract the ZIP straight into your WoW: Forever AddOns folder so the final path is:
+1. **Download QuestPad:**
+   - **CurseForge (1-Click App Install):** [**Download QuestPad on CurseForge**](https://www.curseforge.com/wow/addons/questpad) *(automatically installs required `QuestieDB`!)*
+   - **Direct GitHub ZIP (Ready-to-Extract):** [**QuestPad-v1.0.0.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.0.zip) *(or browse all versions on [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*
+   - If installing manually from ZIP, extract straight into your WoW: Forever AddOns folder so the final path is:
      ```text
      World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc
      ```
