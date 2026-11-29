@@ -1,0 +1,18 @@
+package-as: QuestPad
+
+license-output: LICENSE
+
+ignore:
+  - .gitignore
+  - .pkgmeta
+  - .git
+  - .github
+  - .gemini
+  - .antigravity
+  - .vscode
+  - .idea
+  - scratch
+  - "*.bak"
+  - "*.tmp"
+  - "*.log"
+  - "*.zip"

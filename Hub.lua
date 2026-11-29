@@ -1,0 +1,1949 @@
+local _, ns = ...
+
+local Hub = {}
+ns.Hub = Hub
+
+local mainFrame = nil
+local launcherBtn = nil
+local focusRing = nil
+local padLegendFS = nil
+local headerStatusFS = nil
+
+local tabButtons = {}
+local tabPanels = {}
+local tabFocusables = {}
+local tabScrollFrames = {}
+local styledFrames = {}
+
+local activeTab = 1
+local focusIndex = 0
+local radarFilter = "ALL"
+local selectedDetailQuestId = nil
+local abandonConfirmQuestId = nil
+local abandonConfirmUntil = 0
+
+--------------------------------------------------------------------------------
+-- Shared UI Builders (Strict Text Clamping for 65% UI Scale)
+--------------------------------------------------------------------------------
+local function TrackStyled(frame, borderedDef, bgR, bgG, bgB, bgA, brR, brG, brB, brA)
+    table.insert(styledFrames, {
+        frame = frame,
+        def = borderedDef,
+        bg = { bgR, bgG, bgB, bgA },
+        br = { brR, brG, brB, brA },
+    })
+    ns.ApplyBackdropStyle(frame, borderedDef, bgR, bgG, bgB, bgA, brR, brG, brB, brA)
+    return frame
+end
+
+local function RegisterFocusable(tabIdx, widget)
+    tabFocusables[tabIdx] = tabFocusables[tabIdx] or {}
+    table.insert(tabFocusables[tabIdx], widget)
+    return widget
+end
+
+local function ResetDynamicFocusables(tabIdx, staticCount)
+    local list = tabFocusables[tabIdx]
+    if not list then return end
+    while #list > staticCount do
+        table.remove(list)
+    end
+end
+
+local function CreateBtn(parent, tabIdx, width, height, text)
+    local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    btn:SetSize(width, height)
+    btn:SetText(text or "")
+    ns.ClampButtonText(btn, 5)
+    if tabIdx then
+        RegisterFocusable(tabIdx, btn)
+    end
+    return btn
+end
+
+local function CreateCard(parent, width, height, titleText)
+    local card = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    card:SetSize(width, height)
+    TrackStyled(card, ns.BACKDROP_CLASSIC_CARD, 0.09, 0.11, 0.15, 0.94, 0.31, 0.82, 1.0, 0.70)
+    if titleText then
+        local hdr = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        hdr:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -8)
+        hdr:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -8)
+        hdr:SetJustifyH("LEFT")
+        ns.ClampFontString(hdr, true)
+        hdr:SetText("|cff4fd1ff" .. titleText .. "|r")
+        card.title = hdr
+    end
+    return card
+end
+
+local function CreateCheckbox(parent, tabIdx, label, maxWidth, getFn, setFn)
+    local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+    cb:SetSize(22, 22)
+    local fs = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    fs:SetWidth(maxWidth or 240)
+    fs:SetJustifyH("LEFT")
+    ns.ClampFontString(fs, true)
+    fs:SetText(label)
+    cb.label = fs
+    cb.getFn = getFn
+    cb.setFn = setFn
+    cb:SetScript("OnClick", function(self)
+        local checked = self:GetChecked() and true or false
+        ns.PlayClickSound(checked)
+        if self.setFn then self.setFn(checked) end
+    end)
+    cb.Refresh = function(self)
+        if self.getFn then
+            self:SetChecked(self.getFn() and true or false)
+        end
+    end
+    if tabIdx then
+        RegisterFocusable(tabIdx, cb)
+    end
+    return cb
+end
+
+local function CreateScrollArea(parent, width, height, tabIdx)
+    local outer = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    outer:SetSize(width, height)
+    TrackStyled(outer, ns.BACKDROP_CLASSIC_CARD, 0.06, 0.07, 0.10, 0.96, 0.25, 0.50, 0.65, 0.75)
+
+    local sf = CreateFrame("ScrollFrame", nil, outer, "UIPanelScrollFrameTemplate")
+    sf:SetPoint("TOPLEFT", outer, "TOPLEFT", 8, -8)
+    sf:SetPoint("BOTTOMRIGHT", outer, "BOTTOMRIGHT", -28, 8)
+
+    local content = CreateFrame("Frame", nil, sf)
+    content:SetSize(width - 42, 10)
+    sf:SetScrollChild(content)
+
+    outer.scrollFrame = sf
+    outer.content = content
+    if tabIdx then
+        tabScrollFrames[tabIdx] = sf
+    end
+    return outer, content
+end
+
+local function ClearPool(container)
+    if container and container._pool then
+        for i = 1, #container._pool do
+            container._pool[i]:Hide()
+        end
+        container._pool = {}
+    end
+end
+
+local function TrackPool(container, w)
+    container._pool = container._pool or {}
+    table.insert(container._pool, w)
+    return w
+end
+
+--------------------------------------------------------------------------------
+-- Native Gamepad Navigation (Green Focus Ring + Auto-Scroll + Combat Release)
+--------------------------------------------------------------------------------
+local function ScrollFocusedIntoView(widget)
+    local sf = tabScrollFrames[activeTab]
+    if not sf or not widget then return end
+    local sfTop = sf:GetTop()
+    local sfBot = sf:GetBottom()
+    local wTop = widget:GetTop()
+    local wBot = widget:GetBottom()
+    if not (sfTop and sfBot and wTop and wBot) then return end
+
+    -- Only adjust if widget belongs to scroll child hierarchy
+    local cur = sf:GetVerticalScroll() or 0
+    local maxS = (type(sf.GetVerticalScrollRange) == "function" and sf:GetVerticalScrollRange()) or 0
+    if maxS <= 0 then return end
+
+    if wTop > sfTop - 4 then
+        local delta = wTop - (sfTop - 8)
+        sf:SetVerticalScroll(math.max(0, cur - delta))
+    elseif wBot < sfBot + 4 then
+        local delta = (sfBot + 8) - wBot
+        sf:SetVerticalScroll(math.min(maxS, cur + delta))
+    end
+end
+
+local activeQuestDetailUpdater = nil
+
+local function UpdatePadLegend(allowCapture)
+    if not padLegendFS then return end
+    local pad = ns.GetPadIcons(13)
+    if allowCapture then
+        local list = tabFocusables[activeTab]
+        local w = list and list[focusIndex] or nil
+        if w and w._isSlider then
+            padLegendFS:SetText(string.format(
+                "%s%s Tabs  |  %s%s Adjust  |  %s%s Focus  |  %s +10%%  |  %s Close",
+                pad.LB, pad.RB, pad.LEFT, pad.RIGHT, pad.UP, pad.DOWN, pad.A, pad.B))
+        else
+            padLegendFS:SetText(string.format(
+                "%s%s Tabs  |  %s%s Focus  |  %s Select  |  %s Close  |  %s%s Scroll",
+                pad.LB, pad.RB, pad.UP, pad.DOWN, pad.A, pad.B, pad.X, pad.Y))
+        end
+    else
+        padLegendFS:SetText("|cff8899aaSlash: /qpad, /qpilot, /qp  |  Keybinds: Options -> AddOns -> QuestPad  |  Left-Drag to Move|r")
+    end
+end
+
+local function UpdateFocusRing()
+    if not focusRing then return end
+    local list = tabFocusables[activeTab]
+    if not list or #list == 0 or focusIndex < 1 or focusIndex > #list then
+        focusRing:Hide()
+        return
+    end
+    local target = list[focusIndex]
+    if not target or not target:IsShown() then
+        focusRing:Hide()
+        return
+    end
+    ScrollFocusedIntoView(target)
+    focusRing:SetParent(target)
+    focusRing:ClearAllPoints()
+    focusRing:SetPoint("TOPLEFT", target, "TOPLEFT", -3, 3)
+    focusRing:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", 3, -3)
+    focusRing:SetFrameLevel((target.GetFrameLevel and target:GetFrameLevel() or 10) + 6)
+    focusRing:Show()
+
+    -- Live Quest Details auto-preview when D-Padding across Active Quests!
+    if activeTab == 1 and target._previewQuestId and target._previewQuestId ~= selectedDetailQuestId then
+        selectedDetailQuestId = target._previewQuestId
+        if activeQuestDetailUpdater then
+            activeQuestDetailUpdater()
+        end
+    elseif (activeTab == 2 or activeTab == 3) and target._previewQuestId and ns.PreviewCard and ns.PreviewCard.ShowForQuest then
+        ns.PreviewCard.ShowForQuest(mainFrame, target._previewQuestId, {
+            isComplete = target._previewIsComplete,
+            kindHint = target._previewKind,
+        })
+    elseif ns.PreviewCard and ns.PreviewCard.Hide then
+        ns.PreviewCard.Hide()
+    end
+    UpdatePadLegend(mainFrame and mainFrame:IsShown() and not ns.InCombat() and ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav and ns.IsGamepadActive())
+end
+
+local function MoveFocus(delta)
+    local list = tabFocusables[activeTab]
+    if not list or #list == 0 then return end
+    local tries = 0
+    local idx = focusIndex
+    repeat
+        idx = idx + delta
+        if idx < 1 then idx = #list end
+        if idx > #list then idx = 1 end
+        tries = tries + 1
+        local w = list[idx]
+        local enabled = (not w.IsEnabled) or w:IsEnabled()
+        if w and w:IsShown() and enabled then
+            focusIndex = idx
+            UpdateFocusRing()
+            return
+        end
+    until tries >= #list
+end
+
+local function AdjustFocusedSlider(deltaStep)
+    local list = tabFocusables[activeTab]
+    if not list or focusIndex < 1 or focusIndex > #list then return false end
+    local w = list[focusIndex]
+    if not w or not w._isSlider or not w:IsShown() then return false end
+    local cur = w:GetValue() or w._minVal or 0
+    local step = w._padStep or 5
+    local nxt = ns.Clamp(cur + (deltaStep * step), w._minVal or 0, w._maxVal or 100)
+    -- Snap cleanly onto exact 100% / maxVal
+    if deltaStep > 0 and (w._maxVal - nxt) < step and nxt < w._maxVal then
+        nxt = w._maxVal
+    end
+    ns.PlayClickSound(true)
+    w:SetValue(nxt)
+    return true
+end
+
+local function ActivateFocusedWidget()
+    local list = tabFocusables[activeTab]
+    if not list or focusIndex < 1 or focusIndex > #list then return end
+    local w = list[focusIndex]
+    if not w or not w:IsShown() then return end
+    if w.IsEnabled and not w:IsEnabled() then return end
+
+    if w._isSlider then
+        local cur = w:GetValue() or w._minVal or 0
+        local maxV = w._maxVal or 100
+        local minV = w._minVal or 0
+        local nxt = (cur >= maxV) and minV or math.min(maxV, cur + 10)
+        ns.PlayClickSound(true)
+        w:SetValue(nxt)
+        UpdateFocusRing()
+        return
+    end
+
+    if w.GetChecked and w.SetChecked then
+        w:SetChecked(not w:GetChecked())
+    end
+    local onClick = w.GetScript and w:GetScript("OnClick")
+    if onClick then
+        onClick(w, "LeftButton")
+    end
+    UpdateFocusRing()
+end
+
+local function ScrollActiveTab(deltaPx)
+    local sf = tabScrollFrames[activeTab]
+    if not sf or type(sf.GetVerticalScroll) ~= "function" or type(sf.SetVerticalScroll) ~= "function" then
+        return
+    end
+    local cur = sf:GetVerticalScroll() or 0
+    local maxScroll = (type(sf.GetVerticalScrollRange) == "function" and sf:GetVerticalScrollRange()) or 400
+    sf:SetVerticalScroll(ns.Clamp(cur + deltaPx, 0, math.max(0, maxScroll)))
+end
+
+function Hub.UpdateGamepadCapture()
+    if not mainFrame then return end
+    local allow = mainFrame:IsShown()
+        and (not ns.InCombat())
+        and ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav
+        and ns.IsGamepadActive()
+
+    ns.SetGamepadCapture(mainFrame, allow and true or false)
+    UpdatePadLegend(allow)
+end
+
+local function HandleGamePadButton(self, button)
+    if ns.InCombat() then return end
+    if not self:IsShown() then
+        ns.SetGamepadCapture(self, false)
+        if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+        return
+    end
+    if not (ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav) then
+        ns.SetGamepadCapture(self, false)
+        if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+        return
+    end
+
+    local list = tabFocusables[activeTab]
+    local focused = (list and focusIndex >= 1 and focusIndex <= #list) and list[focusIndex] or nil
+
+    local handled = true
+    if button == "PADLSHOULDER" then
+        local nxt = activeTab - 1
+        if nxt < 1 then nxt = #tabPanels end
+        ns.PlayClickSound(true)
+        Hub.SelectTab(nxt)
+    elseif button == "PADRSHOULDER" then
+        local nxt = activeTab + 1
+        if nxt > #tabPanels then nxt = 1 end
+        ns.PlayClickSound(true)
+        Hub.SelectTab(nxt)
+    elseif button == "PADDLEFT" and focused and focused._isSlider then
+        AdjustFocusedSlider(-1)
+    elseif button == "PADDRIGHT" and focused and focused._isSlider then
+        AdjustFocusedSlider(1)
+    elseif button == "PADDUP" or button == "PADDLEFT" then
+        MoveFocus(-1)
+    elseif button == "PADDDOWN" or button == "PADDRIGHT" then
+        MoveFocus(1)
+    elseif button == "PAD1" then
+        ActivateFocusedWidget()
+    elseif button == "PAD2" then
+        if abandonConfirmQuestId then
+            abandonConfirmQuestId = nil
+            Hub.RefreshActiveTab()
+        else
+            Hub.Toggle()
+        end
+    elseif button == "PAD3" or button == "PADLTRIGGER" then
+        ScrollActiveTab(-90)
+    elseif button == "PAD4" or button == "PADRTRIGGER" then
+        ScrollActiveTab(90)
+    else
+        handled = false
+    end
+
+    if self.SetPropagateKeyboardInput and not ns.InCombat() then
+        pcall(self.SetPropagateKeyboardInput, self, not handled)
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Tab 1: Active Quests (Distance-Sorted, Pin / Details / Share / Abandon)
+--------------------------------------------------------------------------------
+local function BuildActiveQuestsTab(panel)
+    local topSummary = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    topSummary:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -8)
+    topSummary:SetWidth(420)
+    topSummary:SetJustifyH("LEFT")
+    ns.ClampFontString(topSummary, true)
+
+    local clearPinBtn = CreateBtn(panel, 1, 96, 22, "Clear Pin")
+    clearPinBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -104, -4)
+    clearPinBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        ns.QuestData.ClearPin()
+        panel:Refresh()
+    end)
+
+    local refreshBtn = CreateBtn(panel, 1, 86, 22, "Refresh")
+    refreshBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -4)
+    refreshBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        ns.QuestData.InvalidateCaches()
+        panel:Refresh()
+    end)
+
+    local staticCount = #(tabFocusables[1] or {})
+
+    -- Scrollable Quest List
+    local scrollOuter, content = CreateScrollArea(panel, 650, 282, 1)
+    scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -32)
+
+    -- Inline Quest Details Card with Live Rotating 3D Mob/NPC Preview & Item Icons!
+    local detailCard = CreateCard(panel, 650, 104, "Quest Details")
+    detailCard:SetPoint("TOPLEFT", scrollOuter, "BOTTOMLEFT", 0, -8)
+
+    local detailPreview = (ns.PreviewCard and ns.PreviewCard.CreateEmbeddedWidget) and ns.PreviewCard.CreateEmbeddedWidget(detailCard) or nil
+    if detailPreview then
+        detailPreview:SetPoint("TOPLEFT", detailCard, "TOPLEFT", 6, -6)
+    end
+
+    local detailItems = (ns.PreviewCard and ns.PreviewCard.CreateItemIconRow) and ns.PreviewCard.CreateItemIconRow(detailCard, 4) or nil
+    if detailItems then
+        detailItems:SetPoint("TOPRIGHT", detailCard, "TOPRIGHT", -8, -4)
+    end
+
+    local detailBody = detailCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    detailBody:SetPoint("TOPLEFT", detailCard, "TOPLEFT", 10, -26)
+    detailBody:SetPoint("BOTTOMRIGHT", detailCard, "BOTTOMRIGHT", -10, 6)
+    detailBody:SetJustifyH("LEFT")
+    detailBody:SetJustifyV("TOP")
+    detailBody:SetSpacing(2)
+
+    panel.Refresh = function()
+        ClearPool(content)
+        ResetDynamicFocusables(1, staticCount)
+
+        local quests = ns.QuestData.GetActiveQuests(true)
+        local pinnedId = ns.QuestData.GetPinnedQuestId()
+        local pinnedWp = ns.QuestData.GetPinnedWaypoint()
+        local pinStatus = pinnedId and "|cff4fd1ffPinned Quest|r"
+            or (pinnedWp and "|cffffd448Pinned Radar Target|r" or "|cff00ff96Auto-Closest|r")
+
+        topSummary:SetText(string.format("Active: |cffffffff%d|r  |  Compass: %s  |  DB: %s",
+            #quests, pinStatus, ns.QuestData.GetDataSourceLabel()))
+
+        if #quests == 0 then
+            local empty = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
+            empty:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -12)
+            empty:SetWidth(580)
+            empty:SetJustifyH("LEFT")
+            empty:SetText("No active quests in your log. Switch to |cffffd448Nearby Radar|r to find quests nearby!")
+            content:SetHeight(50)
+            if detailPreview then detailPreview:Hide() end
+            if detailItems then detailItems:Hide() end
+            detailCard.title:ClearAllPoints()
+            detailCard.title:SetPoint("TOPLEFT", detailCard, "TOPLEFT", 10, -6)
+            detailBody:ClearAllPoints()
+            detailBody:SetPoint("TOPLEFT", detailCard, "TOPLEFT", 10, -26)
+            detailBody:SetPoint("BOTTOMRIGHT", detailCard, "BOTTOMRIGHT", -10, 6)
+            detailCard.title:SetText("|cff4fd1ffQuest Details|r")
+            detailBody:SetText("|cff8899aaSelect any active quest to inspect objectives and turn-in details.|r")
+            return
+        end
+
+        if not selectedDetailQuestId or not ns.QuestData.GetQuestById(selectedDetailQuestId) then
+            selectedDetailQuestId = pinnedId or quests[1].questId
+        end
+
+        local now = GetTime and GetTime() or 0
+        if abandonConfirmQuestId and now > abandonConfirmUntil then
+            abandonConfirmQuestId = nil
+        end
+
+        local y = 0
+        for i = 1, #quests do
+            local q = quests[i]
+            local isPinned = (q.questId == pinnedId)
+
+            local row = TrackPool(content, CreateFrame("Frame", nil, content, "BackdropTemplate"))
+            row:SetSize(606, 56)
+            row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
+            ns.ApplyBackdropStyle(row, ns.BACKDROP_CLASSIC_CARD, 0.11, 0.13, 0.18, 0.92, 0.25, 0.45, 0.60, 0.70)
+            row:EnableMouse(true)
+            local rowQid = q.questId
+            row:SetScript("OnEnter", function()
+                if rowQid and rowQid ~= selectedDetailQuestId then
+                    selectedDetailQuestId = rowQid
+                    if activeQuestDetailUpdater then activeQuestDetailUpdater() end
+                end
+            end)
+
+            local bar = row:CreateTexture(nil, "ARTWORK")
+            bar:SetSize(3, 56)
+            bar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+            if isPinned then
+                bar:SetColorTexture(0.31, 0.82, 1.0, 1.0)
+            elseif q.isComplete then
+                bar:SetColorTexture(0.0, 1.0, 0.59, 0.95)
+            elseif q.isFailed then
+                bar:SetColorTexture(1.0, 0.35, 0.35, 0.95)
+            else
+                bar:SetColorTexture(0.45, 0.52, 0.62, 0.75)
+            end
+
+            local rightMeta = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            rightMeta:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -6)
+            rightMeta:SetWidth(148)
+            rightMeta:SetJustifyH("RIGHT")
+            ns.ClampFontString(rightMeta, true)
+            local distStr = ns.FormatYards(q.dist)
+            rightMeta:SetText(string.format("|cff8899aa%s|r  |cffffffff%s|r", ns.Truncate(q.zoneName, 14), distStr))
+
+            local titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            titleFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
+            titleFS:SetPoint("RIGHT", rightMeta, "LEFT", -6, 0)
+            titleFS:SetJustifyH("LEFT")
+            ns.ClampFontString(titleFS, true)
+            local tColor = q.isComplete and "|cff00ff96" or (isPinned and "|cff4fd1ff" or "|cffffffff")
+            local badge = isPinned and "|cff4fd1ff[PIN]|r " or (q.isComplete and "|cff00ff96[?]|r " or "")
+            local locTag = ""
+            if ns.QuestData and ns.QuestData.GetLocationContext and ns.QuestData.FormatLocationTag then
+                local qLoc = ns.QuestData.GetLocationContext({
+                    questId = q.questId,
+                    kind = q.isComplete and "TURNIN" or "OBJECTIVE",
+                    uiMapId = q.target and q.target.uiMapId,
+                    x = q.target and q.target.x,
+                    y = q.target and q.target.y,
+                })
+                local tStr = ns.QuestData.FormatLocationTag(qLoc)
+                if tStr ~= "" then locTag = " " .. tStr end
+            end
+            titleFS:SetText(string.format("%s%s[%d] %s|r%s", badge, tColor, q.level or 0, q.title, locTag))
+
+            local objFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            objFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -23)
+            objFS:SetWidth(308)
+            objFS:SetJustifyH("LEFT")
+            objFS:SetTextColor(0.78, 0.84, 0.90, 1.0)
+            ns.ClampFontString(objFS, true)
+            objFS:SetText(q.progressSummary)
+
+            -- 4 Concise 1-Tap Action Buttons on the Right
+            local qid = q.questId
+
+            local pinBtn = CreateBtn(row, 1, 64, 20, isPinned and "Unpin" or "Pin")
+            pinBtn._previewQuestId = qid
+            pinBtn:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -222, 6)
+            pinBtn:SetScript("OnClick", function()
+                ns.PlayClickSound(true)
+                if ns.QuestData.GetPinnedQuestId() == qid then
+                    ns.QuestData.ClearPin()
+                else
+                    ns.QuestData.PinQuest(qid)
+                end
+                panel:Refresh()
+            end)
+
+            local detBtn = CreateBtn(row, 1, 66, 20, "Details")
+            detBtn._previewQuestId = qid
+            detBtn:SetPoint("LEFT", pinBtn, "RIGHT", 4, 0)
+            detBtn:SetScript("OnClick", function()
+                ns.PlayClickSound(true)
+                selectedDetailQuestId = qid
+                panel:Refresh()
+            end)
+
+            local shareBtn = CreateBtn(row, 1, 60, 20, "Share")
+            shareBtn._previewQuestId = qid
+            shareBtn:SetPoint("LEFT", detBtn, "RIGHT", 4, 0)
+            if not q.isPushable then
+                shareBtn:Disable()
+            end
+            shareBtn:SetScript("OnClick", function()
+                ns.PlayClickSound(true)
+                ns.QuestData.ShareQuest(qid)
+            end)
+
+            local isConfirming = (abandonConfirmQuestId == qid)
+            local abBtn = CreateBtn(row, 1, 76, 20, isConfirming and "|cffff5555Confirm?|r" or "Abandon")
+            abBtn._previewQuestId = qid
+            abBtn:SetPoint("LEFT", shareBtn, "RIGHT", 4, 0)
+            abBtn:SetScript("OnClick", function()
+                ns.PlayClickSound(true)
+                if abandonConfirmQuestId == qid then
+                    abandonConfirmQuestId = nil
+                    ns.QuestData.AbandonQuest(qid)
+                else
+                    abandonConfirmQuestId = qid
+                    abandonConfirmUntil = (GetTime and GetTime() or 0) + 4.5
+                    panel:Refresh()
+                end
+            end)
+
+            y = y - 60
+        end
+
+        content:SetHeight(math.max(20, math.abs(y)))
+
+        -- Populate Inline Details Card + Live 3D Model & Item Icons (also updates live as you D-Pad or hover quests!)
+        local function UpdateDetailCard()
+            local det = ns.QuestData.GetQuestDetails(selectedDetailQuestId)
+            local intel = (selectedDetailQuestId and ns.QuestData.GetQuestIntel) and ns.QuestData.GetQuestIntel(selectedDetailQuestId) or nil
+            local showed3D, vis = false, nil
+            if detailPreview then
+                showed3D, vis = detailPreview:SetQuest(selectedDetailQuestId, det.isComplete, det.isComplete and "TURNIN" or "OBJECTIVE")
+            end
+            if detailItems then
+                detailItems:SetItems(vis and vis.items or nil)
+            end
+            local leftOff = showed3D and 106 or 10
+            local rightOff = (detailItems and detailItems:IsShown()) and -106 or -10
+            detailCard.title:ClearAllPoints()
+            detailCard.title:SetPoint("TOPLEFT", detailCard, "TOPLEFT", leftOff, -7)
+            detailCard.title:SetPoint("RIGHT", detailCard, "RIGHT", rightOff, 0)
+            detailBody:ClearAllPoints()
+            detailBody:SetPoint("TOPLEFT", detailCard, "TOPLEFT", leftOff, -27)
+            detailBody:SetPoint("BOTTOMRIGHT", detailCard, "BOTTOMRIGHT", -10, 6)
+
+            local xpStr = (intel and intel.xp and intel.xp > 0) and ("  |cff00ff96+" .. ns.QuestData.FormatXP(intel.xp) .. "|r") or ""
+            detailCard.title:SetText(string.format("|cff4fd1ff[%d] %s|r%s  |cff8899aa(%s)|r",
+                det.level or 0, ns.Truncate(det.title, showed3D and 28 or 36), xpStr, ns.Truncate(det.zoneName, 14)))
+
+            local lines = {}
+            if ns.QuestData and ns.QuestData.FormatLocationTooltipLine then
+                local dLoc = intel and intel.loc
+                if not dLoc and selectedDetailQuestId and ns.QuestData.GetLocationContext then
+                    dLoc = ns.QuestData.GetLocationContext({
+                        questId = selectedDetailQuestId,
+                        kind = det.isComplete and "TURNIN" or "OBJECTIVE",
+                    })
+                end
+                local locLine = ns.QuestData.FormatLocationTooltipLine(dLoc)
+                if locLine then
+                    table.insert(lines, locLine)
+                end
+            end
+            if det.objectives and #det.objectives > 0 then
+                local parts = {}
+                for k = 1, math.min(3, #det.objectives) do
+                    local o = det.objectives[k]
+                    table.insert(parts, (o.finished and "|cff00ff96" or "|cffffffff") .. o.text .. "|r")
+                end
+                table.insert(lines, table.concat(parts, "  |  "))
+            elseif det.isComplete then
+                local fin = (det.finisherName ~= "" and det.finisherName) or (intel and intel.finisherName) or "Quest Giver"
+                table.insert(lines, "|cff00ff96Quest Complete — Return to " .. fin .. "|r")
+            end
+            if intel and not det.isComplete and intel.itemDrops and #intel.itemDrops > 0 then
+                local idr = intel.itemDrops[1]
+                local dParts = {}
+                for sIdx = 1, math.min(3, #idr.sources) do
+                    local s = idr.sources[sIdx]
+                    local rStr = s.isVendor and "|cff00ff96Vendor|r" or (type(s.rate) == "number" and ns.QuestData.FormatDropRate(s.rate) or "Object")
+                    table.insert(dParts, s.name .. " (" .. rStr .. ")")
+                end
+                if #dParts > 0 then
+                    table.insert(lines, "|cff4fd1ffDrops:|r " .. table.concat(dParts, ", "))
+                end
+            elseif intel and intel.nextName and intel.nextName ~= "" then
+                table.insert(lines, "|cff8899aaNext in chain:|r |cffffffff" .. intel.nextName .. "|r")
+            end
+            table.insert(lines, "|cffc5d0dc" .. ns.Truncate(det.description, 175) .. "|r")
+            detailBody:SetText(table.concat(lines, "\n"))
+        end
+        activeQuestDetailUpdater = UpdateDetailCard
+        UpdateDetailCard()
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Tab 2: Party Quests (100% Controller-Navigable Group Quest List & Pinning!)
+--------------------------------------------------------------------------------
+local function BuildPartyTab(panel)
+    local rescanBtn = CreateBtn(panel, 2, 112, 22, "Rescan Group")
+    rescanBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -4)
+    rescanBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        if ns.PartyQuests and ns.PartyQuests.ForceRescan then
+            ns.PartyQuests.ForceRescan()
+        end
+        panel:Refresh()
+    end)
+
+    local hdrInfo = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hdrInfo:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -8)
+    hdrInfo:SetPoint("RIGHT", rescanBtn, "LEFT", -8, 0)
+    hdrInfo:SetJustifyH("LEFT")
+    ns.ClampFontString(hdrInfo, true)
+
+    local staticCount = #(tabFocusables[2] or {})
+    local scrollOuter, content = CreateScrollArea(panel, 650, 394, 2)
+    scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -32)
+
+    panel.Refresh = function()
+        ClearPool(content)
+        ResetDynamicFocusables(2, staticCount)
+
+        local members = (ns.PartyQuests and ns.PartyQuests.GetMembers) and ns.PartyQuests.GetMembers() or {}
+        if #members == 0 then
+            hdrInfo:SetText("|cff8899aaNot currently in a party or raid.|r")
+            local empty = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
+            empty:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -14)
+            empty:SetWidth(580)
+            empty:SetJustifyH("LEFT")
+            empty:SetText("Join a party or raid to view your teammates' active quests, drop rates, and pin their objectives straight to your Compass & Map with your controller.")
+            content:SetHeight(64)
+            return
+        end
+
+        hdrInfo:SetText(string.format("|cffb49bffGroup Members:|r %d  |cff8899aa(D-Pad + Select to Pin to Compass & Map)|r", #members))
+
+        local pinnedId = ns.QuestData.GetPinnedQuestId()
+        local pinnedWp = ns.QuestData.GetPinnedWaypoint()
+        local y = 0
+
+        for m = 1, #members do
+            local mem = members[m]
+            local mHdr = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontNormal"))
+            mHdr:SetPoint("TOPLEFT", content, "TOPLEFT", 4, y - 4)
+            mHdr:SetWidth(596)
+            mHdr:SetJustifyH("LEFT")
+            ns.ClampFontString(mHdr, true)
+            mHdr:SetText(string.format("|cff%s%s|r  |cff8899aa(Lv %d — %d quests)|r",
+                mem.classHex or "ffffff", mem.name, mem.level or 0, #mem.quests))
+            y = y - 22
+
+            if #mem.quests == 0 then
+                local noneFS = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"))
+                noneFS:SetPoint("TOPLEFT", content, "TOPLEFT", 14, y - 2)
+                noneFS:SetWidth(580)
+                noneFS:SetJustifyH("LEFT")
+                noneFS:SetText("|cff778899No quests detected yet — target a nearby mob or press Rescan Group.|r")
+                y = y - 22
+            else
+                for qi = 1, #mem.quests do
+                    local q = mem.quests[qi]
+                    local isPinned = (q.questId and pinnedId == q.questId)
+                        or (pinnedWp and pinnedWp.isParty and ((q.questId and pinnedWp.questId == q.questId)
+                            or (pinnedWp.title and q.title and string.find(pinnedWp.title, q.title, 1, true))))
+                    local intel = (q.questId and q.questId > 0 and ns.QuestData.GetQuestIntel) and ns.QuestData.GetQuestIntel(q.questId) or nil
+
+                    local row = TrackPool(content, CreateFrame("Frame", nil, content, "BackdropTemplate"))
+                    row:SetSize(606, 56)
+                    row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
+                    ns.ApplyBackdropStyle(row, ns.BACKDROP_CLASSIC_CARD, 0.10, 0.10, 0.16, 0.94, 0.62, 0.48, 1.0, 0.70)
+
+                    local stripe = row:CreateTexture(nil, "ARTWORK")
+                    stripe:SetSize(3, 56)
+                    stripe:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+                    if isPinned then
+                        stripe:SetColorTexture(0.76, 0.56, 1.0, 1.0)
+                    elseif q.isComplete then
+                        stripe:SetColorTexture(0.0, 1.0, 0.59, 0.95)
+                    else
+                        stripe:SetColorTexture(0.55, 0.44, 0.88, 0.85)
+                    end
+
+                    local pinBtn = CreateBtn(row, 2, 74, 22, isPinned and "Unpin" or "Pin")
+                    pinBtn._previewQuestId = q.questId
+                    pinBtn._previewIsComplete = q.isComplete
+                    pinBtn._previewKind = q.isComplete and "TURNIN" or "OBJECTIVE"
+                    pinBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+                    pinBtn:SetScript("OnClick", function()
+                        ns.PlayClickSound(true)
+                        if ns.PartyQuests and ns.PartyQuests.PinQuestEntry then
+                            ns.PartyQuests.PinQuestEntry(q, mem.name)
+                        end
+                        panel:Refresh()
+                    end)
+                    local function ShowPartyRowPreview()
+                        if q.questId and q.questId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForQuest then
+                            ns.PreviewCard.ShowForQuest(mainFrame, q.questId, { isComplete = q.isComplete })
+                        end
+                    end
+                    local function HidePartyRowPreview()
+                        if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+                    end
+                    row:EnableMouse(true)
+                    row:SetScript("OnEnter", ShowPartyRowPreview)
+                    row:SetScript("OnLeave", HidePartyRowPreview)
+                    pinBtn:HookScript("OnEnter", ShowPartyRowPreview)
+                    pinBtn:HookScript("OnLeave", HidePartyRowPreview)
+
+                    local metaFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                    metaFS:SetPoint("TOPRIGHT", pinBtn, "TOPLEFT", -8, 10)
+                    metaFS:SetWidth(120)
+                    metaFS:SetJustifyH("RIGHT")
+                    ns.ClampFontString(metaFS, true)
+                    local xpPart = (intel and intel.xp and intel.xp > 0) and ("|cff00ff96+" .. ns.QuestData.FormatXP(intel.xp) .. "|r ") or ""
+                    local distPart = (q.dist and q.dist < 900000) and ns.FormatYards(q.dist) or ns.SafeString(q.progressText, "")
+                    metaFS:SetText(xpPart .. "|cffffffff" .. distPart .. "|r")
+
+                    local tFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+                    tFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
+                    tFS:SetPoint("RIGHT", metaFS, "LEFT", -6, 0)
+                    tFS:SetJustifyH("LEFT")
+                    ns.ClampFontString(tFS, true)
+                    local lvStr = (q.level and q.level > 0) and string.format("[%d] ", q.level) or ""
+                    local pinTag = isPinned and "|cffb49bff[PIN]|r " or ""
+                    tFS:SetText(pinTag .. "|cffffffff" .. lvStr .. ns.SafeString(q.title, "Quest") .. "|r")
+
+                    local sub1 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                    sub1:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -23)
+                    sub1:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
+                    sub1:SetJustifyH("LEFT")
+                    sub1:SetTextColor(0.80, 0.86, 0.92, 1.0)
+                    ns.ClampFontString(sub1, true)
+                    if q.isComplete then
+                        sub1:SetText("|cff00ff96? Ready to Turn In: " .. ns.SafeString(q.finisherName or (intel and intel.finisherName), "Quest Giver") .. "|r")
+                    elseif q.objectiveLines and q.objectiveLines[1] then
+                        sub1:SetText("- " .. q.objectiveLines[1].text)
+                    else
+                        sub1:SetText(ns.SafeString(q.progressText, "Active"))
+                    end
+
+                    local sub2 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                    sub2:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -38)
+                    sub2:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
+                    sub2:SetJustifyH("LEFT")
+                    sub2:SetTextColor(0.66, 0.74, 0.84, 1.0)
+                    ns.ClampFontString(sub2, true)
+                    if intel and not q.isComplete and intel.itemDrops and #intel.itemDrops > 0 then
+                        local idr = intel.itemDrops[1]
+                        local dParts = {}
+                        for sIdx = 1, math.min(2, #idr.sources) do
+                            local s = idr.sources[sIdx]
+                            local rStr = s.isVendor and "|cff00ff96Vendor|r" or (type(s.rate) == "number" and ns.QuestData.FormatDropRate(s.rate) or "Object")
+                            table.insert(dParts, s.name .. " (" .. rStr .. ")")
+                        end
+                        sub2:SetText("|cff4fd1ffDrops:|r " .. table.concat(dParts, ", "))
+                    else
+                        sub2:SetText(q.zoneName and q.zoneName ~= "" and q.zoneName or (q.isShared and "|cff00ff96Shared with you|r" or "|cff8899aaParty member quest|r"))
+                    end
+
+                    y = y - 60
+                end
+            end
+            y = y - 6
+        end
+
+        content:SetHeight(math.max(20, math.abs(y)))
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Tab 3: Nearby Radar ('!' Pickups, Active Objectives, '?' Turn-Ins)
+--------------------------------------------------------------------------------
+local function BuildRadarTab(panel)
+    local filterDefs = {
+        { key = "ALL",       label = "All",        w = 62 },
+        { key = "PICKUP",    label = "! Pickups",  w = 88 },
+        { key = "OBJECTIVE", label = "Objectives", w = 92 },
+        { key = "TURNIN",    label = "? Turn-Ins", w = 92 },
+    }
+    local filterBtns = {}
+
+    local xOff = 12
+    for i = 1, #filterDefs do
+        local def = filterDefs[i]
+        local b = CreateBtn(panel, 3, def.w, 22, def.label)
+        b:SetPoint("TOPLEFT", panel, "TOPLEFT", xOff, -4)
+        b:SetScript("OnClick", function()
+            ns.PlayClickSound(true)
+            radarFilter = def.key
+            panel:Refresh()
+        end)
+        filterBtns[def.key] = b
+        xOff = xOff + def.w + 6
+    end
+
+    local rescanBtn = CreateBtn(panel, 3, 86, 22, "Rescan")
+    rescanBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -4)
+    rescanBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        ns.QuestData.InvalidateCaches()
+        panel:Refresh()
+    end)
+
+    local infoFS = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    infoFS:SetPoint("LEFT", filterBtns["TURNIN"], "RIGHT", 10, 0)
+    infoFS:SetPoint("RIGHT", rescanBtn, "LEFT", -8, 0)
+    infoFS:SetJustifyH("LEFT")
+    ns.ClampFontString(infoFS, true)
+
+    local staticCount = #(tabFocusables[3] or {})
+
+    local scrollOuter, content = CreateScrollArea(panel, 650, 394, 3)
+    scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -32)
+
+    panel.Refresh = function()
+        ClearPool(content)
+        ResetDynamicFocusables(3, staticCount)
+
+        for key, btn in pairs(filterBtns) do
+            if key == radarFilter then
+                btn:Disable()
+            else
+                btn:Enable()
+            end
+        end
+
+        local pos = ns.QuestData.GetPlayerPosition()
+        local items = ns.QuestData.GetNearbyRadar(true, radarFilter)
+
+        if not pos then
+            infoFS:SetText("|cffffcc00Inside Instance (Map Pos N/A)|r")
+        else
+            infoFS:SetText(string.format("|cff8899aa%s|r (%d)", ns.Truncate(pos.mapName, 18), #items))
+        end
+
+        if #items == 0 then
+            local empty = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
+            empty:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -12)
+            empty:SetWidth(580)
+            empty:SetJustifyH("LEFT")
+            if not pos then
+                empty:SetText("Nearby Radar is paused inside dungeons/raids where player coordinates are unavailable.")
+            elseif not ns.QuestData.IsQuestieReady() then
+                empty:SetText("QuestieDB is not loaded or still initializing. Active quests will appear once coordinates are found.")
+            else
+                empty:SetText("No matching quests or objectives found in this zone. Try switching filter to |cffffffffAll|r.")
+            end
+            content:SetHeight(60)
+            return
+        end
+
+        local pinnedQuestId = ns.QuestData.GetPinnedQuestId()
+        local pinnedWp = ns.QuestData.GetPinnedWaypoint()
+
+        local y = 0
+        for i = 1, #items do
+            local it = items[i]
+            local isPinned = (it.kind ~= "PICKUP" and pinnedQuestId == it.questId)
+                or (pinnedWp and pinnedWp.questId == it.questId and pinnedWp.kind == it.kind)
+
+            local row = TrackPool(content, CreateFrame("Frame", nil, content, "BackdropTemplate"))
+            row:SetSize(606, 44)
+            row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
+            ns.ApplyBackdropStyle(row, ns.BACKDROP_CLASSIC_CARD, 0.10, 0.12, 0.16, 0.92, 0.25, 0.45, 0.60, 0.70)
+
+            local stripe = row:CreateTexture(nil, "ARTWORK")
+            stripe:SetSize(3, 44)
+            stripe:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+            local tagText
+            if it.kind == "PICKUP" then
+                stripe:SetColorTexture(1.0, 0.83, 0.28, 0.95)
+                tagText = "|cffffd448[!]|r"
+            elseif it.kind == "TURNIN" then
+                stripe:SetColorTexture(0.0, 1.0, 0.59, 0.95)
+                tagText = "|cff00ff96[?]|r"
+            else
+                stripe:SetColorTexture(0.31, 0.82, 1.0, 0.95)
+                tagText = "|cff4fd1ff[O]|r"
+            end
+
+            local pinBtn = CreateBtn(row, 3, 74, 22, isPinned and "Pinned" or "Pin")
+            pinBtn._previewQuestId = it.questId
+            pinBtn._previewIsComplete = (it.kind == "TURNIN")
+            pinBtn._previewKind = it.kind
+            pinBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+            pinBtn:SetScript("OnClick", function()
+                ns.PlayClickSound(true)
+                if it.kind == "PICKUP" then
+                    ns.QuestData.PinWaypoint(it)
+                else
+                    ns.QuestData.PinQuest(it.questId)
+                end
+                panel:Refresh()
+            end)
+            local function ShowRadarRowPreview()
+                if it.questId and it.questId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForQuest then
+                    ns.PreviewCard.ShowForQuest(mainFrame, it.questId, {
+                        isComplete = (it.kind == "TURNIN"),
+                        kindHint = it.kind,
+                    })
+                end
+            end
+            local function HideRadarRowPreview()
+                if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+            end
+            row:EnableMouse(true)
+            row:SetScript("OnEnter", ShowRadarRowPreview)
+            row:SetScript("OnLeave", HideRadarRowPreview)
+            pinBtn:HookScript("OnEnter", ShowRadarRowPreview)
+            pinBtn:HookScript("OnLeave", HideRadarRowPreview)
+
+            local distFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            distFS:SetPoint("RIGHT", pinBtn, "LEFT", -8, 6)
+            distFS:SetWidth(116)
+            distFS:SetJustifyH("RIGHT")
+            ns.ClampFontString(distFS, true)
+            local xpMeta = (it.xp and it.xp > 0) and ("|cff00ff96+" .. ns.QuestData.FormatXP(it.xp) .. "|r  ") or ""
+            distFS:SetText(xpMeta .. "|cffffffff" .. ns.FormatYards(it.dist) .. "|r")
+
+            local titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            titleFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
+            titleFS:SetPoint("RIGHT", distFS, "LEFT", -6, 0)
+            titleFS:SetJustifyH("LEFT")
+            ns.ClampFontString(titleFS, true)
+            local rLocTag = ""
+            if ns.QuestData and ns.QuestData.GetLocationContext and ns.QuestData.FormatLocationTag then
+                local rLoc = ns.QuestData.GetLocationContext({
+                    questId = it.questId,
+                    kind = it.kind,
+                    uiMapId = it.uiMapId,
+                    x = it.x,
+                    y = it.y,
+                    extraText = it.subtext,
+                })
+                local tStr = ns.QuestData.FormatLocationTag(rLoc)
+                if tStr ~= "" then rLocTag = " " .. tStr end
+            end
+            if ns.QuestData and ns.QuestData.IsEscortQuest and ns.QuestData.IsEscortQuest(it.questId) then
+                rLocTag = rLocTag .. " |cffffa834[Escort]|r"
+            end
+            titleFS:SetText(string.format("%s [%d] %s%s", tagText, it.level or 0, it.title, rLocTag))
+
+            local subFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            subFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -24)
+            subFS:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
+            subFS:SetJustifyH("LEFT")
+            subFS:SetTextColor(0.76, 0.82, 0.88, 1.0)
+            ns.ClampFontString(subFS, true)
+            subFS:SetText(string.format("%s  |cff778899(%s)|r", ns.SafeString(it.subtext, ""), ns.Truncate(it.zoneName, 16)))
+
+            y = y - 48
+        end
+
+        content:SetHeight(math.max(20, math.abs(y)))
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Tab 3: Settings & Style (Gamepad, Opacity/Scale Steppers, Auto-Quest, Coexist)
+--------------------------------------------------------------------------------
+local function CreateStepperRow(parent, tabIdx, yOff, label, getLabelFn, onDec, onInc)
+    local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    lbl:SetPoint("TOPLEFT", parent, "TOPLEFT", 10, yOff - 4)
+    lbl:SetWidth(122)
+    lbl:SetJustifyH("LEFT")
+    ns.ClampFontString(lbl, true)
+    lbl:SetText(label)
+
+    local decBtn = CreateBtn(parent, tabIdx, 26, 20, "-")
+    decBtn:SetPoint("TOPLEFT", parent, "TOPLEFT", 136, yOff)
+    decBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        onDec()
+        Hub.RefreshAll()
+    end)
+
+    local valFS = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    valFS:SetPoint("LEFT", decBtn, "RIGHT", 4, 0)
+    valFS:SetWidth(58)
+    valFS:SetJustifyH("CENTER")
+    ns.ClampFontString(valFS, true)
+
+    local incBtn = CreateBtn(parent, tabIdx, 26, 20, "+")
+    incBtn:SetPoint("LEFT", valFS, "RIGHT", 4, 0)
+    incBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        onInc()
+        Hub.RefreshAll()
+    end)
+
+    return function()
+        valFS:SetText(getLabelFn())
+    end
+end
+
+local function CreateSliderRow(parent, tabIdx, yOff, label, minVal, maxVal, step, getValFn, setValFn, formatFn)
+    local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    lbl:SetPoint("TOPLEFT", parent, "TOPLEFT", 10, yOff - 4)
+    lbl:SetWidth(116)
+    lbl:SetJustifyH("LEFT")
+    ns.ClampFontString(lbl, true)
+    lbl:SetText(label)
+
+    local valFS = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    valFS:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -10, yOff - 4)
+    valFS:SetWidth(40)
+    valFS:SetJustifyH("RIGHT")
+    ns.ClampFontString(valFS, true)
+
+    local slider = CreateFrame("Slider", nil, parent)
+    slider:SetOrientation("HORIZONTAL")
+    slider:SetPoint("LEFT", lbl, "RIGHT", 6, 0)
+    slider:SetPoint("RIGHT", valFS, "LEFT", -6, 0)
+    slider:SetHeight(16)
+    slider:SetMinMaxValues(minVal, maxVal)
+    slider:SetValueStep(step or 1)
+    if slider.SetObeyStepOnDrag then
+        slider:SetObeyStepOnDrag(true)
+    end
+    slider:EnableMouse(true)
+    slider:EnableMouseWheel(true)
+
+    local trackBg = slider:CreateTexture(nil, "BACKGROUND")
+    trackBg:SetPoint("LEFT", slider, "LEFT", 0, 0)
+    trackBg:SetPoint("RIGHT", slider, "RIGHT", 0, 0)
+    trackBg:SetHeight(6)
+    trackBg:SetColorTexture(0.14, 0.17, 0.24, 0.95)
+
+    local fill = slider:CreateTexture(nil, "ARTWORK")
+    fill:SetPoint("LEFT", trackBg, "LEFT", 0, 0)
+    fill:SetHeight(6)
+    fill:SetWidth(1)
+    fill:SetColorTexture(0.31, 0.82, 1.0, 0.90)
+
+    local thumb = slider:CreateTexture(nil, "OVERLAY")
+    thumb:SetSize(10, 14)
+    thumb:SetColorTexture(0.92, 0.97, 1.0, 1.0)
+    slider:SetThumbTexture(thumb)
+
+    local function UpdateVisuals(v)
+        local span = math.max(1, maxVal - minVal)
+        local pct = ns.Clamp((v - minVal) / span, 0, 1)
+        local tw = slider:GetWidth() or 110
+        if tw < 10 then tw = 110 end
+        fill:SetWidth(math.max(1, pct * tw))
+        valFS:SetText(formatFn and formatFn(v) or (tostring(math.floor(v + 0.5)) .. "%"))
+    end
+
+    local syncing = false
+    slider:SetScript("OnValueChanged", function(self, value, userInput)
+        local v = math.floor((value / (step or 1)) + 0.5) * (step or 1)
+        v = ns.Clamp(v, minVal, maxVal)
+        UpdateVisuals(v)
+        if syncing then return end
+        setValFn(v)
+    end)
+
+    slider:SetScript("OnMouseWheel", function(self, delta)
+        local cur = self:GetValue() or minVal
+        local wheelStep = (step and step >= 5) and step or 5
+        local nxt = ns.Clamp(cur + (delta > 0 and wheelStep or -wheelStep), minVal, maxVal)
+        self:SetValue(nxt)
+    end)
+
+    slider:SetScript("OnSizeChanged", function(self)
+        UpdateVisuals(self:GetValue() or minVal)
+    end)
+
+    -- 100% Gamepad D-Pad Focusable & Adjustable!
+    slider._isSlider = true
+    slider._minVal = minVal
+    slider._maxVal = maxVal
+    slider._padStep = (step and step >= 5) and step or 5
+    if tabIdx then
+        RegisterFocusable(tabIdx, slider)
+    end
+
+    return function()
+        syncing = true
+        local v = ns.Clamp(getValFn() or minVal, minVal, maxVal)
+        slider:SetValue(v)
+        UpdateVisuals(v)
+        syncing = false
+    end
+end
+
+local function BuildSettingsTab(panel)
+    local scrollOuter, content = CreateScrollArea(panel, 650, 422, 4)
+    scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -4)
+    content:SetHeight(1030)
+
+    local refreshers = {}
+    local function AddRefresh(fn) table.insert(refreshers, fn) end
+
+    -- Card 1 (Top-Left): Gamepad & Visual Style
+    local c1 = CreateCard(content, 298, 168, "Gamepad & Visual Style")
+    c1:SetPoint("TOPLEFT", content, "TOPLEFT", 2, -2)
+
+    local modeBtn = CreateBtn(c1, 4, 134, 22, "")
+    modeBtn:SetPoint("TOPLEFT", c1, "TOPLEFT", 10, -28)
+    modeBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        local nxt = { AUTO = "ON", ON = "OFF", OFF = "AUTO" }
+        ns.db.gamepad.mode = nxt[ns.db.gamepad.mode or "AUTO"] or "AUTO"
+        ns.ApplyAllStyles()
+        Hub.RefreshAll()
+    end)
+    AddRefresh(function()
+        modeBtn:SetText("Pad: " .. (ns.db.gamepad.mode or "AUTO"))
+    end)
+
+    local iconBtn = CreateBtn(c1, 4, 134, 22, "")
+    iconBtn:SetPoint("TOPRIGHT", c1, "TOPRIGHT", -10, -28)
+    iconBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        ns.SetGamepadIconStyle(nil, true)
+        Hub.RefreshAll()
+    end)
+    AddRefresh(function()
+        local pad = ns.GetPadIcons(12)
+        local isPS = (ns.db.gamepad.iconStyle ~= "XBOX")
+        iconBtn:SetText((isPS and "PS " or "Xbox ") .. pad.A .. pad.B)
+    end)
+
+    local cbGuiNav = CreateCheckbox(c1, 4, "Enable Hub Gamepad Navigation", 244,
+        function() return ns.db.gamepad.enableGUINav end,
+        function(v) ns.db.gamepad.enableGUINav = v; Hub.UpdateGamepadCapture() end)
+    cbGuiNav:SetPoint("TOPLEFT", c1, "TOPLEFT", 10, -58)
+    AddRefresh(function() cbGuiNav:Refresh() end)
+
+    local cbBorderless = CreateCheckbox(c1, 4, "Borderless Flat Dark UI", 244,
+        function() return ns.IsBorderlessUI() end,
+        function(v) ns.db.style.borderless = v; ns.ApplyAllStyles() end)
+    cbBorderless:SetPoint("TOPLEFT", c1, "TOPLEFT", 10, -84)
+    AddRefresh(function() cbBorderless:Refresh() end)
+
+    local cbMinimap = CreateCheckbox(c1, 4, "Show Minimap Launcher Icon", 244,
+        function() return ns.db.minimap.show end,
+        function(v) ns.db.minimap.show = v; Hub.UpdateLauncher() end)
+    cbMinimap:SetPoint("TOPLEFT", c1, "TOPLEFT", 10, -110)
+    AddRefresh(function() cbMinimap:Refresh() end)
+
+    local cb3DPreview = CreateCheckbox(c1, 4, "Show 3D Quest Mob/NPC Previews", 244,
+        function() return ns.db.style.show3DPreview ~= false end,
+        function(v)
+            ns.db.style.show3DPreview = v
+            if not v and ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+            Hub.RefreshAll()
+        end)
+    cb3DPreview:SetPoint("TOPLEFT", c1, "TOPLEFT", 10, -136)
+    AddRefresh(function() cb3DPreview:Refresh() end)
+
+    -- Card 2 (Top-Right): Opacity & Scale Sliders (smooth 25%-100%, full D-Pad L/R support!)
+    local c2 = CreateCard(content, 298, 224, "Opacity & Scale")
+    c2:SetPoint("TOPRIGHT", content, "TOPRIGHT", -2, -2)
+
+    AddRefresh(CreateSliderRow(c2, 4, -28, "Compass Opacity", 25, 100, 1,
+        function() return math.floor((ns.db.compass.alpha or 0.92) * 100 + 0.5) end,
+        function(v) ns.db.compass.alpha = ns.ClampAlpha(v / 100.0, 0.25); ns.ApplyAllStyles() end))
+
+    AddRefresh(CreateSliderRow(c2, 4, -54, "Compass Scale", 70, 150, 5,
+        function() return math.floor((ns.db.compass.scale or 1.0) * 100 + 0.5) end,
+        function(v) ns.db.compass.scale = ns.ClampScale(v / 100.0); ns.ApplyAllStyles() end))
+
+    AddRefresh(CreateSliderRow(c2, 4, -80, "Tracker Opacity", 25, 100, 1,
+        function() return math.floor((ns.db.tracker.alpha or 0.88) * 100 + 0.5) end,
+        function(v)
+            local a = ns.ClampAlpha(v / 100.0, 0.25)
+            ns.db.tracker.alpha = a
+            if ns.db.party then ns.db.party.alpha = a end
+            ns.ApplyAllStyles()
+        end))
+
+    AddRefresh(CreateSliderRow(c2, 4, -106, "Tracker Scale", 70, 150, 5,
+        function() return math.floor((ns.db.tracker.scale or 1.0) * 100 + 0.5) end,
+        function(v) ns.db.tracker.scale = ns.ClampScale(v / 100.0); ns.ApplyAllStyles() end))
+
+    AddRefresh(CreateSliderRow(c2, 4, -132, "Quest Item Opacity", 25, 100, 1,
+        function() return math.floor((ns.db.itemHelper.alpha or 0.92) * 100 + 0.5) end,
+        function(v) ns.db.itemHelper.alpha = ns.ClampAlpha(v / 100.0, 0.25); ns.ApplyAllStyles() end))
+
+    AddRefresh(CreateSliderRow(c2, 4, -158, "Hub Opacity", 35, 100, 1,
+        function() return math.floor((ns.db.hub.alpha or 0.96) * 100 + 0.5) end,
+        function(v) ns.db.hub.alpha = ns.ClampAlpha(v / 100.0, 0.35); ns.ApplyAllStyles() end))
+
+    AddRefresh(CreateStepperRow(c2, 4, -184, "Tracker Max Quests",
+        function() return tostring(ns.db.tracker.maxQuests or 6) end,
+        function() ns.db.tracker.maxQuests = ns.Clamp((ns.db.tracker.maxQuests or 6) - 1, 2, 10); ns.Tracker.Refresh() end,
+        function() ns.db.tracker.maxQuests = ns.Clamp((ns.db.tracker.maxQuests or 6) + 1, 2, 10); ns.Tracker.Refresh() end))
+
+    -- Card 3 (Bottom-Left): Compass, Tracker, Party Box & Questie Coexistence
+    local c3 = CreateCard(content, 298, 322, "Compass, Trackers & Party")
+    c3:SetPoint("TOPLEFT", c1, "BOTTOMLEFT", 0, -8)
+
+    local c3Boxes = {
+        { "Show Floating Compass Arrow",
+          function() return ns.db.compass.enabled end,
+          function(v) ns.db.compass.enabled = v; ns.Compass.ApplySettings() end },
+        { "Auto-Target Closest Objective",
+          function() return ns.db.compass.autoTarget end,
+          function(v) ns.db.compass.autoTarget = v; ns.Compass.ForceRefresh() end },
+        { "Hide Compass Inside Instances",
+          function() return ns.db.compass.hideInInstances end,
+          function(v) ns.db.compass.hideInInstances = v; ns.Compass.ForceRefresh() end },
+        { "Lock Compass Position",
+          function() return ns.db.compass.locked end,
+          function(v) ns.db.compass.locked = v end },
+        { "Show QuestPad Quest Tracker",
+          function() return ns.db.tracker.enabled end,
+          function(v) ns.db.tracker.enabled = v; ns.Tracker.ApplySettings(); ns.QuestData.ApplyTrackerCoexistence() end },
+        { "Lock Tracker Position",
+          function() return ns.db.tracker.locked end,
+          function(v) ns.db.tracker.locked = v end },
+        { "Show Separate Party Quests Box",
+          function() return ns.db.party.enabled end,
+          function(v) ns.db.party.enabled = v; ns.PartyQuests.ApplySettings() end },
+        { "Snap Party Box Under Tracker",
+          function() return ns.db.party.snapUnderTracker end,
+          function(v) ns.db.party.snapUnderTracker = v; ns.PartyQuests.UpdatePosition() end },
+        { "Lock Party Quests Position",
+          function() return ns.db.party.locked end,
+          function(v) ns.db.party.locked = v end },
+        { "Hide Questie Tracker (Keep Pins)",
+          function() return ns.db.coexist.hideQuestieTracker end,
+          function(v) ns.db.coexist.hideQuestieTracker = v; ns.QuestData.ApplyTrackerCoexistence() end },
+        { "Hide Blizzard Quest Tracker",
+          function() return ns.db.coexist.hideBlizzardTracker end,
+          function(v) ns.db.coexist.hideBlizzardTracker = v; ns.QuestData.ApplyTrackerCoexistence() end },
+    }
+    for idx = 1, #c3Boxes do
+        local def = c3Boxes[idx]
+        local cb = CreateCheckbox(c3, 4, def[1], 244, def[2], def[3])
+        cb:SetPoint("TOPLEFT", c3, "TOPLEFT", 10, -26 - (idx - 1) * 26)
+        AddRefresh(function() cb:Refresh() end)
+    end
+
+    -- Card 4 (Bottom-Right): Auto-Quest, Smart Rewards & Quest Item Helper
+    local c4 = CreateCard(content, 298, 266, "Auto-Quest, Rewards & Items")
+    c4:SetPoint("TOPLEFT", c2, "BOTTOMLEFT", 0, -8)
+
+    local htNote = ns.IsAddonLoaded("HumanTankEasyMode") and "HumanTank Tank Reward Priority" or "Tank Gear Reward Priority"
+    local c4Boxes = {
+        { "Auto-Accept NPC Quests",
+          function() return ns.db.autoQuest.autoAccept end,
+          function(v) ns.db.autoQuest.autoAccept = v end },
+        { "Auto-Turn-In (Pause on Choices)",
+          function() return ns.db.autoQuest.autoTurnIn end,
+          function(v) ns.db.autoQuest.autoTurnIn = v end },
+        { "Hold Shift to Pause Auto-Quest",
+          function() return ns.db.autoQuest.skipShiftHold end,
+          function(v) ns.db.autoQuest.skipShiftHold = v end },
+        { "Smart Quest Reward Helper",
+          function() return ns.db.autoQuest.smartRewards end,
+          function(v) ns.db.autoQuest.smartRewards = v end },
+        { htNote,
+          function() return ns.db.autoQuest.tankPriority end,
+          function(v) ns.db.autoQuest.tankPriority = v end },
+        { "Out-of-Combat Quest Item Card",
+          function() return ns.db.itemHelper.enabled end,
+          function(v) ns.db.itemHelper.enabled = v; ns.QuestItemHelper.ApplySettings() end },
+        { "Only Show for Active Quest",
+          function() return ns.db.itemHelper.onlyActiveQuest ~= false end,
+          function(v) ns.db.itemHelper.onlyActiveQuest = v; ns.QuestItemHelper.Refresh() end },
+        { "Auto-Sync QPAD_ITEM Macro",
+          function() return ns.db.itemHelper.syncMacro end,
+          function(v) ns.db.itemHelper.syncMacro = v; ns.QuestItemHelper.Refresh() end },
+    }
+    for idx = 1, #c4Boxes do
+        local def = c4Boxes[idx]
+        local cb = CreateCheckbox(c4, 4, def[1], 244, def[2], def[3])
+        cb:SetPoint("TOPLEFT", c4, "TOPLEFT", 10, -26 - (idx - 1) * 24)
+        AddRefresh(function() cb:Refresh() end)
+    end
+
+    local macroBtn = CreateBtn(c4, 4, 132, 22, "Grab Item Macro")
+    macroBtn:SetPoint("BOTTOMLEFT", c4, "BOTTOMLEFT", 10, 10)
+    macroBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        ns.QuestItemHelper.GrabMacro()
+    end)
+
+    local resetBtn = CreateBtn(c4, 4, 132, 22, "Reset Positions")
+    resetBtn:SetPoint("BOTTOMRIGHT", c4, "BOTTOMRIGHT", -10, 10)
+    resetBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        ns.ResetPositions()
+    end)
+
+    -- Card 5 (Full Width Bottom): World Map, Minimap, Fog Reveal & Dungeon Maps
+    local c5 = CreateCard(content, 604, 274, "World Map, Minimap, Transparent Fog & Dungeon Maps")
+    c5:SetPoint("TOPLEFT", c3, "BOTTOMLEFT", 0, -8)
+
+    local mapLeftBoxes = {
+        { "Enable World Map & Minimap Pins",
+          function() return ns.db.map.enabled end,
+          function(v) ns.db.map.enabled = v; ns.MapOverlay.ApplySettings() end },
+        { "Replace Blizzard Quest Icons",
+          function() return ns.db.map.replaceBlizzardIcons end,
+          function(v) ns.db.map.replaceBlizzardIcons = v; ns.MapOverlay.ApplySettings() end },
+        { "Show Available (!) Quest Pickups",
+          function() return ns.db.map.showAvailable end,
+          function(v) ns.db.map.showAvailable = v; ns.MapOverlay.ApplySettings() end },
+        { "Hide Low-Level (!) Quests",
+          function() return ns.db.map.hideLowLevel end,
+          function(v) ns.db.map.hideLowLevel = v; ns.QuestData.InvalidateCaches(); ns.MapOverlay.ApplySettings() end },
+        { "Show Objective Spawn Areas",
+          function() return ns.db.map.showAreas end,
+          function(v) ns.db.map.showAreas = v; ns.MapOverlay.ApplySettings() end },
+        { "Show Est. Fight Win Odds",
+          function() return ns.db.map.showWinOdds ~= false end,
+          function(v)
+              ns.db.map.showWinOdds = v
+              if ns.Tooltips and ns.Tooltips.RefreshTargetOdds then ns.Tooltips.RefreshTargetOdds() end
+          end },
+        { "Transparent Unexplored Map Fog",
+          function() return ns.db.map.revealFog ~= false end,
+          function(v) ns.db.map.revealFog = v; if ns.MapReveal and ns.MapReveal.ApplySettings then ns.MapReveal.ApplySettings() end end },
+        { "Auto-Open Dungeon Map in Instances",
+          function() return ns.db.map.autoDungeonMap ~= false end,
+          function(v) ns.db.map.autoDungeonMap = v end },
+    }
+    for idx = 1, #mapLeftBoxes do
+        local def = mapLeftBoxes[idx]
+        local cb = CreateCheckbox(c5, 4, def[1], 256, def[2], def[3])
+        cb:SetPoint("TOPLEFT", c5, "TOPLEFT", 10, -26 - (idx - 1) * 26)
+        AddRefresh(function() cb:Refresh() end)
+    end
+
+    local mapRightBoxes = {
+        { "Show on World Map",
+          function() return ns.db.map.showWorldMap end,
+          function(v) ns.db.map.showWorldMap = v; ns.MapOverlay.ApplySettings() end },
+        { "Show on Minimap (Masked)",
+          function() return ns.db.map.showMinimap end,
+          function(v) ns.db.map.showMinimap = v; ns.MapOverlay.ApplySettings() end },
+        { "Show Quest NPC Patrol Paths",
+          function() return ns.db.map.showPatrols end,
+          function(v) ns.db.map.showPatrols = v; ns.MapOverlay.ApplySettings() end },
+        { "Show Est. Mob Kill XP (Solo/Party)",
+          function() return ns.db.map.showKillXP ~= false end,
+          function(v) ns.db.map.showKillXP = v end },
+        { "Quest Loot Sparkles (Survives Presets)",
+          function() return ns.db.style.lootSparkles ~= false end,
+          function(v) ns.db.style.lootSparkles = v; if ns.ApplyLootSparkles then ns.ApplyLootSparkles(true) end end },
+    }
+    for idx = 1, #mapRightBoxes do
+        local def = mapRightBoxes[idx]
+        local cb = CreateCheckbox(c5, 4, def[1], 256, def[2], def[3])
+        cb:SetPoint("TOPLEFT", c5, "TOPLEFT", 312, -26 - (idx - 1) * 24)
+        AddRefresh(function() cb:Refresh() end)
+    end
+
+    -- Map Pin Scale & Fog Transparency Sliders inside Card 5 right column (full D-Pad L/R support!)
+    local mapScaleHolder = CreateFrame("Frame", nil, c5)
+    mapScaleHolder:SetSize(284, 24)
+    mapScaleHolder:SetPoint("TOPLEFT", c5, "TOPLEFT", 304, -150)
+    AddRefresh(CreateSliderRow(mapScaleHolder, 4, -2, "Map Pin Scale", 70, 150, 5,
+        function() return math.floor((ns.db.map.iconScale or 1.0) * 100 + 0.5) end,
+        function(v) ns.db.map.iconScale = ns.ClampScale(v / 100.0); ns.MapOverlay.ApplySettings() end))
+
+    local fogAlphaHolder = CreateFrame("Frame", nil, c5)
+    fogAlphaHolder:SetSize(284, 24)
+    fogAlphaHolder:SetPoint("TOPLEFT", c5, "TOPLEFT", 304, -178)
+    AddRefresh(CreateSliderRow(fogAlphaHolder, 4, -2, "Fog See-Through", 25, 100, 5,
+        function() return math.floor((ns.db.map.fogRevealAlpha or 0.62) * 100 + 0.5) end,
+        function(v)
+            ns.db.map.revealFog = true
+            ns.db.map.fogRevealAlpha = ns.Clamp(v / 100.0, 0.25, 1.00)
+            if ns.MapReveal and ns.MapReveal.ApplySettings then ns.MapReveal.ApplySettings() end
+        end))
+
+    -- 1-Tap Controller Helpers: Dungeon Map, Hub Macro & Enable QuestieDB
+    local dungeonMapBtn = CreateBtn(c5, 4, 280, 22, "|cffd2a4ffOpen Dungeon Map Atlas|r")
+    dungeonMapBtn:SetPoint("TOPLEFT", c5, "TOPLEFT", 312, -208)
+    dungeonMapBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        if ns.DungeonMap and ns.DungeonMap.Open then
+            ns.DungeonMap.Open()
+        end
+    end)
+
+    local hubMacroBtn = CreateBtn(c5, 4, 136, 22, "Grab Hub Macro")
+    hubMacroBtn:SetPoint("TOPLEFT", c5, "TOPLEFT", 312, -236)
+    hubMacroBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        if ns.QuestItemHelper and ns.QuestItemHelper.GrabHubMacro then
+            ns.QuestItemHelper.GrabHubMacro()
+        end
+    end)
+
+    local enableDbBtn = CreateBtn(c5, 4, 136, 22, "Enable QuestieDB")
+    enableDbBtn:SetPoint("LEFT", hubMacroBtn, "RIGHT", 8, 0)
+    enableDbBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        if ns.EnableQuestieDB then ns.EnableQuestieDB() end
+    end)
+    AddRefresh(function()
+        if ns.QuestData and ns.QuestData.IsQuestieReady() then
+            enableDbBtn:SetText("|cff00ff96QuestieDB Active|r")
+            enableDbBtn:Disable()
+        else
+            enableDbBtn:SetText("Enable QuestieDB")
+            enableDbBtn:Enable()
+        end
+    end)
+
+    -- Card 6 (Full Width): GPS Turn-by-Turn Navigation (Roads, Gryphons, Boats, Zeppelins & Tram)
+    local c6 = CreateCard(content, 604, 128, "GPS Navigation (Roads, Gryphons, Boats, Zeppelins & Tram)")
+    c6:SetPoint("TOPLEFT", c5, "BOTTOMLEFT", 0, -8)
+
+    local gpsLeftBoxes = {
+        { "Enable GPS Road & Transit Routing",
+          function() return not (ns.db.gps and ns.db.gps.enabled == false) end,
+          function(v)
+              ns.db.gps.enabled = v
+              if ns.NavRouter and ns.NavRouter.Invalidate then ns.NavRouter.Invalidate() end
+              if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
+              if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end
+          end },
+        { "Draw GPS Route Line on Minimap",
+          function() return not (ns.db.gps and ns.db.gps.showMinimapLine == false) end,
+          function(v) ns.db.gps.showMinimapLine = v; if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end end },
+        { "Draw GPS Route Line on World Map",
+          function() return not (ns.db.gps and ns.db.gps.showWorldMapLine == false) end,
+          function(v) ns.db.gps.showWorldMapLine = v; if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end end },
+    }
+    for idx = 1, #gpsLeftBoxes do
+        local def = gpsLeftBoxes[idx]
+        local cb = CreateCheckbox(c6, 4, def[1], 270, def[2], def[3])
+        cb:SetPoint("TOPLEFT", c6, "TOPLEFT", 10, -26 - (idx - 1) * 28)
+        AddRefresh(function() cb:Refresh() end)
+    end
+
+    local gpsModeToggle = CreateBtn(c6, 4, 276, 24, "")
+    gpsModeToggle:SetPoint("TOPLEFT", c6, "TOPLEFT", 312, -28)
+    gpsModeToggle:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        if ns.NavRouter and ns.NavRouter.SetMode then
+            local nxt = (ns.NavRouter.GetMode() == "SAFE") and "FAST" or "SAFE"
+            ns.NavRouter.SetMode(nxt)
+            if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
+        end
+    end)
+    AddRefresh(function()
+        local isSafe = not (ns.db.gps and ns.db.gps.mode == "FAST")
+        gpsModeToggle:SetText(isSafe and "Path: |cff00ff96Safest / Common-Sense|r" or "Path: |cffffd100Shortest / Fastest|r")
+    end)
+
+    local gpsKnownCb = CreateCheckbox(c6, 4, "Use Only Unlocked Flight Paths", 270,
+        function() return not (ns.db.gps and ns.db.gps.onlyKnownFlights == false) end,
+        function(v)
+            ns.db.gps.onlyKnownFlights = v
+            if ns.NavRouter and ns.NavRouter.Invalidate then ns.NavRouter.Invalidate() end
+            if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
+        end)
+    gpsKnownCb:SetPoint("TOPLEFT", c6, "TOPLEFT", 312, -58)
+    AddRefresh(function() gpsKnownCb:Refresh() end)
+
+    local gpsHintFS = c6:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    gpsHintFS:SetPoint("TOPLEFT", c6, "TOPLEFT", 314, -86)
+    gpsHintFS:SetWidth(274)
+    gpsHintFS:SetJustifyH("LEFT")
+    gpsHintFS:SetTextColor(0.66, 0.76, 0.88)
+    AddRefresh(function()
+        local cnt = (ns.NavRouter and ns.NavRouter.GetKnownFlightCount) and ns.NavRouter.GetKnownFlightCount() or 0
+        if cnt > 0 then
+            gpsHintFS:SetText(string.format("Synced |cff00ff96%d|r unlocked Flight Masters for this character.", cnt))
+        else
+            gpsHintFS:SetText("Visit any Flight Master once to auto-sync your unlocked flight paths.")
+        end
+    end)
+
+    panel.Refresh = function()
+        for i = 1, #refreshers do
+            refreshers[i]()
+        end
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Hub Main Window Lifecycle
+--------------------------------------------------------------------------------
+function Hub.SelectTab(idx)
+    if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+    activeTab = ns.Clamp(idx or 1, 1, #tabPanels)
+    focusIndex = 0
+    if ns.db and ns.db.hub then
+        ns.db.hub.lastTab = activeTab
+    end
+    for i = 1, #tabPanels do
+        if i == activeTab then
+            tabPanels[i]:Show()
+            if tabPanels[i].Refresh then tabPanels[i]:Refresh() end
+            tabButtons[i]:Disable()
+        else
+            tabPanels[i]:Hide()
+            tabButtons[i]:Enable()
+        end
+    end
+    if ns.IsGamepadActive() then
+        MoveFocus(1)
+    elseif focusRing then
+        focusRing:Hide()
+    end
+    Hub.UpdateGamepadCapture()
+end
+
+function Hub.ApplyAlpha()
+    if not mainFrame or not (ns.db and ns.db.hub) then return end
+    local a = ns.ClampAlpha(ns.db.hub.alpha, 0.35)
+    local bgA = (a >= 0.99) and 1.0 or math.max(0.88, a)
+    ns.ApplyBackdropStyle(mainFrame, ns.BACKDROP_CLASSIC_FRAME, 0.05, 0.06, 0.09, bgA, 0.31, 0.82, 1.0, 0.90)
+    mainFrame:SetAlpha(a)
+    mainFrame:SetScale(ns.ClampScale(ns.db.hub.scale))
+end
+
+function Hub.ApplyStyle()
+    if mainFrame then
+        local a = (ns.db and ns.db.hub) and ns.ClampAlpha(ns.db.hub.alpha, 0.35) or 0.96
+        local bgA = (a >= 0.99) and 1.0 or math.max(0.88, a)
+        ns.ApplyBackdropStyle(mainFrame, ns.BACKDROP_CLASSIC_FRAME, 0.05, 0.06, 0.09, bgA, 0.31, 0.82, 1.0, 0.90)
+    end
+    for i = 1, #styledFrames do
+        local e = styledFrames[i]
+        ns.ApplyBackdropStyle(e.frame, e.def, e.bg[1], e.bg[2], e.bg[3], e.bg[4], e.br[1], e.br[2], e.br[3], e.br[4])
+    end
+end
+
+function Hub.ResetPosition()
+    if not mainFrame or not (ns.db and ns.db.hub) then return end
+    mainFrame:ClearAllPoints()
+    mainFrame:SetPoint(ns.db.hub.point or "CENTER", UIParent, ns.db.hub.point or "CENTER", ns.db.hub.x or 0, ns.db.hub.y or 0)
+end
+
+function Hub.RefreshActiveTab()
+    if mainFrame and mainFrame:IsShown() and tabPanels[activeTab] and tabPanels[activeTab].Refresh then
+        tabPanels[activeTab]:Refresh()
+        if headerStatusFS then
+            headerStatusFS:SetText(ns.QuestData.GetDataSourceLabel())
+        end
+        if ns.IsGamepadActive() then
+            if focusIndex < 1 or focusIndex > #(tabFocusables[activeTab] or {}) then
+                focusIndex = 0
+                MoveFocus(1)
+            else
+                UpdateFocusRing()
+            end
+        end
+    end
+end
+
+function Hub.RefreshAll()
+    Hub.ApplyAlpha()
+    Hub.ApplyStyle()
+    Hub.RefreshActiveTab()
+    Hub.UpdateGamepadCapture()
+    Hub.UpdateLauncher()
+end
+
+local function CreateMainFrame()
+    if mainFrame then return mainFrame end
+
+    local f = CreateFrame("Frame", "QuestPadHubFrame", UIParent, "BackdropTemplate")
+    f:SetSize(680, 520)
+    f:SetPoint(ns.db.hub.point or "CENTER", UIParent, ns.db.hub.point or "CENTER", ns.db.hub.x or 0, ns.db.hub.y or 0)
+    ns.ApplyBackdropStyle(f, ns.BACKDROP_CLASSIC_FRAME, 0.05, 0.06, 0.09, 0.96, 0.31, 0.82, 1.0, 0.90)
+    f:SetFrameStrata("DIALOG")
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local pt, _, _, x, y = self:GetPoint()
+        if ns.db and ns.db.hub then
+            ns.db.hub.point = pt or "CENTER"
+            ns.db.hub.x = math.floor((x or 0) + 0.5)
+            ns.db.hub.y = math.floor((y or 0) + 0.5)
+        end
+    end)
+
+    f:SetScript("OnGamePadButtonDown", HandleGamePadButton)
+    ns.RegisterGamepadCaptureFrame(f)
+    f:SetScript("OnShow", function()
+        Hub.ApplyAlpha()
+        Hub.ApplyStyle()
+        Hub.UpdateGamepadCapture()
+        if headerStatusFS then
+            headerStatusFS:SetText(ns.QuestData.GetDataSourceLabel())
+        end
+    end)
+    f:SetScript("OnHide", function(self)
+        ns.SetGamepadCapture(self, false)
+        if focusRing then focusRing:Hide() end
+        if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+        abandonConfirmQuestId = nil
+    end)
+    f:Hide()
+
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "QuestPadHubFrame")
+    end
+
+    -- Emerald-Green Gamepad Focus Ring
+    focusRing = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    focusRing:SetBackdrop({
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+    })
+    focusRing:SetBackdropBorderColor(0.0, 1.0, 0.55, 1.0)
+    focusRing:Hide()
+
+    -- Header
+    local icon = f:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(22, 22)
+    icon:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+    icon:SetTexture("Interface\\AddOns\\QuestPad\\Icons\\compass_arrow.tga")
+    icon:SetVertexColor(0.31, 0.82, 1.0, 1.0)
+
+    local closeBtn = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -4)
+
+    local dungHeaderBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
+    dungHeaderBtn:SetSize(96, 20)
+    dungHeaderBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
+    ns.ApplyBackdropStyle(dungHeaderBtn, ns.BACKDROP_CLASSIC_CARD, 0.16, 0.09, 0.28, 0.95, 0.68, 0.45, 0.96, 0.90)
+    local dungHeaderTxt = dungHeaderBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    dungHeaderTxt:SetPoint("CENTER", 0, 0)
+    dungHeaderTxt:SetText("|cffd2a4ffDungeons|r")
+    dungHeaderBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        if ns.DungeonMap and ns.DungeonMap.Toggle then
+            ns.DungeonMap.Toggle()
+        end
+    end)
+
+    headerStatusFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    headerStatusFS:SetPoint("RIGHT", dungHeaderBtn, "LEFT", -8, 0)
+    headerStatusFS:SetWidth(135)
+    headerStatusFS:SetJustifyH("RIGHT")
+    ns.ClampFontString(headerStatusFS, true)
+
+    local titleFS = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    titleFS:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+    titleFS:SetPoint("RIGHT", headerStatusFS, "LEFT", -8, 0)
+    titleFS:SetJustifyH("LEFT")
+    ns.ClampFontString(titleFS, true)
+    titleFS:SetText(ns.displayName .. "  |cff8899aav" .. ns.version .. " — Gamepad Quest Companion|r")
+
+    -- 4 Main Navigation Tabs (L1 / R1 Gamepad Switching!)
+    local tabDefs = {
+        { label = "Active Quests",    builder = BuildActiveQuestsTab },
+        { label = "Party Quests",     builder = BuildPartyTab },
+        { label = "Nearby Radar",     builder = BuildRadarTab },
+        { label = "Settings & Style", builder = BuildSettingsTab },
+    }
+
+    local tabW = 158
+    for i = 1, #tabDefs do
+        local def = tabDefs[i]
+        local tb = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+        tb:SetSize(tabW, 24)
+        tb:SetPoint("TOPLEFT", f, "TOPLEFT", 12 + (i - 1) * (tabW + 8), -38)
+        tb:SetText(def.label)
+        ns.ClampButtonText(tb, 6)
+        tb:SetScript("OnClick", function()
+            ns.PlayClickSound(true)
+            Hub.SelectTab(i)
+        end)
+        tabButtons[i] = tb
+
+        local panel = CreateFrame("Frame", nil, f)
+        panel:SetPoint("TOPLEFT", f, "TOPLEFT", 2, -66)
+        panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -2, 24)
+        panel:Hide()
+        def.builder(panel)
+        tabPanels[i] = panel
+    end
+
+    -- Bottom Controller Legend Strip
+    padLegendFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    padLegendFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 7)
+    padLegendFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 7)
+    padLegendFS:SetJustifyH("CENTER")
+    ns.ClampFontString(padLegendFS, true)
+
+    mainFrame = f
+    local startTab = (ns.db and ns.db.hub and ns.db.hub.lastTab) or 1
+    Hub.SelectTab(startTab)
+    return f
+end
+
+function Hub.Toggle()
+    local f = CreateMainFrame()
+    if f:IsShown() then
+        f:Hide()
+        if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_CLOSE then
+            PlaySound(SOUNDKIT.IG_MAINMENU_CLOSE)
+        end
+    else
+        f:Show()
+        Hub.SelectTab(activeTab)
+        if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPEN then
+            PlaySound(SOUNDKIT.IG_MAINMENU_OPEN)
+        end
+    end
+end
+
+function Hub.OpenToTab(idx)
+    local f = CreateMainFrame()
+    if not f:IsShown() then
+        f:Show()
+        if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPEN then
+            PlaySound(SOUNDKIT.IG_MAINMENU_OPEN)
+        end
+    end
+    Hub.SelectTab(idx or 1)
+end
+
+-- SecureHandlerStateTemplate in Core.lua automatically releases gamepad capture on combat entry!
+ns.RegisterCallback("PLAYER_REGEN_DISABLED", function()
+    UpdatePadLegend(false)
+end)
+
+ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+    if mainFrame and mainFrame:IsShown() then
+        Hub.UpdateGamepadCapture()
+    end
+end)
+
+ns.RegisterCallback("QUESTDATA_UPDATED", function()
+    Hub.RefreshActiveTab()
+end)
+
+ns.RegisterCallback("PIN_CHANGED", function()
+    Hub.RefreshActiveTab()
+end)
+
+-- Instant gamepad hot-plug / wake response!
+local function OnGamepadStateChanged()
+    if mainFrame and mainFrame:IsShown() then
+        Hub.UpdateGamepadCapture()
+        if ns.IsGamepadActive() and focusIndex < 1 then
+            MoveFocus(1)
+        end
+    end
+end
+ns.RegisterCallback("GAME_PAD_ACTIVE_CHANGED", OnGamepadStateChanged)
+ns.RegisterCallback("GAME_PAD_CONNECTED", OnGamepadStateChanged)
+ns.RegisterCallback("GAME_PAD_DISCONNECTED", OnGamepadStateChanged)
+
+--------------------------------------------------------------------------------
+-- Minimap Launcher Button & Blizzard Settings Category
+--------------------------------------------------------------------------------
+local function UpdateMinimapPos()
+    if not launcherBtn then return end
+    if Minimap and type(Minimap.GetCenter) == "function" then
+        local rad = math.rad((ns.db and ns.db.minimap and ns.db.minimap.angle) or 245)
+        launcherBtn:ClearAllPoints()
+        launcherBtn:SetPoint("CENTER", Minimap, "CENTER", math.cos(rad) * 80, math.sin(rad) * 80)
+    else
+        launcherBtn:ClearAllPoints()
+        launcherBtn:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -190, -180)
+    end
+end
+
+function Hub.UpdateLauncher()
+    if not launcherBtn then return end
+    if ns.db and ns.db.minimap and ns.db.minimap.show then
+        launcherBtn:Show()
+        UpdateMinimapPos()
+    else
+        launcherBtn:Hide()
+    end
+end
+
+local function CreateLauncherButton()
+    if launcherBtn then return end
+    local parent = Minimap or UIParent
+    local btn = CreateFrame("Button", "QuestPadMinimapButton", parent)
+    btn:SetSize(32, 32)
+    btn:SetFrameStrata("MEDIUM")
+    if btn.SetHighlightTexture then
+        btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    end
+
+    local bg = btn:CreateTexture(nil, "BACKGROUND")
+    bg:SetSize(20, 20)
+    bg:SetPoint("CENTER", btn, "CENTER", 0, 1)
+    bg:SetColorTexture(0.06, 0.08, 0.12, 0.92)
+
+    local tex = btn:CreateTexture(nil, "ARTWORK")
+    tex:SetSize(18, 18)
+    tex:SetPoint("CENTER", btn, "CENTER", 0, 1)
+    tex:SetTexture("Interface\\AddOns\\QuestPad\\Icons\\compass_arrow.tga")
+    tex:SetVertexColor(0.31, 0.82, 1.0, 1.0)
+
+    local border = btn:CreateTexture(nil, "OVERLAY")
+    border:SetSize(52, 52)
+    border:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+
+    btn:RegisterForDrag("RightButton")
+    btn:SetScript("OnDragStart", function(self)
+        if Minimap and type(Minimap.GetCenter) == "function" and type(GetCursorPosition) == "function" then
+            self:SetScript("OnUpdate", function()
+                local mx, my = Minimap:GetCenter()
+                local cx, cy = GetCursorPosition()
+                local scale = (Minimap.GetEffectiveScale and Minimap:GetEffectiveScale()) or 1
+                if mx and my and cx and cy then
+                    ns.db.minimap.angle = math.deg(math.atan2(cy / scale - my, cx / scale - mx))
+                    UpdateMinimapPos()
+                end
+            end)
+        end
+    end)
+    btn:SetScript("OnDragStop", function(self)
+        self:SetScript("OnUpdate", nil)
+    end)
+
+    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    btn:SetScript("OnClick", function(_, button)
+        ns.PlayClickSound(true)
+        if button == "RightButton" then
+            Hub.OpenToTab(3)
+        else
+            Hub.Toggle()
+        end
+    end)
+    btn:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("QuestPad v" .. ns.version, 0.31, 0.82, 1.0)
+        GameTooltip:AddLine("|cff00ff96Left-Click:|r Open Quest Hub (/qpad)", 1, 1, 1)
+        GameTooltip:AddLine("|cffffd448Right-Click:|r Open Nearby Radar", 0.9, 0.9, 0.9)
+        GameTooltip:AddLine("|cffaaaaaaRight-Drag:|r Move around Minimap", 0.7, 0.7, 0.7)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
+    launcherBtn = btn
+    Hub.UpdateLauncher()
+end
+
+local function RegisterSettingsPanel()
+    if not (Settings and type(Settings.RegisterCanvasLayoutCategory) == "function") then
+        return
+    end
+    local canvas = CreateFrame("Frame")
+    canvas.name = "QuestPad"
+
+    local title = canvas:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText(ns.displayName .. " v" .. ns.version)
+
+    local desc = canvas:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -10)
+    desc:SetWidth(520)
+    desc:SetJustifyH("LEFT")
+    desc:SetText("Controller-first Gamepad Questing & Waypoint Companion for WoW: Forever (Interface 16001). Powered by QuestieDB with Blizzard C_QuestLog fallback, Floating Waypoint Compass, Borderless Tracker, Nearby Radar, Smart Reward Helper, and Out-of-Combat Quest Item Helper.")
+
+    local openBtn = CreateFrame("Button", nil, canvas, "UIPanelButtonTemplate")
+    openBtn:SetSize(240, 28)
+    openBtn:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -18)
+    openBtn:SetText("Open QuestPad Hub (/qpad)")
+    ns.ClampButtonText(openBtn, 6)
+    openBtn:SetScript("OnClick", function()
+        Hub.Toggle()
+    end)
+
+    local cat = Settings.RegisterCanvasLayoutCategory(canvas, "QuestPad")
+    Settings.RegisterAddOnCategory(cat)
+end
+
+ns.RegisterCallback("PLAYER_LOGIN", function()
+    CreateLauncherButton()
+    RegisterSettingsPanel()
+end)

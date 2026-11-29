@@ -1,0 +1,32 @@
+## Interface: 16001
+## Title: |cff4fd1ffQuestPad|r |cff8899aa(Gamepad Companion)|r
+## Notes: Controller-first Gamepad Questing, Multimodal GPS Navigation, Dungeon Atlas & Waypoint Companion for WoW: Forever (Interface 16001).
+## Author: PhatGlitch
+## Version: 1.0.0
+## License: GPL-3.0-or-later
+## X-License: GPL-3.0-or-later
+## X-Category: Quests & Leveling
+## OptionalDeps: Questie, QuestieDB, HumanTankEasyMode
+## SavedVariables: QuestPadDB
+## SavedVariablesPerCharacter: QuestPadCharDB
+## IconTexture: Interface\AddOns\QuestPad\Icons\compass_arrow.tga
+## Category: Quests
+## AddonCompartmentFunc: QuestPad_OnCompartmentClick
+
+Core.lua
+QuestData.lua
+NavTransitData.lua
+NavRoadData.lua
+NavRouter.lua
+PreviewCard.lua
+Tooltips.lua
+Compass.lua
+Tracker.lua
+PartyQuests.lua
+MapReveal.lua
+MapOverlay.lua
+DungeonData.lua
+DungeonMap.lua
+AutoQuest.lua
+QuestItemHelper.lua
+Hub.lua

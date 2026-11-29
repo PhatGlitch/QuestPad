@@ -1,0 +1,472 @@
+local _, ns = ...
+
+local Compass = {}
+ns.Compass = Compass
+
+local frame = nil
+local arrowTex = nil
+local titleFS = nil
+local distFS = nil
+local subFS = nil
+local tagFS = nil
+local accentBar = nil
+local gpsFS = nil
+local gpsModeBtn = nil
+local gpsModeTxt = nil
+
+local currentAngle = 0
+local hasAngle = false
+local targetCheckElapsed = 0
+local cachedTarget = nil
+local cachedRoute = nil
+local lastTargetQuestId = nil
+local TWO_PI = math.pi * 2
+
+local function NotifyCompassTargetChanged(target)
+    local qid = (target and not target.isParty and target.questId) or nil
+    if qid ~= lastTargetQuestId then
+        lastTargetQuestId = qid
+        ns.FireCallback("COMPASS_TARGET_CHANGED", qid)
+    end
+end
+
+local function NormalizeAngle(a)
+    while a > math.pi do a = a - TWO_PI end
+    while a < -math.pi do a = a + TWO_PI end
+    return a
+end
+
+local function SetArrowColor(r, g, b)
+    if arrowTex then
+        arrowTex:SetVertexColor(r, g, b, 1.0)
+    end
+    if accentBar then
+        accentBar:SetColorTexture(r, g, b, 0.90)
+    end
+end
+
+local function UpdateCompassDisplay(target, playerPos)
+    if not frame then return end
+    if not target then
+        frame:Hide()
+        return
+    end
+
+    if not frame:IsShown() then
+        frame:Show()
+    end
+
+    -- Tag & color palette by target kind / arrival
+    local isArrived = (type(target.dist) == "number" and target.dist <= 18)
+    local tagStr
+    if target.kind == "TURNIN" then
+        tagStr = target.isParty and "|cffb49bff[PTY ?]|r" or (target.isPinned and "|cff00ff96[PIN ?]|r" or "|cff00ff96[?]|r")
+        SetArrowColor(0.0, 1.0, 0.59)
+    elseif target.kind == "PICKUP" then
+        tagStr = "|cffffd448[PIN !]|r"
+        SetArrowColor(1.0, 0.83, 0.28)
+    else
+        if target.isParty then
+            tagStr = "|cffb49bff[PTY]|r"
+            SetArrowColor(isArrived and 0.0 or 0.70, isArrived and 1.0 or 0.55, isArrived and 0.59 or 1.0)
+        else
+            tagStr = target.isPinned and "|cff4fd1ff[PIN]|r" or "|cff8899aa[AUTO]|r"
+            if isArrived then
+                SetArrowColor(0.0, 1.0, 0.59)
+            elseif target.sameContinent then
+                SetArrowColor(0.31, 0.82, 1.0)
+            else
+                SetArrowColor(0.55, 0.62, 0.70)
+            end
+        end
+    end
+
+    tagFS:SetText(tagStr)
+    titleFS:SetText(ns.SafeString(target.title, "Quest Target"))
+
+    local playerIndoors = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
+    local targetIsCave = (target.loc and target.loc.isCave) and true or false
+    local targetIsDungeon = (target.loc and target.loc.isDungeon) and true or false
+    local needEnterCave = targetIsCave and (not playerIndoors) and target.sameContinent and (target.dist or 999999) <= 90
+    local needGoOutside = playerIndoors and (not targetIsCave) and (not targetIsDungeon) and target.sameContinent and (target.dist or 0) >= 40
+
+    if isArrived then
+        if needEnterCave then
+            distFS:SetText("|cffffbe44Below!|r")
+        else
+            distFS:SetText("|cff00ff96Here!|r")
+        end
+    elseif not target.sameContinent then
+        distFS:SetText("|cff8899aaFar|r")
+    else
+        distFS:SetText("|cffffffff" .. ns.FormatYards(target.dist) .. "|r")
+    end
+
+    local sub = ns.SafeString(target.subtext, "")
+    if sub == "" and target.zoneName and target.zoneName ~= "" then
+        sub = target.zoneName
+    end
+    if target.isEscort then
+        sub = (sub ~= "" and ("|cffffa834[Escort]|r " .. sub)) or "|cffffa834[Escort]|r"
+    end
+    if needEnterCave then
+        sub = "|cffffbe44Enter Cave / Below|r • " .. sub
+    elseif needGoOutside then
+        sub = "|cff4fd1ffExit Outside|r • " .. sub
+    elseif target.loc and ns.QuestData and ns.QuestData.FormatLocationTag then
+        local locTag = ns.QuestData.FormatLocationTag(target.loc)
+        if locTag ~= "" then
+            sub = (sub ~= "" and (locTag .. " " .. sub)) or locTag
+        end
+    end
+    subFS:SetText(sub)
+
+    -- Live Multimodal GPS Turn-by-Turn Integration (Road / Gryphon / Boat / Zeppelin / Tram)
+    cachedRoute = nil
+    if not isArrived and ns.NavRouter and ns.NavRouter.IsEnabled and ns.NavRouter.IsEnabled() then
+        cachedRoute = ns.NavRouter.GetActiveRoute(playerPos, target)
+    end
+
+    if cachedRoute and cachedRoute.stepText and cachedRoute.stepText ~= "" and gpsFS and gpsModeBtn then
+        if frame:GetHeight() ~= 70 then
+            frame:SetHeight(70)
+        end
+        gpsFS:SetText(cachedRoute.stepText)
+        gpsFS:Show()
+        local isSafe = (cachedRoute.mode ~= "FAST")
+        gpsModeTxt:SetText(isSafe and "|cff00ff96Safe|r" or "|cffffd100Fast|r")
+        gpsModeBtn:Show()
+    else
+        if frame:GetHeight() ~= 54 then
+            frame:SetHeight(54)
+        end
+        if gpsFS then gpsFS:Hide() end
+        if gpsModeBtn then gpsModeBtn:Hide() end
+    end
+
+    local hasSteer = (cachedRoute and cachedRoute.steerMap ~= nil and playerPos and cachedRoute.steerMap == playerPos.continentId)
+    if (not target.sameContinent or target.bearing == nil) and not hasSteer then
+        arrowTex:SetAlpha(0.35)
+    else
+        arrowTex:SetAlpha(1.0)
+    end
+end
+
+local function OnCompassUpdate(self, elapsed)
+    if not (ns.db and ns.db.compass and ns.db.compass.enabled) then
+        self:Hide()
+        return
+    end
+
+    targetCheckElapsed = targetCheckElapsed + (elapsed or 0)
+    local playerPos = ns.QuestData and ns.QuestData.GetPlayerPosition() or nil
+
+    -- Cleanly auto-hide inside dungeons/raids or whenever player map position is nil
+    if not playerPos or (ns.db.compass.hideInInstances and ns.QuestData.IsInInstanceMap()) then
+        cachedTarget = nil
+        if self:IsShown() then
+            self:Hide()
+        end
+        return
+    end
+
+    -- Refresh target & distance ~4x/sec; rotate arrow every frame for silky smoothness
+    if targetCheckElapsed >= 0.22 or not cachedTarget then
+        targetCheckElapsed = 0
+        cachedTarget = ns.QuestData.GetCompassTarget(playerPos)
+        NotifyCompassTargetChanged(cachedTarget)
+        UpdateCompassDisplay(cachedTarget, playerPos)
+    end
+
+    if not cachedTarget then
+        return
+    end
+
+    -- Recompute live bearing smoothly every frame while moving (GPS road/transit steering when active!)
+    local bearing, sameCont = nil, false
+    if cachedRoute and cachedRoute.steerMap ~= nil and cachedRoute.steerX and cachedRoute.steerY
+        and playerPos and playerPos.continentId == cachedRoute.steerMap
+        and playerPos.worldX and playerPos.worldY then
+        local dNorth = cachedRoute.steerX - playerPos.worldX
+        local dWest = cachedRoute.steerY - playerPos.worldY
+        if (dNorth * dNorth + dWest * dWest) > 9 then
+            bearing = math.atan2(dWest, dNorth)
+            sameCont = true
+        end
+    end
+    if not sameCont then
+        _, bearing, sameCont = ns.QuestData.ComputeVector(playerPos, cachedTarget.uiMapId, cachedTarget.x, cachedTarget.y)
+    end
+    if sameCont and type(bearing) == "number" and type(GetPlayerFacing) == "function" then
+        local okF, facing = pcall(GetPlayerFacing)
+        if okF and type(facing) == "number" and not ns.IsSecret(facing) then
+            local rel = NormalizeAngle(bearing - facing)
+            if not hasAngle then
+                currentAngle = rel
+                hasAngle = true
+            else
+                local diff = NormalizeAngle(rel - currentAngle)
+                local factor = math.min(1.0, (elapsed or 0.016) * 14.0)
+                currentAngle = NormalizeAngle(currentAngle + diff * factor)
+            end
+            arrowTex:SetRotation(currentAngle)
+        end
+    end
+end
+
+-- Separate lightweight driver frame so OnUpdate still detects leaving a dungeon even when compass frame is hidden!
+local driverFrame = CreateFrame("Frame", "QuestPadCompassDriver")
+local driverElapsed = 0
+
+driverFrame:SetScript("OnUpdate", function(_, elapsed)
+    if not frame or not (ns.db and ns.db.compass and ns.db.compass.enabled) then
+        if frame and frame:IsShown() then frame:Hide() end
+        return
+    end
+    if frame:IsShown() then
+        OnCompassUpdate(frame, elapsed)
+    else
+        -- Poll gently every 0.8s while hidden (e.g. inside dungeon or no active quest)
+        driverElapsed = driverElapsed + (elapsed or 0)
+        if driverElapsed >= 0.8 then
+            driverElapsed = 0
+            local playerPos = ns.QuestData and ns.QuestData.GetPlayerPosition() or nil
+            if playerPos and not (ns.db.compass.hideInInstances and ns.QuestData.IsInInstanceMap()) then
+                local target = ns.QuestData.GetCompassTarget(playerPos)
+                if target then
+                    cachedTarget = target
+                    hasAngle = false
+                    NotifyCompassTargetChanged(target)
+                    UpdateCompassDisplay(target, playerPos)
+                end
+            end
+        end
+    end
+end)
+
+local function CreateCompassFrame()
+    if frame then return frame end
+
+    local f = CreateFrame("Frame", "QuestPadCompassFrame", UIParent, "BackdropTemplate")
+    f:SetSize(268, 54)
+    f:SetFrameStrata("MEDIUM")
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+
+    f:SetScript("OnDragStart", function(self)
+        if ns.db and ns.db.compass and not ns.db.compass.locked then
+            self:StartMoving()
+        end
+    end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local pt, _, _, x, y = self:GetPoint()
+        if ns.db and ns.db.compass then
+            ns.db.compass.point = pt or "TOP"
+            ns.db.compass.x = math.floor((x or 0) + 0.5)
+            ns.db.compass.y = math.floor((y or 0) + 0.5)
+        end
+    end)
+    f:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" then
+            ns.PlayClickSound(true)
+            if ns.Hub and ns.Hub.Toggle then
+                ns.Hub.Toggle()
+            end
+        end
+    end)
+    f:SetScript("OnEnter", function(self)
+        if not GameTooltip or not cachedTarget then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("QuestPad Compass", 0.31, 0.82, 1.0)
+        GameTooltip:AddLine(ns.SafeString(cachedTarget.title, ""), 1, 1, 1, true)
+        if cachedTarget.zoneName and cachedTarget.zoneName ~= "" then
+            GameTooltip:AddLine(string.format("Zone: %s (%.1f, %.1f)",
+                cachedTarget.zoneName, (cachedTarget.x or 0) * 100, (cachedTarget.y or 0) * 100), 0.75, 0.85, 0.95)
+        end
+        local cAvailTip = (cachedTarget.kind == "PICKUP" or cachedTarget.kind == "TURNIN") and ns.QuestData
+            and ns.QuestData.GetNPCAvailabilityTip and ns.QuestData.GetNPCAvailabilityTip(cachedTarget.questId, cachedTarget.kind) or nil
+        if cAvailTip then
+            GameTooltip:AddLine("|cffffa834Heads up:|r " .. cAvailTip, 1.0, 0.72, 0.28, true)
+        elseif cachedTarget.isEscort then
+            if cachedTarget.kind == "PICKUP" then
+                GameTooltip:AddLine("|cffffa834Escort Quest:|r NPC may be away if another player is escorting them", 1.0, 0.72, 0.28, true)
+            else
+                GameTooltip:AddLine("|cffffa834Escort Quest|r", 1.0, 0.72, 0.28)
+            end
+        end
+        if cachedTarget.loc and ns.QuestData and ns.QuestData.FormatLocationTooltipLine then
+            local locLine = ns.QuestData.FormatLocationTooltipLine(cachedTarget.loc)
+            if locLine then
+                GameTooltip:AddLine(locLine, 0.90, 0.90, 0.95, true)
+            end
+        end
+        if cachedRoute and cachedRoute.legs and #cachedRoute.legs > 0 then
+            GameTooltip:AddLine(" ", 1, 1, 1)
+            local mLbl = (cachedRoute.mode == "SAFE") and "|cff00ff96Safest / Common-Sense|r" or "|cffffd100Shortest / Fastest|r"
+            GameTooltip:AddLine("GPS Route (" .. mLbl .. "):", 0.31, 0.85, 1.0)
+            for li = 1, math.min(#cachedRoute.legs, 6) do
+                local lg = cachedRoute.legs[li]
+                local mark = (li == (cachedRoute.activeLegIdx or 1)) and "|cff00ff96> |r" or "  "
+                local txt = ""
+                if lg.kind == "WALK" then
+                    txt = string.format("Walk / Road (%s)", ns.FormatYards(lg.yards or 0))
+                elseif lg.kind == "FLIGHT" then
+                    txt = string.format("Fly: %s -> %s", tostring(lg.fromName or "?"), tostring(lg.toName or "?"))
+                elseif lg.kind == "BOAT" then
+                    txt = string.format("Boat: %s -> %s", tostring(lg.fromName or "?"), tostring(lg.toName or "?"))
+                elseif lg.kind == "ZEPPELIN" then
+                    txt = string.format("Zeppelin: %s -> %s", tostring(lg.fromName or "?"), tostring(lg.toName or "?"))
+                elseif lg.kind == "TRAM" then
+                    txt = "Ride " .. tostring(lg.name or "Deeprun Tram")
+                elseif lg.kind == "PORTAL" then
+                    txt = "Take " .. tostring(lg.name or "Portal")
+                end
+                GameTooltip:AddLine(string.format("%s%d. %s", mark, li, txt), 0.88, 0.93, 1.0, true)
+            end
+        end
+        GameTooltip:AddLine(" ", 1, 1, 1)
+        GameTooltip:AddLine("|cff4fd1ffLeft-Drag:|r Move Compass", 0.85, 0.85, 0.85)
+        GameTooltip:AddLine("|cff00ff96Right-Click:|r Open QuestPad Hub (/qpad)", 0.85, 0.85, 0.85)
+        GameTooltip:Show()
+    end)
+    f:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
+    -- Left Accent Bar
+    accentBar = f:CreateTexture(nil, "ARTWORK")
+    accentBar:SetSize(3, 54)
+    accentBar:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+    accentBar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0)
+    accentBar:SetColorTexture(0.31, 0.82, 1.0, 0.9)
+
+    -- Arrow Slot
+    local arrowBg = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+    arrowBg:SetSize(40, 40)
+    arrowBg:SetPoint("LEFT", f, "LEFT", 9, 0)
+    arrowBg:SetColorTexture(0.03, 0.04, 0.06, 0.75)
+
+    arrowTex = f:CreateTexture(nil, "OVERLAY")
+    arrowTex:SetSize(34, 34)
+    arrowTex:SetPoint("CENTER", arrowBg, "CENTER", 0, 0)
+    arrowTex:SetTexture("Interface\\AddOns\\QuestPad\\Icons\\compass_arrow.tga")
+
+    -- Right-aligned distance badge (strictly bounded)
+    distFS = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    distFS:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
+    distFS:SetWidth(54)
+    distFS:SetJustifyH("RIGHT")
+    ns.ClampFontString(distFS, true)
+
+    -- Micro Tag ([PIN] / [AUTO] / [?])
+    tagFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    tagFS:SetPoint("TOPLEFT", arrowBg, "TOPRIGHT", 8, -1)
+    tagFS:SetWidth(42)
+    tagFS:SetJustifyH("LEFT")
+    ns.ClampFontString(tagFS, true)
+
+    -- Quest Title (strictly clamped between tag and distance!)
+    titleFS = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    titleFS:SetPoint("LEFT", tagFS, "RIGHT", 2, 0)
+    titleFS:SetPoint("RIGHT", distFS, "LEFT", -4, 0)
+    titleFS:SetJustifyH("LEFT")
+    ns.ClampFontString(titleFS, true)
+
+    -- Objective Progress / Target Name (strictly clamped full right column!)
+    subFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    subFS:SetPoint("TOPLEFT", tagFS, "BOTTOMLEFT", 0, -5)
+    subFS:SetPoint("RIGHT", f, "RIGHT", -8, 0)
+    subFS:SetJustifyH("LEFT")
+    subFS:SetTextColor(0.80, 0.86, 0.92, 1.0)
+    ns.ClampFontString(subFS, true)
+
+    -- 1-Click Safe / Fast GPS Mode Toggle Pill (bottom-right)
+    gpsModeBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
+    gpsModeBtn:SetSize(40, 15)
+    gpsModeBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -7, 5)
+    ns.ApplyBackdropStyle(gpsModeBtn, ns.BACKDROP_CLASSIC_CARD, 0.08, 0.13, 0.20, 0.95, 0.30, 0.65, 0.85, 0.85)
+    gpsModeTxt = gpsModeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    gpsModeTxt:SetPoint("CENTER", 0, 0)
+    gpsModeTxt:SetText("|cff00ff96Safe|r")
+    gpsModeBtn:SetScript("OnClick", function()
+        if ns.NavRouter and ns.NavRouter.SetMode then
+            ns.PlayClickSound(true)
+            local nxt = (ns.NavRouter.GetMode() == "SAFE") and "FAST" or "SAFE"
+            ns.NavRouter.SetMode(nxt)
+            Compass.ForceRefresh()
+        end
+    end)
+    gpsModeBtn:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("|cff4fd1ffToggle GPS Mode|r", 1, 1, 1)
+        GameTooltip:AddLine("Click to switch between |cff00ff96Safest / Common-Sense|r (roads, avoids high-level zones & enemy towns) and |cffffd100Shortest / Fastest|r.", 0.85, 0.92, 1.0, true)
+        GameTooltip:Show()
+    end)
+    gpsModeBtn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    gpsModeBtn:Hide()
+
+    -- Turn-by-Turn GPS Instruction Strip (bottom row of Compass)
+    gpsFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    gpsFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 6)
+    gpsFS:SetPoint("RIGHT", gpsModeBtn, "LEFT", -6, 0)
+    gpsFS:SetJustifyH("LEFT")
+    ns.ClampFontString(gpsFS, true)
+    gpsFS:Hide()
+
+    f:Hide()
+    frame = f
+    return f
+end
+
+function Compass.ApplySettings()
+    if not frame or not (ns.db and ns.db.compass) then return end
+    local cfg = ns.db.compass
+    local a = ns.ClampAlpha(cfg.alpha, 0.25)
+    local bgA = (a >= 0.99) and 1.0 or math.max(0.90, a)
+    ns.ApplyBackdropStyle(frame, ns.BACKDROP_CLASSIC_CARD, 0.05, 0.06, 0.09, bgA, 0.31, 0.82, 1.0, 0.85)
+    frame:SetAlpha(a)
+    frame:SetScale(ns.ClampScale(cfg.scale))
+    frame:ClearAllPoints()
+    frame:SetPoint(cfg.point or "TOP", UIParent, cfg.point or "TOP", cfg.x or 0, cfg.y or -18)
+
+    if not cfg.enabled then
+        frame:Hide()
+    else
+        Compass.ForceRefresh()
+    end
+end
+
+function Compass.ForceRefresh()
+    targetCheckElapsed = 10
+    driverElapsed = 10
+    if not frame or not (ns.db and ns.db.compass and ns.db.compass.enabled) then return end
+    local playerPos = ns.QuestData and ns.QuestData.GetPlayerPosition() or nil
+    if not playerPos or (ns.db.compass.hideInInstances and ns.QuestData.IsInInstanceMap()) then
+        cachedTarget = nil
+        frame:Hide()
+        return
+    end
+    cachedTarget = ns.QuestData.GetCompassTarget(playerPos)
+    UpdateCompassDisplay(cachedTarget, playerPos)
+end
+
+ns.RegisterCallback("PLAYER_LOGIN", function()
+    CreateCompassFrame()
+    Compass.ApplySettings()
+end)
+
+ns.RegisterCallback("QUESTDATA_UPDATED", function()
+    Compass.ForceRefresh()
+end)
+
+ns.RegisterCallback("PIN_CHANGED", function()
+    hasAngle = false
+    Compass.ForceRefresh()
+end)

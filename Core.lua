@@ -1,0 +1,1318 @@
+local addonName, ns = ...
+
+_G.QuestPad = ns
+ns.addonName = addonName
+ns.displayName = "|cff4fd1ffQuestPad|r"
+ns.version = "1.0.0"
+
+-- WoW Keybinding / Gamepad Binding Labels (Bindings.xml)
+BINDING_HEADER_QUESTPAD = "QuestPad (Gamepad Companion)"
+BINDING_NAME_QUESTPAD_FOCUS_TRACKER = "Focus HUD Quest Tracker (D-Pad Scroll & Pin)"
+BINDING_NAME_QUESTPAD_FOCUS_PARTY = "Focus HUD Party Quests (D-Pad Scroll & Pin)"
+BINDING_NAME_QUESTPAD_TOGGLE_HUB = "Toggle QuestPad Hub"
+BINDING_NAME_QUESTPAD_OPEN_PARTY = "Open Party Quests Tab"
+BINDING_NAME_QUESTPAD_OPEN_RADAR = "Open Nearby Radar Tab"
+BINDING_NAME_QUESTPAD_CYCLE_PIN = "Cycle Pinned Quest (Next Closest)"
+BINDING_NAME_QUESTPAD_CLEAR_PIN = "Clear Pin (Auto-Closest Objective)"
+
+--------------------------------------------------------------------------------
+-- WoW: Forever (Interface 16001) Secret-Value & Type Safety Helpers
+--------------------------------------------------------------------------------
+function ns.IsSecret(val)
+    return type(issecretvalue) == "function" and issecretvalue(val)
+end
+
+function ns.SafeValue(val, fallback)
+    if val == nil or ns.IsSecret(val) then
+        return fallback
+    end
+    return val
+end
+
+function ns.SafeString(val, fallback)
+    if type(val) ~= "string" or ns.IsSecret(val) then
+        return fallback or ""
+    end
+    return val
+end
+
+function ns.SafeNumber(val, fallback)
+    if type(val) ~= "number" or ns.IsSecret(val) then
+        return fallback or 0
+    end
+    return val
+end
+
+function ns.SafeBool(val, fallback)
+    if type(val) ~= "boolean" or ns.IsSecret(val) then
+        return fallback or false
+    end
+    return val
+end
+
+function ns.InCombat()
+    return type(InCombatLockdown) == "function" and InCombatLockdown() and true or false
+end
+
+function ns.IsAddonLoaded(folderName)
+    if C_AddOns and type(C_AddOns.IsAddOnLoaded) == "function" then
+        local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, folderName)
+        if ok and loaded then
+            return true
+        end
+    end
+    return false
+end
+
+function ns.Print(msg)
+    local text = ns.displayName .. " " .. tostring(msg)
+    if DEFAULT_CHAT_FRAME and type(DEFAULT_CHAT_FRAME.AddMessage) == "function" then
+        DEFAULT_CHAT_FRAME:AddMessage(text)
+    else
+        print(text)
+    end
+end
+
+function ns.PlayClickSound(on)
+    if type(PlaySound) ~= "function" or not SOUNDKIT then
+        return
+    end
+    if on == false then
+        if SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF then
+            PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+        end
+    else
+        if SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then
+            PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        end
+    end
+end
+
+function ns.Truncate(str, maxChars)
+    str = ns.SafeString(str, "")
+    if not maxChars or maxChars <= 3 or #str <= maxChars then
+        return str
+    end
+    return string.sub(str, 1, maxChars - 2) .. ".."
+end
+
+function ns.FormatYards(yards)
+    if type(yards) ~= "number" or yards >= 900000 then
+        return "--"
+    end
+    if yards < 1000 then
+        return string.format("%d yd", math.floor(yards + 0.5))
+    end
+    return string.format("%.1fk yd", yards / 1000)
+end
+
+function ns.FormatCopper(copper)
+    copper = ns.SafeNumber(copper, 0)
+    if copper <= 0 then
+        return "0c"
+    end
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local c = copper % 100
+    if g > 0 then
+        return string.format("|cffffd700%dg|r |cffc7c7cf%ds|r", g, s)
+    elseif s > 0 then
+        return string.format("|cffc7c7cf%ds|r |cffeda55f%dc|r", s, c)
+    end
+    return string.format("|cffeda55f%dc|r", c)
+end
+
+function ns.Clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+function ns.ClampAlpha(val, minAlpha)
+    local lo = minAlpha or 0.20
+    local a = tonumber(val) or 1.0
+    if a > 1.0 then
+        a = a / 100.0
+    end
+    a = ns.Clamp(a, lo, 1.0)
+    return math.floor(a * 100 + 0.5) / 100
+end
+
+function ns.ClampScale(val)
+    local s = tonumber(val) or 1.0
+    s = ns.Clamp(s, 0.70, 1.50)
+    return math.floor(s * 100 + 0.5) / 100
+end
+
+--------------------------------------------------------------------------------
+-- Native Gamepad Detection & Crisp 64x64 PlayStation / Xbox Icons
+--------------------------------------------------------------------------------
+function ns.IsClientGamepadEnabled()
+    if InputUtil and type(InputUtil.IsGamepadUIEnabled) == "function" then
+        local ok, enabled = pcall(InputUtil.IsGamepadUIEnabled)
+        if ok and not ns.IsSecret(enabled) and enabled == true then
+            return true
+        end
+    end
+    if C_GamePad and type(C_GamePad.IsEnabled) == "function" then
+        local ok, enabled = pcall(C_GamePad.IsEnabled)
+        if ok and not ns.IsSecret(enabled) and enabled then
+            return true
+        end
+    end
+    if C_CVar and type(C_CVar.GetCVarBool) == "function" then
+        local ok, val = pcall(C_CVar.GetCVarBool, "GamePadEnable")
+        if ok and not ns.IsSecret(val) and val then
+            return true
+        end
+    end
+    return false
+end
+
+-- Safe Forever 16001 controller button state reader (native IsKeyDown + C_GamePad mapped device fallback)
+function ns.IsControllerButtonDown(key)
+    if type(key) ~= "string" or ns.IsSecret(key) or key == "" then return false end
+    if type(IsKeyDown) == "function" then
+        local ok, down = pcall(IsKeyDown, key)
+        if ok and not ns.IsSecret(down) and down == true then
+            return true
+        end
+    end
+    if C_GamePad and type(C_GamePad.ButtonBindingToIndex) == "function" and type(C_GamePad.GetDeviceMappedState) == "function" then
+        local okIdx, idx = pcall(C_GamePad.ButtonBindingToIndex, key)
+        if okIdx and type(idx) == "number" and not ns.IsSecret(idx) and idx >= 0 then
+            local devId = (type(C_GamePad.GetActiveDeviceID) == "function") and select(2, pcall(C_GamePad.GetActiveDeviceID)) or nil
+            local okS, state
+            if type(devId) == "number" and not ns.IsSecret(devId) then
+                okS, state = pcall(C_GamePad.GetDeviceMappedState, devId)
+            end
+            if not okS or type(state) ~= "table" or ns.IsSecret(state) then
+                okS, state = pcall(C_GamePad.GetDeviceMappedState)
+            end
+            if okS and type(state) == "table" and not ns.IsSecret(state) and type(state.buttons) == "table" and not ns.IsSecret(state.buttons) then
+                local val = state.buttons[idx + 1]
+                if not ns.IsSecret(val) and val == true then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function ns.IsGamepadActive()
+    local mode = (ns.db and ns.db.gamepad and ns.db.gamepad.mode) or "AUTO"
+    if mode == "ON" then
+        return true
+    elseif mode == "OFF" then
+        return false
+    end
+    return ns.IsClientGamepadEnabled()
+end
+
+--------------------------------------------------------------------------------
+-- Zero-Taint Gamepad Button Capture Manager (Secure Combat Auto-Release!)
+--------------------------------------------------------------------------------
+-- NOTE: Calling SetScript("OnGamePadButtonDown", ...) in WoW IMPLICITLY turns on
+-- EnableGamePadButton(true) on that frame! Every frame MUST be registered here so
+-- it starts disabled (zero interference with Loot All / Action Bars / Popups) and
+-- is released inside Blizzard's restricted SecureHandlerStateTemplate on combat!
+local gpCombatDriver = nil
+local gpCaptureFrames = {}
+local gpCaptureCount = 0
+local gpPendingRegs = {}
+
+local function EnsureGamepadCombatDriver()
+    if gpCombatDriver then return gpCombatDriver end
+    if ns.InCombat() then return nil end
+    local ok, drv = pcall(CreateFrame, "Frame", "QuestPadGamepadCombatReleaser", UIParent, "SecureHandlerStateTemplate")
+    if not ok or not drv then return nil end
+    drv:SetAttribute("qpad_count", 0)
+    drv:SetAttribute("_onstate-combat", [[
+        if newstate == "combat" then
+            local n = self:GetAttribute("qpad_count") or 0
+            for i = 1, n do
+                local f = self:GetFrameRef("qpad_f" .. i)
+                if f then
+                    f:EnableGamePadButton(false)
+                end
+            end
+        end
+    ]])
+    if type(RegisterStateDriver) == "function" then
+        pcall(RegisterStateDriver, drv, "combat", "[combat] combat; peace")
+    end
+    gpCombatDriver = drv
+    return drv
+end
+
+local function AttachFrameToCombatDriver(frame)
+    if not frame or gpCaptureFrames[frame] then return end
+    local drv = EnsureGamepadCombatDriver()
+    if not drv or ns.InCombat() then
+        gpPendingRegs[frame] = true
+        return
+    end
+    gpCaptureFrames[frame] = true
+    gpPendingRegs[frame] = nil
+    gpCaptureCount = gpCaptureCount + 1
+    pcall(drv.SetFrameRef, drv, "qpad_f" .. gpCaptureCount, frame)
+    drv:SetAttribute("qpad_count", gpCaptureCount)
+end
+
+function ns.RegisterGamepadCaptureFrame(frame)
+    if not frame then return end
+    if not ns.InCombat() and type(frame.EnableGamePadButton) == "function" then
+        frame:EnableGamePadButton(false)
+    end
+    AttachFrameToCombatDriver(frame)
+end
+
+function ns.SetGamepadCapture(frame, enable)
+    if not frame or type(frame.EnableGamePadButton) ~= "function" then return end
+    if ns.InCombat() then
+        -- SecureHandlerStateTemplate already released EnableGamePadButton(false) on combat entry!
+        return
+    end
+    frame:EnableGamePadButton(enable and true or false)
+end
+
+function ns.FlushPendingGamepadRegs()
+    if ns.InCombat() then return end
+    for f in pairs(gpPendingRegs) do
+        if type(f.EnableGamePadButton) == "function" then
+            f:EnableGamePadButton(false)
+        end
+        AttachFrameToCombatDriver(f)
+    end
+end
+
+function ns.GetPadLabels(styleOverride)
+    local style = styleOverride or (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle) or "PLAYSTATION"
+    if style == "PLAYSTATION" then
+        return {
+            A = "Cross", B = "Circle", X = "Square", Y = "Triangle",
+            LB = "L1", RB = "R1", LT = "L2", RT = "R2",
+        }
+    end
+    return {
+        A = "A", B = "B", X = "X", Y = "Y",
+        LB = "LB", RB = "RB", LT = "LT", RT = "RT",
+    }
+end
+
+local COLORED_BLIZZ_ATLASES = {
+    PLAYSTATION = {
+        PAD1         = { "Gamepad_Shp_1_64", "Gamepad_Shp_1_32", "Gamepad_Shp_Cross_64", "Gamepad_PS_Cross_64", "Gamepad_PS_1_64", "Gamepad_Gen_1_64", "Gamepad_Gen_1_32" },
+        PAD2         = { "Gamepad_Shp_2_64", "Gamepad_Shp_2_32", "Gamepad_Shp_Circle_64", "Gamepad_PS_Circle_64", "Gamepad_PS_2_64", "Gamepad_Gen_2_64", "Gamepad_Gen_2_32" },
+        PAD3         = { "Gamepad_Shp_3_64", "Gamepad_Shp_3_32", "Gamepad_Shp_Square_64", "Gamepad_PS_Square_64", "Gamepad_PS_3_64", "Gamepad_Gen_3_64", "Gamepad_Gen_3_32" },
+        PAD4         = { "Gamepad_Shp_4_64", "Gamepad_Shp_4_32", "Gamepad_Shp_Triangle_64", "Gamepad_PS_Triangle_64", "Gamepad_PS_4_64", "Gamepad_Gen_4_64", "Gamepad_Gen_4_32" },
+        PADLSHOULDER = { "Gamepad_Shp_LShoulder_64", "Gamepad_Shp_LShoulder_32", "Gamepad_Shp_L1_64", "Gamepad_PS_L1_64", "Gamepad_Gen_LShoulder_64", "Gamepad_Gen_LShoulder_32" },
+        PADRSHOULDER = { "Gamepad_Shp_RShoulder_64", "Gamepad_Shp_RShoulder_32", "Gamepad_Shp_R1_64", "Gamepad_PS_R1_64", "Gamepad_Gen_RShoulder_64", "Gamepad_Gen_RShoulder_32" },
+        PADLTRIGGER  = { "Gamepad_Shp_LTrigger_64", "Gamepad_Shp_LTrigger_32", "Gamepad_Shp_L2_64", "Gamepad_PS_L2_64", "Gamepad_Gen_LTrigger_64", "Gamepad_Gen_LTrigger_32" },
+        PADRTRIGGER  = { "Gamepad_Shp_RTrigger_64", "Gamepad_Shp_RTrigger_32", "Gamepad_Shp_R2_64", "Gamepad_PS_R2_64", "Gamepad_Gen_RTrigger_64", "Gamepad_Gen_RTrigger_32" },
+        PADDUP       = { "Gamepad_Shp_Up_64", "Gamepad_Gen_Up_64", "Gamepad_Gen_Up_32", "Gamepad_Shp_DUp_64", "Gamepad_Gen_DUp_64", "Gamepad_Gen_DPadUp_64" },
+        PADDDOWN     = { "Gamepad_Shp_Down_64", "Gamepad_Gen_Down_64", "Gamepad_Gen_Down_32", "Gamepad_Shp_DDown_64", "Gamepad_Gen_DDown_64", "Gamepad_Gen_DPadDown_64" },
+        PADDLEFT     = { "Gamepad_Shp_Left_64", "Gamepad_Gen_Left_64", "Gamepad_Gen_Left_32", "Gamepad_Shp_DLeft_64", "Gamepad_Gen_DLeft_64", "Gamepad_Gen_DPadLeft_64" },
+        PADDRIGHT    = { "Gamepad_Shp_Right_64", "Gamepad_Gen_Right_64", "Gamepad_Gen_Right_32", "Gamepad_Shp_DRight_64", "Gamepad_Gen_DRight_64", "Gamepad_Gen_DPadRight_64" },
+        PADLSTICK    = { "Gamepad_Shp_LStickIn_64", "Gamepad_Gen_LStickIn_64", "Gamepad_Gen_LStickIn_32", "Gamepad_Shp_L3_64" },
+        PADRSTICK    = { "Gamepad_Shp_RStickIn_64", "Gamepad_Gen_RStickIn_64", "Gamepad_Gen_RStickIn_32", "Gamepad_Shp_R3_64" },
+        PADBACK      = { "Gamepad_Shp_Back_64", "Gamepad_Gen_Back_64", "Gamepad_Gen_Back_32", "Gamepad_Shp_Share_64" },
+        PADFORWARD   = { "Gamepad_Shp_Forward_64", "Gamepad_Gen_Forward_64", "Gamepad_Gen_Forward_32", "Gamepad_Shp_Options_64" },
+    },
+    XBOX = {
+        PAD1         = { "Gamepad_Ltr_1_64", "Gamepad_Ltr_1_32", "Gamepad_Ltr_A_64", "Gamepad_Xbox_A_64", "Gamepad_Gen_1_64", "Gamepad_Gen_1_32" },
+        PAD2         = { "Gamepad_Ltr_2_64", "Gamepad_Ltr_2_32", "Gamepad_Ltr_B_64", "Gamepad_Xbox_B_64", "Gamepad_Gen_2_64", "Gamepad_Gen_2_32" },
+        PAD3         = { "Gamepad_Ltr_3_64", "Gamepad_Ltr_3_32", "Gamepad_Ltr_X_64", "Gamepad_Xbox_X_64", "Gamepad_Gen_3_64", "Gamepad_Gen_3_32" },
+        PAD4         = { "Gamepad_Ltr_4_64", "Gamepad_Ltr_4_32", "Gamepad_Ltr_Y_64", "Gamepad_Xbox_Y_64", "Gamepad_Gen_4_64", "Gamepad_Gen_4_32" },
+        PADLSHOULDER = { "Gamepad_Ltr_LShoulder_64", "Gamepad_Ltr_LShoulder_32", "Gamepad_Ltr_LB_64", "Gamepad_Gen_LShoulder_64", "Gamepad_Gen_LShoulder_32" },
+        PADRSHOULDER = { "Gamepad_Ltr_RShoulder_64", "Gamepad_Ltr_RShoulder_32", "Gamepad_Ltr_RB_64", "Gamepad_Gen_RShoulder_64", "Gamepad_Gen_RShoulder_32" },
+        PADLTRIGGER  = { "Gamepad_Ltr_LTrigger_64", "Gamepad_Ltr_LTrigger_32", "Gamepad_Ltr_LT_64", "Gamepad_Gen_LTrigger_64", "Gamepad_Gen_LTrigger_32" },
+        PADRTRIGGER  = { "Gamepad_Ltr_RTrigger_64", "Gamepad_Ltr_RTrigger_32", "Gamepad_Ltr_RT_64", "Gamepad_Gen_RTrigger_64", "Gamepad_Gen_RTrigger_32" },
+        PADDUP       = { "Gamepad_Ltr_Up_64", "Gamepad_Gen_Up_64", "Gamepad_Gen_Up_32", "Gamepad_Gen_DUp_64", "Gamepad_Gen_DPadUp_64" },
+        PADDDOWN     = { "Gamepad_Ltr_Down_64", "Gamepad_Gen_Down_64", "Gamepad_Gen_Down_32", "Gamepad_Gen_DDown_64", "Gamepad_Gen_DPadDown_64" },
+        PADDLEFT     = { "Gamepad_Ltr_Left_64", "Gamepad_Gen_Left_64", "Gamepad_Gen_Left_32", "Gamepad_Gen_DLeft_64", "Gamepad_Gen_DPadLeft_64" },
+        PADDRIGHT    = { "Gamepad_Ltr_Right_64", "Gamepad_Gen_Right_64", "Gamepad_Gen_Right_32", "Gamepad_Gen_DRight_64", "Gamepad_Gen_DPadRight_64" },
+        PADLSTICK    = { "Gamepad_Ltr_LStickIn_64", "Gamepad_Gen_LStickIn_64", "Gamepad_Gen_LStickIn_32" },
+        PADRSTICK    = { "Gamepad_Ltr_RStickIn_64", "Gamepad_Gen_RStickIn_64", "Gamepad_Gen_RStickIn_32" },
+        PADBACK      = { "Gamepad_Ltr_Back_64", "Gamepad_Gen_Back_64", "Gamepad_Gen_Back_32" },
+        PADFORWARD   = { "Gamepad_Ltr_Forward_64", "Gamepad_Gen_Forward_64", "Gamepad_Gen_Forward_32" },
+    },
+}
+
+local coloredAtlasCache = {}
+
+local function ProbeAtlasInfoSafe(aName)
+    if type(aName) ~= "string" or aName == "" then return nil end
+    if C_Texture and type(C_Texture.GetAtlasInfo) == "function" then
+        local ok, info = pcall(C_Texture.GetAtlasInfo, aName)
+        if ok and type(info) == "table" and not ns.IsSecret(info) then
+            local w = (type(info.width) == "number" and not ns.IsSecret(info.width) and info.width > 0) and info.width or 1
+            local h = (type(info.height) == "number" and not ns.IsSecret(info.height) and info.height > 0) and info.height or 1
+            return { atlas = aName, aspect = w / h }
+        end
+    end
+    return nil
+end
+
+local function ExtractLiveClientAtlas(padKey, style)
+    local sources = {}
+    if type(GetBindingText) == "function" then
+        local ok, txt = pcall(GetBindingText, padKey)
+        if ok and type(txt) == "string" and not ns.IsSecret(txt) and txt ~= "" then table.insert(sources, txt) end
+        local ok2, txt2 = pcall(GetBindingText, padKey, "KEY_")
+        if ok2 and type(txt2) == "string" and not ns.IsSecret(txt2) and txt2 ~= "" then table.insert(sources, txt2) end
+    end
+    local gStr = _G and _G["KEY_" .. padKey]
+    if type(gStr) == "string" and not ns.IsSecret(gStr) and gStr ~= "" then table.insert(sources, gStr) end
+
+    for i = 1, #sources do
+        local aName = string.match(sources[i], "|A:([^:|]+)")
+        if aName and aName ~= "" then
+            local swapped = nil
+            if style == "PLAYSTATION" then
+                if string.find(aName, "_Ltr_", 1, true) then swapped = string.gsub(aName, "_Ltr_", "_Shp_")
+                elseif string.find(aName, "_Rev_", 1, true) then swapped = string.gsub(aName, "_Rev_", "_Shp_")
+                elseif string.find(aName, "Xbox", 1, true) then swapped = string.gsub(aName, "Xbox", "PS") end
+            else
+                if string.find(aName, "_Shp_", 1, true) then swapped = string.gsub(aName, "_Shp_", "_Ltr_")
+                elseif string.find(aName, "_Rev_", 1, true) then swapped = string.gsub(aName, "_Rev_", "_Ltr_")
+                elseif string.find(aName, "_PS_", 1, true) then swapped = string.gsub(aName, "_PS_", "_Xbox_") end
+            end
+            if swapped then
+                local hitSwap = ProbeAtlasInfoSafe(swapped)
+                if hitSwap then return hitSwap end
+            end
+            local hitLive = ProbeAtlasInfoSafe(aName)
+            if hitLive then return hitLive end
+        end
+    end
+    return nil
+end
+
+local function ResolveColoredBlizzAtlas(padKey, style)
+    style = (style == "XBOX") and "XBOX" or "PLAYSTATION"
+    coloredAtlasCache[style] = coloredAtlasCache[style] or {}
+    local cached = coloredAtlasCache[style][padKey]
+    if cached ~= nil then
+        return (cached.atlas ~= false) and cached or nil
+    end
+    local list = COLORED_BLIZZ_ATLASES[style] and COLORED_BLIZZ_ATLASES[style][padKey]
+    if list then
+        for i = 1, #list do
+            local hit = ProbeAtlasInfoSafe(list[i])
+            if hit then
+                coloredAtlasCache[style][padKey] = hit
+                return hit
+            end
+        end
+    end
+    local live = ExtractLiveClientAtlas(padKey, style)
+    if live then
+        coloredAtlasCache[style][padKey] = live
+        return live
+    end
+    coloredAtlasCache[style][padKey] = { atlas = false, aspect = 1 }
+    return nil
+end
+
+function ns.GetNativePadIcon(padKey, visualSize, styleOverride)
+    if type(padKey) ~= "string" or padKey == "" then return nil end
+    local style = styleOverride or (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle) or "PLAYSTATION"
+    style = (style == "XBOX") and "XBOX" or "PLAYSTATION"
+    local h = math.floor(ns.Clamp(visualSize or 15, 11, 24) + 0.5)
+
+    -- 1) Blizzard's built-in Colored Controller Atlases (matches HumanTankEasyMode!)
+    local colored = ResolveColoredBlizzAtlas(padKey, style)
+    if colored and colored.atlas then
+        local w = math.max(h, math.floor((h * (colored.aspect or 1)) + 0.5))
+        return string.format("|A:%s:%d:%d:0:0|a", colored.atlas, h, w)
+    end
+
+    -- 2) Fallback: Forever's InputIconTextureSetUtility (if available for this key)
+    local utility = _G["InputIconTextureSetUtility"]
+    if utility and type(utility.GetNormalActiveInputIconButtonTexture) == "function"
+        and C_Texture and type(C_Texture.GetAtlasInfo) == "function"
+        and type(CreateAtlasMarkup) == "function" then
+        local okA, atlas = pcall(utility.GetNormalActiveInputIconButtonTexture, padKey)
+        if okA and type(atlas) == "string" and not ns.IsSecret(atlas) and atlas ~= "" then
+            local okI, info = pcall(C_Texture.GetAtlasInfo, atlas)
+            if okI and info then
+                local sz = math.floor(ns.Clamp(h * 1.9, 20, 38) + 0.5)
+                local okM, markup = pcall(CreateAtlasMarkup, atlas, sz, sz, 0, -2)
+                if okM and type(markup) == "string" and markup ~= "" then
+                    return markup
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function ns.GetPadIcons(size, styleOverride)
+    size = size or 14
+    local style = styleOverride or (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle) or "PLAYSTATION"
+    local isPS = (style ~= "XBOX")
+    local base = "Interface\\AddOns\\QuestPad\\Icons\\"
+    local function tag(file)
+        return string.format("|T%s%s:%d:%d:0:0|t", base, file, size, size)
+    end
+    local function nativeOrFile(padKey, fallbackFile)
+        local nat = ns.GetNativePadIcon(padKey, size, style)
+        if nat then return nat end
+        return tag(fallbackFile)
+    end
+    local function nativeOrText(padKey, fallbackText)
+        local nat = ns.GetNativePadIcon(padKey, size, style)
+        if nat then return nat end
+        return fallbackText
+    end
+    return {
+        A     = nativeOrFile("PAD1", isPS and "ps_x.tga" or "xb_a.tga"),
+        B     = nativeOrFile("PAD2", isPS and "ps_circle.tga" or "xb_b.tga"),
+        X     = nativeOrFile("PAD3", isPS and "ps_square.tga" or "xb_x.tga"),
+        Y     = nativeOrFile("PAD4", isPS and "ps_triangle.tga" or "xb_y.tga"),
+        LB    = nativeOrText("PADLSHOULDER", isPS and "L1" or "LB"),
+        RB    = nativeOrText("PADRSHOULDER", isPS and "R1" or "RB"),
+        LT    = nativeOrText("PADLTRIGGER",  isPS and "L2" or "LT"),
+        RT    = nativeOrText("PADRTRIGGER",  isPS and "R2" or "RT"),
+        UP    = nativeOrText("PADDUP",       "D-Up"),
+        DOWN  = nativeOrText("PADDDOWN",     "D-Down"),
+        LEFT  = nativeOrText("PADDLEFT",     "D-Left"),
+        RIGHT = nativeOrText("PADDRIGHT",    "D-Right"),
+        LS    = nativeOrText("PADLSTICK",    isPS and "L3" or "LS"),
+        RS    = nativeOrText("PADRSTICK",    isPS and "R3" or "RS"),
+        START = nativeOrText("PADFORWARD",   isPS and "Options" or "Menu"),
+        BACK  = nativeOrText("PADBACK",      isPS and "Share" or "View"),
+    }
+end
+
+local function FormatSingleKeyToken(tok, pad, isPS, iconSize)
+    if not tok or tok == "" then return "" end
+    local up = string.upper(tok)
+    if up == "PAD1" then return pad.A
+    elseif up == "PAD2" then return pad.B
+    elseif up == "PAD3" then return pad.X
+    elseif up == "PAD4" then return pad.Y
+    elseif up == "PADLSHOULDER" then return pad.LB
+    elseif up == "PADRSHOULDER" then return pad.RB
+    elseif up == "PADLTRIGGER" then return pad.LT
+    elseif up == "PADRTRIGGER" then return pad.RT
+    elseif up == "PADDUP" then return pad.UP
+    elseif up == "PADDDOWN" then return pad.DOWN
+    elseif up == "PADDLEFT" then return pad.LEFT
+    elseif up == "PADDRIGHT" then return pad.RIGHT
+    elseif up == "PADLSTICK" then return pad.LS
+    elseif up == "PADRSTICK" then return pad.RS
+    elseif up == "PADFORWARD" then return pad.START
+    elseif up == "PADBACK" then return pad.BACK
+    elseif string.sub(up, 1, 3) == "PAD" then
+        local nat = ns.GetNativePadIcon(up, iconSize or 13)
+        if nat then return nat end
+        if up == "PADSYSTEM" then return isPS and "PS" or "Guide"
+        elseif up == "PADSOCIAL" then return isPS and "Touchpad" or "Share"
+        elseif string.sub(up, 1, 9) == "PADPADDLE" then return "P" .. string.sub(up, 10)
+        end
+    elseif up == "SHIFT" then return "Shift"
+    elseif up == "CTRL" then return "Ctrl"
+    elseif up == "ALT" then return "Alt"
+    elseif up == "SPACE" then return "Space"
+    elseif up == "MOUSEWHEELUP" then return "MWUp"
+    elseif up == "MOUSEWHEELDOWN" then return "MWDn"
+    elseif string.sub(up, 1, 6) == "NUMPAD" then return "Num" .. string.sub(up, 7)
+    elseif string.sub(up, 1, 6) == "BUTTON" then return "M" .. string.sub(up, 7)
+    end
+    if type(GetBindingText) == "function" then
+        local ok, txt = pcall(GetBindingText, tok, "KEY_", true)
+        if ok and type(txt) == "string" and not ns.IsSecret(txt) and txt ~= "" then
+            return txt
+        end
+    end
+    return tok
+end
+
+local function GetGamepadEmulatedModButton(modUpper)
+    local cvarName = (modUpper == "SHIFT" and "GamePadEmulateShift")
+        or (modUpper == "CTRL" and "GamePadEmulateCtrl")
+        or (modUpper == "ALT" and "GamePadEmulateAlt")
+        or nil
+    if not cvarName then return nil end
+    local val = nil
+    if C_CVar and type(C_CVar.GetCVar) == "function" then
+        local ok, v = pcall(C_CVar.GetCVar, cvarName)
+        if ok and type(v) == "string" and not ns.IsSecret(v) then val = v end
+    elseif type(GetCVar) == "function" then
+        local ok, v = pcall(GetCVar, cvarName)
+        if ok and type(v) == "string" and not ns.IsSecret(v) then val = v end
+    end
+    if val and val ~= "" and string.upper(val) ~= "NONE" and string.find(string.upper(val), "^PAD") then
+        return string.upper(val)
+    end
+    return nil
+end
+
+function ns.FormatKeybind(keyStr, iconSize)
+    if type(keyStr) ~= "string" or ns.IsSecret(keyStr) or keyStr == "" then return nil end
+    local sz = iconSize or 13
+    local pad = ns.GetPadIcons(sz)
+    local isPS = not (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle == "XBOX")
+    local hasPadKey = string.find(string.upper(keyStr), "PAD", 1, true) ~= nil
+    local usePadMods = hasPadKey or ns.IsGamepadActive()
+
+    local parts = {}
+    for tok in string.gmatch(keyStr, "[^%-]+") do
+        local up = string.upper(tok)
+        if usePadMods and (up == "SHIFT" or up == "CTRL" or up == "ALT") then
+            local emu = GetGamepadEmulatedModButton(up)
+            if emu then
+                table.insert(parts, FormatSingleKeyToken(emu, pad, isPS, sz))
+            else
+                table.insert(parts, FormatSingleKeyToken(tok, pad, isPS, sz))
+            end
+        else
+            table.insert(parts, FormatSingleKeyToken(tok, pad, isPS, sz))
+        end
+    end
+    if #parts == 0 then return nil end
+    return table.concat(parts, " + ")
+end
+
+function ns.SetGamepadIconStyle(style, silent)
+    if not (ns.db and ns.db.gamepad) then return end
+    local target
+    if not style or style == "" then
+        target = (ns.db.gamepad.iconStyle == "XBOX") and "PLAYSTATION" or "XBOX"
+    else
+        local up = string.upper(tostring(style))
+        if up == "PS" or up == "PS4" or up == "PS5" or up == "PLAYSTATION" or up == "SONY" then
+            target = "PLAYSTATION"
+        else
+            target = "XBOX"
+        end
+    end
+    ns.db.gamepad.iconStyle = target
+    ns.ApplyAllStyles()
+    if ns.Hub and ns.Hub.RefreshAll then
+        ns.Hub.RefreshAll()
+    end
+    if not silent then
+        local pad = ns.GetPadIcons(14, target)
+        local label = (target == "PLAYSTATION")
+            and ("PlayStation " .. pad.X .. pad.Y .. pad.B .. pad.A)
+            or ("Xbox " .. pad.X .. pad.Y .. pad.B .. pad.A)
+        ns.Print("Controller icons set to: |cff4fd1ff" .. label .. "|r")
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Shared Flat Borderless / Classic Bordered UI Styling
+--------------------------------------------------------------------------------
+ns.BACKDROP_BORDERLESS = {
+    bgFile = "Interface\\Buttons\\WHITE8X8",
+    tile = false,
+    edgeSize = 0,
+    insets = { left = 0, right = 0, top = 0, bottom = 0 },
+}
+
+ns.BACKDROP_CLASSIC_FRAME = {
+    bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = true, tileSize = 16, edgeSize = 14,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 },
+}
+
+ns.BACKDROP_CLASSIC_CARD = {
+    bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = true, tileSize = 12, edgeSize = 10,
+    insets = { left = 2, right = 2, top = 2, bottom = 2 },
+}
+
+function ns.IsBorderlessUI()
+    return not (ns.db and ns.db.style and ns.db.style.borderless == false)
+end
+
+function ns.ApplyBackdropStyle(frame, borderedDef, bgR, bgG, bgB, bgA, brR, brG, brB, brA)
+    if not frame or type(frame.SetBackdrop) ~= "function" then
+        return
+    end
+    local borderless = ns.IsBorderlessUI()
+    local targetDef = borderless and ns.BACKDROP_BORDERLESS or (borderedDef or ns.BACKDROP_CLASSIC_CARD)
+    if targetDef and (not ns.InCombat() or not frame._qpadBackdropInit) then
+        frame:SetBackdrop(targetDef)
+        frame._qpadBackdropInit = true
+    end
+    if bgR then
+        frame:SetBackdropColor(bgR, bgG, bgB, bgA or 0.90)
+    end
+    if type(frame.SetBackdropBorderColor) == "function" then
+        if borderless then
+            frame:SetBackdropBorderColor(0, 0, 0, 0)
+        elseif brR then
+            frame:SetBackdropBorderColor(brR, brG, brB, brA or 0.90)
+        end
+    end
+end
+
+function ns.ClampFontString(fs, singleLine)
+    if not fs then return fs end
+    if singleLine then
+        if fs.SetWordWrap then fs:SetWordWrap(false) end
+        if fs.SetMaxLines then fs:SetMaxLines(1) end
+    end
+    return fs
+end
+
+function ns.ClampButtonText(btn, pad)
+    if not btn then return btn end
+    local fs = (type(btn.GetFontString) == "function" and btn:GetFontString()) or btn.Text
+    if fs then
+        local p = pad or 6
+        fs:ClearAllPoints()
+        fs:SetPoint("LEFT", btn, "LEFT", p, 0)
+        fs:SetPoint("RIGHT", btn, "RIGHT", -p, 0)
+        fs:SetJustifyH("CENTER")
+        ns.ClampFontString(fs, true)
+    end
+    return btn
+end
+
+function ns.ApplyAllStyles()
+    if ns.Compass and ns.Compass.ApplySettings then ns.Compass.ApplySettings() end
+    if ns.Tracker and ns.Tracker.ApplySettings then ns.Tracker.ApplySettings() end
+    if ns.PartyQuests and ns.PartyQuests.ApplySettings then ns.PartyQuests.ApplySettings() end
+    if ns.MapOverlay and ns.MapOverlay.ApplySettings then ns.MapOverlay.ApplySettings() end
+    if ns.QuestItemHelper and ns.QuestItemHelper.ApplySettings then ns.QuestItemHelper.ApplySettings() end
+    if ns.Hub and ns.Hub.ApplyStyle then ns.Hub.ApplyStyle() end
+    if ns.Hub and ns.Hub.ApplyAlpha then ns.Hub.ApplyAlpha() end
+end
+
+--------------------------------------------------------------------------------
+-- Defaults & SavedVariables Initialization
+--------------------------------------------------------------------------------
+ns.DEFAULT_DB = {
+    gamepad = {
+        mode = "AUTO",            -- "AUTO", "ON", "OFF"
+        iconStyle = "PLAYSTATION", -- "PLAYSTATION" or "XBOX"
+        enableGUINav = true,
+    },
+    style = {
+        borderless = true,
+        show3DPreview = true,
+        lootSparkles = true,
+    },
+    compass = {
+        enabled = true,
+        locked = false,
+        scale = 1.0,
+        alpha = 0.92,
+        autoTarget = true,
+        hideInInstances = true,
+        point = "TOP",
+        x = 0,
+        y = -18,
+    },
+    tracker = {
+        enabled = true,
+        locked = false,
+        scale = 1.0,
+        alpha = 0.88,
+        maxQuests = 6,
+        showDistance = true,
+        showObjectives = true,
+        point = "TOPRIGHT",
+        x = -14,
+        y = -304,
+    },
+    party = {
+        enabled = true,
+        locked = false,
+        collapsed = false,
+        snapUnderTracker = true,
+        scale = 1.0,
+        alpha = 0.88,
+        maxPerMember = 4,
+        point = "TOPLEFT",
+        x = 16,
+        y = -24,
+    },
+    map = {
+        enabled = true,
+        showWorldMap = true,
+        showMinimap = true,
+        showAvailable = true,
+        hideLowLevel = true,
+        showKillXP = true,
+        showWinOdds = true,
+        showAreas = true,
+        showPatrols = true,
+        replaceBlizzardIcons = true,
+        revealFog = true,
+        fogRevealAlpha = 0.62,
+        fogTint = true,
+        autoDungeonMap = true,
+        iconScale = 1.0,
+    },
+    gps = {
+        enabled = true,
+        mode = "SAFE", -- "SAFE" (Safest / Common-Sense) or "FAST" (Shortest / Fastest)
+        showMinimapLine = true,
+        showWorldMapLine = true,
+        onlyKnownFlights = true,
+    },
+    hub = {
+        alpha = 0.96,
+        scale = 1.0,
+        lastTab = 1,
+        point = "CENTER",
+        x = 0,
+        y = 0,
+    },
+    autoQuest = {
+        autoAccept = false,
+        autoTurnIn = false,
+        skipShiftHold = true,
+        smartRewards = true,
+        tankPriority = true,
+    },
+    itemHelper = {
+        enabled = true,
+        onlyActiveQuest = true,
+        locked = false,
+        scale = 1.0,
+        alpha = 0.92,
+        syncMacro = true,
+        point = "TOPRIGHT",
+        x = -294,
+        y = -304,
+    },
+    coexist = {
+        hideQuestieTracker = true,
+        hideBlizzardTracker = true,
+        integrateHumanTank = true,
+    },
+    layoutVersion = 3,
+    minimap = {
+        show = true,
+        angle = 245,
+    },
+}
+
+ns.DEFAULT_CHAR_DB = {
+    pinnedQuestId = nil,
+    pinnedWaypoint = nil, -- { uiMapId, x, y, title, subtext, kind, questId }
+    partyQuestsCache = {},
+    knownTaxiNodes = {},
+}
+
+local function CopyDefaults(dst, src)
+    if type(dst) ~= "table" then dst = {} end
+    for k, v in pairs(src) do
+        if type(v) == "table" then
+            dst[k] = CopyDefaults(dst[k], v)
+        elseif dst[k] == nil then
+            dst[k] = v
+        end
+    end
+    return dst
+end
+
+--------------------------------------------------------------------------------
+-- Internal Callback & WoW Event Dispatcher
+--------------------------------------------------------------------------------
+local callbacks = {}
+local eventFrame = CreateFrame("Frame", "QuestPadEventFrame")
+
+function ns.RegisterCallback(name, fn)
+    if type(name) ~= "string" or type(fn) ~= "function" then return end
+    callbacks[name] = callbacks[name] or {}
+    table.insert(callbacks[name], fn)
+end
+
+function ns.FireCallback(name, ...)
+    local list = callbacks[name]
+    if not list then return end
+    for i = 1, #list do
+        local ok, err = pcall(list[i], ...)
+        if not ok then
+            ns.Print("|cffff5555Error in " .. tostring(name) .. ":|r " .. tostring(err))
+        end
+    end
+end
+
+function ns.RegisterEvent(eventName, fn)
+    if type(eventName) ~= "string" then return end
+    pcall(eventFrame.RegisterEvent, eventFrame, eventName)
+    if type(fn) == "function" then
+        ns.RegisterCallback(eventName, fn)
+    end
+end
+
+eventFrame:SetScript("OnEvent", function(_, event, ...)
+    if event == "ADDON_LOADED" then
+        local loadedName = ...
+        if loadedName == addonName then
+            local prevLayout = (type(QuestPadDB) == "table" and QuestPadDB.layoutVersion) or 1
+            QuestPadDB = CopyDefaults(QuestPadDB, ns.DEFAULT_DB)
+            QuestPadCharDB = CopyDefaults(QuestPadCharDB, ns.DEFAULT_CHAR_DB)
+            ns.db = QuestPadDB
+            ns.charDb = QuestPadCharDB
+            -- Automatic layout migration to clear Minimap + coordinates cleanly at 65% UI scale
+            if prevLayout < 3 then
+                ns.db.compass.point, ns.db.compass.x, ns.db.compass.y = "TOP", 0, -18
+                ns.db.tracker.point, ns.db.tracker.x, ns.db.tracker.y = "TOPRIGHT", -14, -304
+                ns.db.itemHelper.point, ns.db.itemHelper.x, ns.db.itemHelper.y = "TOPRIGHT", -294, -304
+                ns.db.party.point, ns.db.party.x, ns.db.party.y = "TOPLEFT", 16, -24
+                ns.db.coexist.hideQuestieTracker = true
+                ns.db.coexist.hideBlizzardTracker = true
+                ns.db.layoutVersion = 3
+            end
+            ns.FireCallback("ADDON_READY")
+        end
+    elseif event == "PLAYER_LOGIN" then
+        ns.FireCallback("PLAYER_LOGIN")
+        local pad = ns.GetPadIcons(14)
+        ns.Print(string.format("v%s ready! Type |cff4fd1ff/qpad|r or |cff4fd1ff/qpilot|r (%s/%s icons).",
+            ns.version, pad.A, pad.B))
+        if C_Timer and type(C_Timer.After) == "function" then
+            C_Timer.After(1.8, function()
+                if ns.QuestData and not ns.QuestData.IsQuestieReady() and not ns.IsAddonLoaded("Questie") then
+                    local hasDBAddon = false
+                    if C_AddOns and type(C_AddOns.DoesAddOnExist) == "function" then
+                        local okE, exists = pcall(C_AddOns.DoesAddOnExist, "QuestieDB")
+                        hasDBAddon = okE and exists == true
+                    elseif C_AddOns and type(C_AddOns.GetAddOnInfo) == "function" then
+                        local okI, name = pcall(C_AddOns.GetAddOnInfo, "QuestieDB")
+                        hasDBAddon = okI and type(name) == "string" and name ~= ""
+                    end
+                    if hasDBAddon then
+                        ns.Print("|cffffcc00QuestieDB is disabled!|r Type |cff00ff96/qpad enabledb|r to enable the database (keeps Questie off) for ALL exact mob spawn dots & drawn quest areas.")
+                    end
+                end
+            end)
+        end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if ns.FlushPendingGamepadRegs then ns.FlushPendingGamepadRegs() end
+        ns.FireCallback(event, ...)
+    else
+        ns.FireCallback(event, ...)
+    end
+end)
+
+pcall(eventFrame.RegisterEvent, eventFrame, "ADDON_LOADED")
+pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_LOGIN")
+pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_REGEN_DISABLED")
+pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_REGEN_ENABLED")
+pcall(eventFrame.RegisterEvent, eventFrame, "GAME_PAD_ACTIVE_CHANGED")
+pcall(eventFrame.RegisterEvent, eventFrame, "GAME_PAD_CONNECTED")
+pcall(eventFrame.RegisterEvent, eventFrame, "GAME_PAD_DISCONNECTED")
+
+ns._debugTaint = false
+ns._lastTaintReport = nil
+local lastTaintPrintAt = 0
+local taintPrintCount = 0
+
+local function ExtractTaintCaller()
+    if type(debugstack) ~= "function" then return "" end
+    local ok, stk = pcall(debugstack, 2, 12, 0)
+    if not ok or type(stk) ~= "string" or ns.IsSecret(stk) then return "" end
+    local fallback = nil
+    for line in string.gmatch(stk, "([^\r\n]+)") do
+        local isCore = string.find(line, "QuestPad\\Core.lua", 1, true)
+            or string.find(line, "QuestPad/Core.lua", 1, true)
+        if not isCore and not string.find(line, "[C]:", 1, true) then
+            local qpHit = string.match(line, "QuestPad[\\/]([^:%s]+:%d+)")
+            if qpHit then
+                return " @ QuestPad\\" .. qpHit
+            end
+            if not fallback then
+                local clean = line:gsub("^.*Interface[\\/]", ""):gsub("^%s+", "")
+                if clean ~= "" then
+                    fallback = " @ " .. ns.Truncate(clean, 72)
+                end
+            end
+        end
+    end
+    return fallback or ""
+end
+
+local function OnAddonActionBlocked(eventName, addon, method)
+    if addon ~= addonName then return end
+    local mStr = ns.SafeString(method, "unknown")
+    local caller = ExtractTaintCaller()
+    ns._lastTaintReport = eventName .. ": " .. mStr .. caller
+    local now = (type(GetTime) == "function") and GetTime() or 0
+    if ns._debugTaint or (taintPrintCount < 3 and (now - lastTaintPrintAt) >= 8.0) then
+        lastTaintPrintAt = now
+        taintPrintCount = taintPrintCount + 1
+        local tag = (eventName == "ADDON_ACTION_FORBIDDEN") and "Forbidden action:" or "Blocked action:"
+        ns.Print("|cffff5555" .. tag .. "|r " .. mStr .. "|cff8899aa" .. caller .. "|r")
+    end
+end
+
+ns.RegisterEvent("ADDON_ACTION_BLOCKED", function(addon, method)
+    OnAddonActionBlocked("ADDON_ACTION_BLOCKED", addon, method)
+end)
+ns.RegisterEvent("ADDON_ACTION_FORBIDDEN", function(addon, method)
+    OnAddonActionBlocked("ADDON_ACTION_FORBIDDEN", addon, method)
+end)
+
+--------------------------------------------------------------------------------
+-- Built-In Quest Loot Sparkles (CVar persistence inspired by Forever Loot Sparkles
+-- by Ashtar Senior, GPL-3.0-or-later; see CREDITS.md — Zero Taint!)
+--------------------------------------------------------------------------------
+local SPARKLE_CVAR = "outlineModeShowLootEffectWhenDisabled"
+local SPARKLE_WATCHED = {
+    graphicsquality = true,
+    raidgraphicsquality = true,
+    outlinemodeshowlooteffectwhendisabled = true,
+}
+local applyingSparkles = false
+local pendingSparklesApply = false
+local sparklesWereOn = false
+local sparklesTimerScheduled = false
+
+function ns.ApplyLootSparkles(explicitToggle)
+    if not (ns.db and ns.db.style) then return end
+    if not (C_CVar and type(C_CVar.GetCVar) == "function" and type(C_CVar.SetCVar) == "function") then return end
+    local enabled = (ns.db.style.lootSparkles ~= false)
+    if ns.InCombat() then
+        pendingSparklesApply = true
+        return
+    end
+    local targetVal = enabled and "1" or "0"
+    local okG, cur = pcall(C_CVar.GetCVar, SPARKLE_CVAR)
+    if okG and cur ~= nil and not ns.IsSecret(cur) and tostring(cur) ~= targetVal then
+        applyingSparkles = true
+        pcall(C_CVar.SetCVar, SPARKLE_CVAR, targetVal)
+        applyingSparkles = false
+    end
+    if enabled then
+        sparklesWereOn = true
+    elseif explicitToggle and sparklesWereOn then
+        ns.Print("Quest Loot Sparkles set to |cffffcc00OFF|r — restart the game client to fully remove sparkles (/reload is not enough).")
+    end
+end
+
+local function ScheduleSparklesApply(delay)
+    if sparklesTimerScheduled or not (C_Timer and type(C_Timer.After) == "function") then return end
+    sparklesTimerScheduled = true
+    C_Timer.After(delay or 1.0, function()
+        sparklesTimerScheduled = false
+        if ns.db and ns.db.style and ns.db.style.lootSparkles ~= false then
+            ns.ApplyLootSparkles(false)
+        end
+    end)
+end
+
+ns.RegisterCallback("PLAYER_LOGIN", function()
+    if ns.db and ns.db.style and ns.db.style.lootSparkles ~= false then
+        sparklesWereOn = true
+        ns.ApplyLootSparkles(false)
+        ScheduleSparklesApply(5.0)
+    end
+end)
+
+ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+    if pendingSparklesApply then
+        pendingSparklesApply = false
+        ns.ApplyLootSparkles(false)
+    end
+end)
+
+ns.RegisterEvent("CVAR_UPDATE", function(cvarName)
+    if applyingSparkles or type(cvarName) ~= "string" or ns.IsSecret(cvarName) then return end
+    if ns.db and ns.db.style and ns.db.style.lootSparkles ~= false then
+        if SPARKLE_WATCHED[string.lower(cvarName)] then
+            ScheduleSparklesApply(1.0)
+        end
+    end
+end)
+
+function ns.EnableQuestieDB()
+    if ns.InCombat() then
+        ns.Print("|cffff5555Leave combat before enabling QuestieDB.|r")
+        return false
+    end
+    if C_AddOns and type(C_AddOns.EnableAddOn) == "function" then
+        local ok = pcall(C_AddOns.EnableAddOn, "QuestieDB")
+        if ok then
+            ns.Print("|cff00ff96Enabled QuestieDB!|r Reloading UI now so QuestPad gets ALL exact mob spawns, drop rates & drawn areas...")
+            if type(ReloadUI) == "function" then
+                C_Timer.After(0.4, ReloadUI)
+            end
+            return true
+        end
+    end
+    ns.Print("|cffffcc00Could not auto-enable QuestieDB — please check QuestieDB in Esc -> AddOns.|r")
+    return false
+end
+
+--------------------------------------------------------------------------------
+-- Position Reset Helper
+--------------------------------------------------------------------------------
+function ns.ResetPositions()
+    if not ns.db then return end
+    ns.db.compass.point, ns.db.compass.x, ns.db.compass.y = "TOP", 0, -18
+    ns.db.tracker.point, ns.db.tracker.x, ns.db.tracker.y = "TOPRIGHT", -14, -304
+    ns.db.itemHelper.point, ns.db.itemHelper.x, ns.db.itemHelper.y = "TOPRIGHT", -294, -304
+    ns.db.party.point, ns.db.party.x, ns.db.party.y = "TOPLEFT", 16, -24
+    ns.db.hub.point, ns.db.hub.x, ns.db.hub.y = "CENTER", 0, 0
+    ns.ApplyAllStyles()
+    if ns.Hub and ns.Hub.ResetPosition then ns.Hub.ResetPosition() end
+    ns.Print("All QuestPad HUD & menu positions reset to defaults.")
+end
+
+--------------------------------------------------------------------------------
+-- Addon Compartment & Slash Commands (/qpad, /questpad, /qpilot, /qp)
+--------------------------------------------------------------------------------
+function QuestPad_OnCompartmentClick()
+    if ns.Hub and ns.Hub.Toggle then
+        ns.Hub.Toggle()
+    end
+end
+
+SLASH_QUESTPAD1 = "/qpad"
+SLASH_QUESTPAD2 = "/questpad"
+SLASH_QUESTPAD3 = "/qpilot"
+SLASH_QUESTPAD4 = "/qp"
+
+SlashCmdList["QUESTPAD"] = function(msg)
+    if not ns.db then return end
+    local raw = ns.SafeString(msg, "")
+    raw = string.gsub(raw, "^%s+", "")
+    raw = string.gsub(raw, "%s+$", "")
+    local low = string.lower(raw)
+    local cmd, arg, arg2 = string.match(low, "^(%S+)%s*(%S*)%s*(%S*)$")
+    cmd = cmd or ""
+    arg = arg or ""
+    arg2 = arg2 or ""
+
+    if cmd == "" or cmd == "hub" or cmd == "open" or cmd == "menu" then
+        if ns.Hub and ns.Hub.Toggle then ns.Hub.Toggle() end
+    elseif cmd == "focus" or cmd == "select" then
+        if ns.Tracker and ns.Tracker.ToggleFocus then ns.Tracker.ToggleFocus() end
+    elseif cmd == "quests" or cmd == "active" then
+        if ns.Hub and ns.Hub.OpenToTab then ns.Hub.OpenToTab(1) end
+    elseif cmd == "partyhub" or cmd == "group" then
+        if ns.Hub and ns.Hub.OpenToTab then ns.Hub.OpenToTab(2) end
+    elseif cmd == "focusparty" or cmd == "partypad" then
+        if ns.PartyQuests and ns.PartyQuests.ToggleFocus then
+            ns.PartyQuests.ToggleFocus(true)
+        end
+    elseif cmd == "automap" then
+        if ns.QuestItemHelper and ns.QuestItemHelper.AutoMapPartyShortcut then
+            ns.QuestItemHelper.AutoMapPartyShortcut(true)
+        end
+    elseif cmd == "partymacro" then
+        if ns.QuestItemHelper and ns.QuestItemHelper.GrabPartyMacro then
+            ns.QuestItemHelper.GrabPartyMacro()
+        end
+    elseif cmd == "radar" or cmd == "nearby" then
+        if ns.Hub and ns.Hub.OpenToTab then ns.Hub.OpenToTab(3) end
+    elseif cmd == "settings" or cmd == "config" or cmd == "options" then
+        if ns.Hub and ns.Hub.OpenToTab then ns.Hub.OpenToTab(4) end
+    elseif cmd == "ps" or cmd == "ps4" or cmd == "ps5" or cmd == "playstation" then
+        ns.SetGamepadIconStyle("PLAYSTATION")
+    elseif cmd == "xbox" or cmd == "xb" then
+        ns.SetGamepadIconStyle("XBOX")
+    elseif cmd == "gamepad" or cmd == "pad" then
+        if arg == "ps" or arg == "playstation" or arg == "xbox" or arg == "xb" then
+            ns.SetGamepadIconStyle(arg)
+        else
+            local nxt = { AUTO = "ON", ON = "OFF", OFF = "AUTO" }
+            ns.db.gamepad.mode = nxt[ns.db.gamepad.mode or "AUTO"] or "AUTO"
+            ns.ApplyAllStyles()
+            if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+            ns.Print("Gamepad Mode: |cff4fd1ff" .. ns.db.gamepad.mode .. "|r (Active: " .. (ns.IsGamepadActive() and "|cff00ff96YES|r" or "|cffaaaaaaNO|r") .. ")")
+        end
+    elseif cmd == "compass" or cmd == "arrow" then
+        if arg == "lock" then
+            ns.db.compass.locked = not ns.db.compass.locked
+            ns.ApplyAllStyles()
+            ns.Print("Compass Arrow: " .. (ns.db.compass.locked and "|cffffcc00Locked|r" or "|cff4fd1ffUnlocked (Drag to Move)|r"))
+        else
+            ns.db.compass.enabled = not ns.db.compass.enabled
+            ns.ApplyAllStyles()
+            ns.Print("Compass Arrow: " .. (ns.db.compass.enabled and "|cff00ff96Shown|r" or "|cffff5555Hidden|r"))
+        end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+    elseif cmd == "tracker" then
+        if arg == "lock" then
+            ns.db.tracker.locked = not ns.db.tracker.locked
+            ns.ApplyAllStyles()
+            ns.Print("Quest Tracker: " .. (ns.db.tracker.locked and "|cffffcc00Locked|r" or "|cff4fd1ffUnlocked (Drag to Move)|r"))
+        else
+            ns.db.tracker.enabled = not ns.db.tracker.enabled
+            ns.ApplyAllStyles()
+            if ns.QuestData and ns.QuestData.ApplyTrackerCoexistence then
+                ns.QuestData.ApplyTrackerCoexistence()
+            end
+            ns.Print("Quest Tracker: " .. (ns.db.tracker.enabled and "|cff00ff96Shown|r" or "|cffff5555Hidden|r"))
+        end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+    elseif cmd == "party" then
+        if arg == "lock" then
+            ns.db.party.locked = not ns.db.party.locked
+            ns.ApplyAllStyles()
+            ns.Print("Party Quests Box: " .. (ns.db.party.locked and "|cffffcc00Locked|r" or "|cff4fd1ffUnlocked (Drag to Move)|r"))
+        elseif arg == "snap" or arg == "dock" then
+            ns.db.party.snapUnderTracker = not ns.db.party.snapUnderTracker
+            ns.ApplyAllStyles()
+            ns.Print("Party Quests Snap Under Tracker: " .. (ns.db.party.snapUnderTracker and "|cff00ff96Snapped|r" or "|cffffcc00Free-Floating|r"))
+        else
+            ns.db.party.enabled = not ns.db.party.enabled
+            ns.ApplyAllStyles()
+            ns.Print("Party Quests Box: " .. (ns.db.party.enabled and "|cff00ff96Shown (when in group)|r" or "|cffff5555Hidden|r"))
+        end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+    elseif cmd == "map" or cmd == "pins" then
+        ns.db.map.enabled = not ns.db.map.enabled
+        if ns.MapOverlay and ns.MapOverlay.ApplySettings then ns.MapOverlay.ApplySettings() end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("World Map & Minimap Overlay: " .. (ns.db.map.enabled and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
+    elseif cmd == "patrols" or cmd == "paths" then
+        ns.db.map.showPatrols = not ns.db.map.showPatrols
+        if ns.MapOverlay and ns.MapOverlay.ApplySettings then ns.MapOverlay.ApplySettings() end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Quest NPC Patrol Paths: " .. (ns.db.map.showPatrols and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
+    elseif cmd == "areas" then
+        ns.db.map.showAreas = not ns.db.map.showAreas
+        if ns.MapOverlay and ns.MapOverlay.ApplySettings then ns.MapOverlay.ApplySettings() end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Quest Objective Spawn Areas: " .. (ns.db.map.showAreas and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
+    elseif cmd == "lowlevel" or cmd == "trivial" or cmd == "gray" or cmd == "grey" then
+        ns.db.map.hideLowLevel = not ns.db.map.hideLowLevel
+        if ns.QuestData and ns.QuestData.InvalidateCaches then ns.QuestData.InvalidateCaches() end
+        if ns.MapOverlay and ns.MapOverlay.ApplySettings then ns.MapOverlay.ApplySettings() end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Hide Low-Level (!) Quests: " .. (ns.db.map.hideLowLevel and "|cff00ff96ON (Hiding trivial/grey quests)|r" or "|cffffcc00OFF (Showing all levels)|r"))
+    elseif cmd == "killxp" or cmd == "xp" then
+        ns.db.map.showKillXP = not ns.db.map.showKillXP
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Estimated Mob Kill XP (Solo & Party): " .. (ns.db.map.showKillXP and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
+    elseif cmd == "odds" or cmd == "winodds" then
+        ns.db.map.showWinOdds = (ns.db.map.showWinOdds == false)
+        if ns.Tooltips and ns.Tooltips.RefreshTargetOdds then ns.Tooltips.RefreshTargetOdds() end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Estimated Fight Win Odds: " .. (ns.db.map.showWinOdds and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
+    elseif cmd == "preview" or cmd == "3d" then
+        ns.db.style.show3DPreview = (ns.db.style.show3DPreview == false)
+        if not ns.db.style.show3DPreview and ns.PreviewCard and ns.PreviewCard.Hide then
+            ns.PreviewCard.Hide()
+        end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("3D Quest Mob/NPC Previews: " .. (ns.db.style.show3DPreview and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
+    elseif cmd == "sparkles" or cmd == "sparkle" or cmd == "lootsparkles" then
+        ns.db.style.lootSparkles = (ns.db.style.lootSparkles == false)
+        ns.ApplyLootSparkles(true)
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Quest Loot Sparkles: " .. (ns.db.style.lootSparkles and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
+    elseif cmd == "blizzicons" then
+        ns.db.map.replaceBlizzardIcons = not ns.db.map.replaceBlizzardIcons
+        if ns.MapOverlay and ns.MapOverlay.ApplySettings then ns.MapOverlay.ApplySettings() end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Replace Blizzard Quest Icons: " .. (ns.db.map.replaceBlizzardIcons and "|cff00ff96ON|r" or "|cffffcc00OFF|r"))
+    elseif cmd == "fog" or cmd == "reveal" or cmd == "mapfog" then
+        local pct = tonumber(arg)
+        if pct then
+            if pct > 1 then pct = pct / 100.0 end
+            ns.db.map.revealFog = true
+            ns.db.map.fogRevealAlpha = ns.Clamp(pct, 0.25, 1.00)
+        else
+            ns.db.map.revealFog = (ns.db.map.revealFog == false)
+        end
+        if ns.MapReveal and ns.MapReveal.ApplySettings then ns.MapReveal.ApplySettings() end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print(string.format("Transparent Map Fog: %s  (|cff4fd1ff%d%% visibility|r)",
+            ns.db.map.revealFog and "|cff00ff96ON|r" or "|cffff5555OFF|r",
+            math.floor((ns.db.map.fogRevealAlpha or 0.62) * 100 + 0.5)))
+    elseif cmd == "dungeon" or cmd == "dungeons" or cmd == "dung" or cmd == "dmap" then
+        local query = arg
+        if arg and arg2 and arg2 ~= "" then
+            query = arg .. " " .. arg2
+        end
+        if ns.DungeonMap and ns.DungeonMap.Toggle then
+            ns.DungeonMap.Toggle(query)
+        end
+    elseif cmd == "gps" or cmd == "nav" or cmd == "route" then
+        local sub = string.lower(tostring(arg or ""))
+        if sub == "safe" or sub == "safest" or sub == "common" then
+            ns.db.gps.enabled = true
+            if ns.NavRouter and ns.NavRouter.SetMode then ns.NavRouter.SetMode("SAFE") end
+        elseif sub == "fast" or sub == "fastest" or sub == "short" or sub == "shortest" then
+            ns.db.gps.enabled = true
+            if ns.NavRouter and ns.NavRouter.SetMode then ns.NavRouter.SetMode("FAST") end
+        elseif sub == "on" then
+            ns.db.gps.enabled = true
+            if ns.NavRouter and ns.NavRouter.Invalidate then ns.NavRouter.Invalidate() end
+            ns.Print("GPS Road & Transit Navigation: |cff00ff96ON|r")
+        elseif sub == "off" then
+            ns.db.gps.enabled = false
+            if ns.NavRouter and ns.NavRouter.Invalidate then ns.NavRouter.Invalidate() end
+            ns.Print("GPS Road & Transit Navigation: |cffff5555OFF|r")
+        else
+            ns.db.gps.enabled = not (ns.db.gps.enabled ~= false)
+            if ns.NavRouter and ns.NavRouter.Invalidate then ns.NavRouter.Invalidate() end
+            ns.Print("GPS Road & Transit Navigation: " .. (ns.db.gps.enabled and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
+        end
+        if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
+        if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+    elseif cmd == "borderless" or cmd == "borders" or cmd == "border" then
+        ns.db.style.borderless = not ns.IsBorderlessUI()
+        ns.ApplyAllStyles()
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Borderless UI: " .. (ns.IsBorderlessUI() and "|cff00ff96ON|r" or "|cffffcc00OFF (Classic Borders)|r"))
+    elseif cmd == "alpha" or cmd == "opacity" then
+        local num = tonumber(arg2) or tonumber(arg)
+        if arg == "compass" and tonumber(arg2) then
+            ns.db.compass.alpha = ns.ClampAlpha(tonumber(arg2), 0.25)
+        elseif arg == "tracker" and tonumber(arg2) then
+            ns.db.tracker.alpha = ns.ClampAlpha(tonumber(arg2), 0.25)
+        elseif (arg == "hub" or arg == "menu") and tonumber(arg2) then
+            ns.db.hub.alpha = ns.ClampAlpha(tonumber(arg2), 0.35)
+        elseif (arg == "item" or arg == "items") and tonumber(arg2) then
+            ns.db.itemHelper.alpha = ns.ClampAlpha(tonumber(arg2), 0.25)
+        elseif num then
+            ns.db.compass.alpha = ns.ClampAlpha(num, 0.25)
+            ns.db.tracker.alpha = ns.ClampAlpha(num, 0.25)
+            ns.db.party.alpha = ns.ClampAlpha(num, 0.25)
+            ns.db.hub.alpha = ns.ClampAlpha(num, 0.35)
+            ns.db.itemHelper.alpha = ns.ClampAlpha(num, 0.25)
+        end
+        ns.ApplyAllStyles()
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print(string.format("Opacity — Compass: |cff00ff96%d%%|r | Tracker: |cff00ff96%d%%|r | Item: |cff00ff96%d%%|r | Hub: |cff00ff96%d%%|r",
+            math.floor(ns.db.compass.alpha * 100 + 0.5),
+            math.floor(ns.db.tracker.alpha * 100 + 0.5),
+            math.floor(ns.db.itemHelper.alpha * 100 + 0.5),
+            math.floor(ns.db.hub.alpha * 100 + 0.5)))
+    elseif cmd == "questie" then
+        ns.db.coexist.hideQuestieTracker = not ns.db.coexist.hideQuestieTracker
+        if ns.QuestData and ns.QuestData.ApplyTrackerCoexistence then
+            ns.QuestData.ApplyTrackerCoexistence()
+        end
+        if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        ns.Print("Hide Questie Tracker (keep Map/Minimap pins): " .. (ns.db.coexist.hideQuestieTracker and "|cff00ff96ON|r" or "|cffffcc00OFF|r"))
+    elseif cmd == "unpin" or cmd == "clear" then
+        if ns.QuestData and ns.QuestData.ClearPin then
+            ns.QuestData.ClearPin()
+        end
+        ns.Print("Pinned target cleared — Compass switched to closest active objective.")
+    elseif cmd == "item" or cmd == "macro" then
+        if ns.QuestItemHelper and ns.QuestItemHelper.GrabMacro then
+            ns.QuestItemHelper.GrabMacro()
+        end
+    elseif cmd == "enabledb" or cmd == "questiedb" then
+        ns.EnableQuestieDB()
+    elseif cmd == "debugtaint" or cmd == "taint" then
+        ns._debugTaint = not ns._debugTaint
+        ns.Print("Taint debug logging: " .. (ns._debugTaint and "|cff00ff96ON|r" or "|cffffcc00OFF|r")
+            .. (ns._lastTaintReport and ("  |cff8899aaLast: " .. ns._lastTaintReport .. "|r") or "  |cff8899aa(No blocked actions this session)|r"))
+    elseif cmd == "reset" then
+        ns.ResetPositions()
+    else
+        ns.Print("Commands: |cff4fd1ff/qpad|r, |cff4fd1ffdungeon [name]|r, |cff4fd1fffog [25-100]|r, |cff4fd1ffps|r / |cff4fd1ffxbox|r, |cff4fd1ffradar|r, |cff4fd1ffcompass|r, |cff4fd1fftracker|r, |cff4fd1ffborderless|r, |cff4fd1ffalpha 80|r, |cff4fd1ffunpin|r, |cff4fd1ffreset|r.")
+    end
+end

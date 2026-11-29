@@ -1,0 +1,23 @@
+<Bindings>
+    <Binding name="QUESTPAD_FOCUS_TRACKER" header="QUESTPAD" category="ADDONS">
+        if QuestPad and QuestPad.Tracker and QuestPad.Tracker.ToggleFocus then QuestPad.Tracker.ToggleFocus() end
+    </Binding>
+    <Binding name="QUESTPAD_FOCUS_PARTY" category="ADDONS">
+        if QuestPad and QuestPad.PartyQuests and QuestPad.PartyQuests.ToggleFocus then QuestPad.PartyQuests.ToggleFocus() end
+    </Binding>
+    <Binding name="QUESTPAD_TOGGLE_HUB" category="ADDONS">
+        if QuestPad and QuestPad.Hub and QuestPad.Hub.Toggle then QuestPad.Hub.Toggle() end
+    </Binding>
+    <Binding name="QUESTPAD_OPEN_PARTY" category="ADDONS">
+        if QuestPad and QuestPad.Hub and QuestPad.Hub.OpenToTab then QuestPad.Hub.OpenToTab(2) end
+    </Binding>
+    <Binding name="QUESTPAD_OPEN_RADAR" category="ADDONS">
+        if QuestPad and QuestPad.Hub and QuestPad.Hub.OpenToTab then QuestPad.Hub.OpenToTab(3) end
+    </Binding>
+    <Binding name="QUESTPAD_CYCLE_PIN" category="ADDONS">
+        if QuestPad and QuestPad.QuestData and QuestPad.QuestData.CyclePinnedQuest then QuestPad.QuestData.CyclePinnedQuest() end
+    </Binding>
+    <Binding name="QUESTPAD_CLEAR_PIN" category="ADDONS">
+        if QuestPad and QuestPad.QuestData and QuestPad.QuestData.ClearPin then QuestPad.QuestData.ClearPin(); QuestPad.Print("Compass set to auto-closest quest.") end
+    </Binding>
+</Bindings>

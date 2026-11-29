@@ -1,0 +1,2480 @@
+local _, ns = ...
+
+local MapOverlay = {}
+ns.MapOverlay = MapOverlay
+
+--------------------------------------------------------------------------------
+-- Constants & Texture Paths
+--------------------------------------------------------------------------------
+local ICON_BASE      = "Interface\\AddOns\\QuestPad\\Icons\\"
+local TEX_AVAIL      = ICON_BASE .. "map_available.tga"
+local TEX_TURNIN     = ICON_BASE .. "map_turnin.tga"
+local TEX_OBJ        = ICON_BASE .. "map_objective.tga"
+local TEX_PINNED     = ICON_BASE .. "map_pinned.tga"
+local TEX_SPAWN      = ICON_BASE .. "map_spawn_dot.tga"
+local TEX_SPAWN_OBJ  = ICON_BASE .. "map_spawn_obj.tga"
+local TEX_AREA_CLOUD    = ICON_BASE .. "map_area_cloud.tga"
+local TEX_BADGE_DUNGEON = ICON_BASE .. "map_badge_dungeon.tga"
+local TEX_BADGE_PVP     = ICON_BASE .. "map_badge_pvp.tga"
+local TEX_BADGE_CAVE    = ICON_BASE .. "map_badge_cave.tga"
+local TEX_DOT           = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+
+-- Standard WoW Minimap yard radii per zoom level (0 = zoomed out .. 5 = zoomed in)
+local MINIMAP_RADII_OUTDOOR = { [0] = 233.33, [1] = 200.0, [2] = 166.67, [3] = 133.33, [4] = 100.0, [5] = 66.67 }
+local MINIMAP_RADII_INDOOR  = { [0] = 150.0,  [1] = 120.0, [2] = 90.0,   [3] = 60.0,   [4] = 40.0,  [5] = 25.0  }
+
+-- NOTE: Deliberately KEEP "QuestBlobPinTemplate" visible so Blizzard's native hand-drawn organic quest areas stay on!
+local BLIZZARD_QUEST_TEMPLATES = {
+    "QuestPinTemplate",
+    "StorylineQuestPinTemplate",
+    "QuestOfferPinTemplate",
+    "QuestHubPinTemplate",
+    "QuestSessionPinTemplate",
+    "QuestWaypointPinTemplate",
+    "BonusObjectivePinTemplate",
+    "WorldQuestPinTemplate",
+    "ThreatObjectivePinTemplate",
+}
+
+-- Questie-style vibrant per-quest color wheel so overlapping quests in the same zone stay distinct
+local QUEST_COLOR_PALETTE = {
+    { 0.30, 0.85, 1.00 }, -- Sky Cyan
+    { 1.00, 0.78, 0.25 }, -- Warm Gold
+    { 1.00, 0.44, 0.40 }, -- Coral Red
+    { 0.32, 0.94, 0.62 }, -- Mint Emerald
+    { 1.00, 0.58, 0.26 }, -- Tangerine
+    { 0.88, 0.48, 0.96 }, -- Orchid Pink
+    { 0.46, 0.96, 0.92 }, -- Aqua
+    { 0.82, 0.94, 0.34 }, -- Lime Gold
+}
+
+local function GetQuestColor(questId, isPinned, isParty)
+    if isParty then
+        return 0.78, 0.52, 1.00
+    end
+    if isPinned then
+        return 0.26, 0.92, 1.00
+    end
+    local idx = ((tonumber(questId) or 1) % #QUEST_COLOR_PALETTE) + 1
+    local c = QUEST_COLOR_PALETTE[idx]
+    return c[1], c[2], c[3]
+end
+
+local QuestieDB = nil
+local ZoneDB = nil
+
+local featureCache = {}       -- [uiMapId] = { pins={}, areas={}, patrols={}, builtAt=time }
+local areaQuestIndex = {}
+local areaIndexBuilt = {}
+local savedQuestPOICVar = nil
+local savedMinimapBlobsCVar = nil
+local savedMinimapTracking = {}
+local applyingMinimapTracking = false
+local pendingCVarApply = false
+local pendingMinimapApply = false
+local lastMinimapBlobHide = nil
+
+local function SetCVarIfChanged(name, value)
+    if ns.InCombat() or not (C_CVar and type(C_CVar.SetCVar) == "function" and type(C_CVar.GetCVar) == "function") then
+        return false
+    end
+    local okG, cur = pcall(C_CVar.GetCVar, name)
+    if okG and cur ~= nil and not ns.IsSecret(cur) then
+        local a, b = tostring(cur), tostring(value)
+        if a == b then return false end
+        local na, nb = tonumber(a), tonumber(b)
+        if na and nb and na == nb then return false end
+    end
+    pcall(C_CVar.SetCVar, name, tostring(value))
+    return true
+end
+
+--------------------------------------------------------------------------------
+-- QuestieDB & Coordinate Helpers
+--------------------------------------------------------------------------------
+local function BindQuestie()
+    if QuestieDB and ZoneDB then return true end
+    if ns.QuestData and ns.QuestData.GetDB and ns.QuestData.GetZoneDB then
+        local db = ns.QuestData.GetDB()
+        local zdb = ns.QuestData.GetZoneDB()
+        if db and zdb then
+            QuestieDB = db
+            ZoneDB = zdb
+            return true
+        end
+    end
+    return false
+end
+
+local function UiMapToAreaId(uiMapId)
+    if not uiMapId or not ZoneDB or type(ZoneDB.GetAreaIdByUiMapId) ~= "function" then return nil end
+    local ok, id = pcall(ZoneDB.GetAreaIdByUiMapId, ZoneDB, uiMapId)
+    if ok and type(id) == "number" and id > 0 then return id end
+    return nil
+end
+
+local function AreaIdMatchesMap(areaId, targetUiMapId, targetAreaId)
+    if not areaId then return false end
+    if targetAreaId and areaId == targetAreaId then return true end
+    if ZoneDB and type(ZoneDB.GetUiMapIdByAreaId) == "function" then
+        local ok, mId = pcall(ZoneDB.GetUiMapIdByAreaId, ZoneDB, areaId)
+        if ok and mId == targetUiMapId then return true end
+    end
+    return false
+end
+
+local function ToWorldCoords(uiMapId, nx, ny)
+    if not (C_Map and type(C_Map.GetWorldPosFromMapPos) == "function" and type(CreateVector2D) == "function") then
+        return nil, nil, nil
+    end
+    local ok, cont, wPos = pcall(C_Map.GetWorldPosFromMapPos, uiMapId, CreateVector2D(nx, ny))
+    if ok and cont and not ns.IsSecret(cont) and wPos and not ns.IsSecret(wPos) then
+        local wx, wy = wPos.x, wPos.y
+        if type(wx) == "number" and type(wy) == "number" and not ns.IsSecret(wx) and not ns.IsSecret(wy) then
+            return cont, wx, wy
+        end
+    end
+    return nil, nil, nil
+end
+
+local function GetMapWorldSize(uiMapId)
+    if C_Map and type(C_Map.GetMapWorldSize) == "function" then
+        local ok, w, h = pcall(C_Map.GetMapWorldSize, uiMapId)
+        if ok and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then
+            return w, h
+        end
+    end
+    return 2500, 1667
+end
+
+-- Check if viewedMapId is a zoomed-out Continent or World map
+local function IsZoomedOutMap(uiMapId)
+    if not (C_Map and type(C_Map.GetMapInfo) == "function" and uiMapId) then return false end
+    local ok, info = pcall(C_Map.GetMapInfo, uiMapId)
+    if not ok or not info or ns.IsSecret(info) then return false end
+    local mt = info.mapType
+    if Enum and Enum.UIMapType then
+        return mt == Enum.UIMapType.Continent or mt == Enum.UIMapType.World or mt == Enum.UIMapType.Cosmic
+    end
+    return mt == 0 or mt == 1 or mt == 2
+end
+
+-- Project a child zone coordinate (srcMapId, sx, sy) onto a zoomed-out Continent or World map (dstMapId)
+local function ProjectZoneToParentMap(srcMapId, sx, sy, dstMapId)
+    if not (srcMapId and dstMapId and type(sx) == "number" and type(sy) == "number") then
+        return nil, nil
+    end
+    if srcMapId == dstMapId then
+        return sx, sy
+    end
+    if not C_Map then return nil, nil end
+
+    -- Path 1: Direct GetMapRectOnMap (handles Zone -> Continent AND Continent -> World cleanly!)
+    if type(C_Map.GetMapRectOnMap) == "function" then
+        local okR, minX, maxX, minY, maxY = pcall(C_Map.GetMapRectOnMap, srcMapId, dstMapId)
+        if okR and type(minX) == "number" and type(maxX) == "number" and type(minY) == "number" and type(maxY) == "number"
+            and not ns.IsSecret(minX) and (maxX > minX) and (maxY > minY) then
+            local px = minX + sx * (maxX - minX)
+            local py = minY + sy * (maxY - minY)
+            if px > 0.01 and px < 0.99 and py > 0.01 and py < 0.99 then
+                return px, py
+            end
+        end
+
+        -- Two-hop projection (Zone -> Parent Continent -> World Map)
+        if type(C_Map.GetMapInfo) == "function" then
+            local okI, sInfo = pcall(C_Map.GetMapInfo, srcMapId)
+            local parentId = (okI and sInfo and not ns.IsSecret(sInfo.parentMapID)) and sInfo.parentMapID or nil
+            if parentId and parentId > 0 and parentId ~= srcMapId and parentId ~= dstMapId then
+                local ok1, a1, a2, b1, b2 = pcall(C_Map.GetMapRectOnMap, srcMapId, parentId)
+                local ok2, c1, c2, d1, d2 = pcall(C_Map.GetMapRectOnMap, parentId, dstMapId)
+                if ok1 and ok2 and type(a1) == "number" and type(c1) == "number"
+                    and (a2 > a1) and (b2 > b1) and (c2 > c1) and (d2 > d1) then
+                    local midX = a1 + sx * (a2 - a1)
+                    local midY = b1 + sy * (b2 - b1)
+                    local px = c1 + midX * (c2 - c1)
+                    local py = d1 + midY * (d2 - d1)
+                    if px > 0.01 and px < 0.99 and py > 0.01 and py < 0.99 then
+                        return px, py
+                    end
+                end
+            end
+        end
+    end
+
+    -- Path 2: World-coordinate projection (C_Map.GetWorldPosFromMapPos -> GetMapPosFromWorldPos)
+    if type(C_Map.GetWorldPosFromMapPos) == "function" and type(C_Map.GetMapPosFromWorldPos) == "function"
+        and type(CreateVector2D) == "function" then
+        local okW, contId, wPos = pcall(C_Map.GetWorldPosFromMapPos, srcMapId, CreateVector2D(sx, sy))
+        if okW and contId and not ns.IsSecret(contId) and wPos and not ns.IsSecret(wPos) then
+            local okP, _, mPos = pcall(C_Map.GetMapPosFromWorldPos, contId, wPos, dstMapId)
+            if okP and mPos and not ns.IsSecret(mPos) then
+                local px, py = mPos:GetXY()
+                if type(px) == "number" and type(py) == "number" and not ns.IsSecret(px) and not ns.IsSecret(py)
+                    and px > 0.01 and px < 0.99 and py > 0.01 and py < 0.99 then
+                    return px, py
+                end
+            end
+        end
+    end
+
+    return nil, nil
+end
+
+-- Fast proximity clustering for objective spawns -> clean centroids + shaded areas!
+local function ClusterPoints(points, clusterRadius)
+    local clusters = {}
+    local r2 = clusterRadius * clusterRadius
+    for i = 1, #points do
+        local p = points[i]
+        local placed = false
+        for c = 1, #clusters do
+            local cl = clusters[c]
+            local dx = p.x - cl.cx
+            local dy = p.y - cl.cy
+            if (dx * dx + dy * dy) <= r2 then
+                table.insert(cl.pts, p)
+                local n = #cl.pts
+                cl.cx = cl.cx + (p.x - cl.cx) / n
+                cl.cy = cl.cy + (p.y - cl.cy) / n
+                placed = true
+                break
+            end
+        end
+        if not placed then
+            table.insert(clusters, { cx = p.x, cy = p.y, pts = { p } })
+        end
+    end
+
+    for c = 1, #clusters do
+        local cl = clusters[c]
+        local maxD = 0
+        for i = 1, #cl.pts do
+            local d = math.sqrt((cl.pts[i].x - cl.cx)^2 + (cl.pts[i].y - cl.cy)^2)
+            if d > maxD then maxD = d end
+        end
+        cl.radius = ns.Clamp(maxD + 0.020, 0.026, 0.095)
+    end
+    return clusters
+end
+
+-- Build smooth organic spawn-hugging shaded cloud blobs (follows coastlines/camps/roads instead of straight polygons!)
+local function BuildOrganicAreaBlobs(pts, uiMapId, questId, title, isPinned, isParty, outAreas)
+    if type(pts) ~= "table" or #pts == 0 then return end
+    local r, g, b = GetQuestColor(questId, isPinned, isParty)
+    local mapW, mapH = GetMapWorldSize(uiMapId)
+    local avgWorld = (mapW + mapH) * 0.5
+
+    -- Tight micro-clustering (0.026 normalized) lets adjacent spawn clouds blend organically into terrain-hugging shapes
+    local micro = ClusterPoints(pts, 0.026)
+    local maxBlobs = isPinned and 32 or 18
+    for c = 1, math.min(maxBlobs, #micro) do
+        local cl = micro[c]
+        local maxD = 0
+        for i = 1, #cl.pts do
+            local d = math.sqrt((cl.pts[i].x - cl.cx)^2 + (cl.pts[i].y - cl.cy)^2)
+            if d > maxD then maxD = d end
+        end
+        local radNorm = ns.Clamp(maxD + 0.017, 0.020, 0.048)
+        local cont, wx, wy = ToWorldCoords(uiMapId, cl.cx, cl.cy)
+        table.insert(outAreas, {
+            questId = questId,
+            title = title,
+            x = cl.cx,
+            y = cl.cy,
+            radiusNorm = radNorm,
+            radiusYds = radNorm * avgWorld,
+            cont = cont, wx = wx, wy = wy,
+            r = r, g = g, b = b,
+            isPinned = isPinned and true or false,
+            isParty = isParty and true or false,
+            priority = isPinned and 3 or (isParty and 2 or 1),
+        })
+    end
+end
+
+-- Collect ALL exact known mob/object spawn dots from QuestieDB (like Questie's exact spawn plotting!)
+local function EmitAllExactSpawns(pts, uiMapId, questId, title, level, progressSummary, isPinned, isParty, outSpawns)
+    if type(pts) ~= "table" or #pts == 0 then return end
+    local r, g, b = GetQuestColor(questId, isPinned, isParty)
+    local kept = {}
+    -- Tight deduplication (0.0045 normalized ~= 0.45 map units) so every real mob spawn shows a crisp dot
+    local minDist2 = 0.0045 * 0.0045
+    local maxPerQuest = (isPinned or isParty) and 180 or 90
+    local added = 0
+    for i = 1, #pts do
+        if added >= maxPerQuest then break end
+        local p = pts[i]
+        local tooClose = false
+        for j = 1, #kept do
+            local dx, dy = p.x - kept[j].x, p.y - kept[j].y
+            if (dx * dx + dy * dy) <= minDist2 then
+                tooClose = true
+                break
+            end
+        end
+        if not tooClose then
+            table.insert(kept, p)
+            local cont, wx, wy = ToWorldCoords(uiMapId, p.x, p.y)
+            table.insert(outSpawns, {
+                questId = questId,
+                title = title,
+                level = level,
+                npcId = p.npcId,
+                npcName = ns.SafeString(p.npcName, "Quest Target"),
+                levelText = p.levelText or "",
+                rankLabel = p.rankLabel or "",
+                itemId = p.itemId,
+                dropRate = p.dropRate,
+                isVendor = p.isVendor and true or false,
+                objText = ns.SafeString(p.objText, progressSummary or ""),
+                spawnType = p.spawnType or "slay",
+                uiMapId = uiMapId,
+                x = p.x,
+                y = p.y,
+                cont = cont, wx = wx, wy = wy,
+                r = r, g = g, b = b,
+                isPinned = isPinned and true or false,
+                isParty = isParty and true or false,
+                priority = isPinned and 3 or (isParty and 2 or 1),
+            })
+            added = added + 1
+        end
+    end
+end
+
+local function EnsureAreaQuestIndex(areaId)
+    if not areaId then return {} end
+    if ns.QuestData and type(ns.QuestData.GetAreaStarterQuestIds) == "function" then
+        return ns.QuestData.GetAreaStarterQuestIds(areaId)
+    end
+    return {}
+end
+
+--------------------------------------------------------------------------------
+-- Feature Collector for Any uiMapId (Pins + Objective Areas + NPC Patrol Paths)
+--------------------------------------------------------------------------------
+local function CollectNPCSpawnsAndPatrols(npcIds, uiMapId, areaId, requireFriendly, outPts, outPatrols, seenPatrols, meta, spawnType, objText, itemId)
+    if type(npcIds) ~= "table" or not QuestieDB then return end
+    spawnType = spawnType or "slay"
+    for _, npcId in pairs(npcIds) do
+        local ok, npc = pcall(QuestieDB.GetNPC, QuestieDB, npcId)
+        if ok and npc and ((not requireFriendly) or npc.friendly ~= false) then
+            local npcName = ns.SafeString(npc.name, "NPC")
+            local info = ns.QuestData and ns.QuestData.GetNPCInfo and ns.QuestData.GetNPCInfo(npcId) or nil
+            local lvText = (info and info.levelText) or ""
+            local rkLabel = (info and info.rankLabel) or ""
+            local dropRate = nil
+            if type(itemId) == "number" and itemId > 0 and ns.QuestData and ns.QuestData.GetItemDropRate then
+                dropRate = ns.QuestData.GetItemDropRate(itemId, npcId)
+            end
+            local addedStatic = false
+            -- 1) Static / spawn coordinates
+            if type(npc.spawns) == "table" then
+                for sArea, coords in pairs(npc.spawns) do
+                    if AreaIdMatchesMap(sArea, uiMapId, areaId) and type(coords) == "table" then
+                        for i = 1, #coords do
+                            local pair = coords[i]
+                            if type(pair) == "table" and type(pair[1]) == "number" and type(pair[2]) == "number"
+                                and pair[1] >= 0 and pair[2] >= 0 then
+                                table.insert(outPts, {
+                                    x = pair[1] / 100.0,
+                                    y = pair[2] / 100.0,
+                                    npcId = npcId,
+                                    npcName = npcName,
+                                    levelText = lvText,
+                                    rankLabel = rkLabel,
+                                    itemId = itemId,
+                                    dropRate = dropRate,
+                                    isVendor = requireFriendly and (itemId ~= nil),
+                                    spawnType = spawnType,
+                                    objText = objText,
+                                })
+                                addedStatic = true
+                            end
+                        end
+                    end
+                end
+            end
+
+            -- 2) Patrol Paths (npc.waypoints = { [areaId] = { { {x, y}, ... }, ... } })
+            local hasPatrolHere = false
+            if type(npc.waypoints) == "table" then
+                for wArea, routes in pairs(npc.waypoints) do
+                    if AreaIdMatchesMap(wArea, uiMapId, areaId) and type(routes) == "table" then
+                        hasPatrolHere = true
+                        local pKey = tostring(npcId) .. ":" .. tostring(wArea)
+                        if not seenPatrols[pKey] then
+                            seenPatrols[pKey] = true
+                            for rIdx = 1, #routes do
+                                local route = routes[rIdx]
+                                if type(route) == "table" and #route >= 2 then
+                                    local pts = {}
+                                    for pIdx = 1, #route do
+                                        local pt = route[pIdx]
+                                        if type(pt) == "table" and type(pt[1]) == "number" and type(pt[2]) == "number"
+                                            and pt[1] >= 0 and pt[2] >= 0 then
+                                            local nx, ny = pt[1] / 100.0, pt[2] / 100.0
+                                            local cont, wx, wy = ToWorldCoords(uiMapId, nx, ny)
+                                            table.insert(pts, { x = nx, y = ny, cont = cont, wx = wx, wy = wy })
+                                        end
+                                    end
+                                    if #pts >= 2 then
+                                        table.insert(outPatrols, {
+                                            npcId = npcId,
+                                            npcName = npcName,
+                                            questId = meta.questId,
+                                            questTitle = meta.title,
+                                            hostile = meta.hostile,
+                                            isPinned = meta.isPinned,
+                                            kind = meta.kind,
+                                            points = pts,
+                                        })
+                                        -- If NPC had no static spawns, add patrol start/midpoint so it still gets exact dots
+                                        if not addedStatic then
+                                            local mid = pts[math.max(1, math.floor(#pts / 2))]
+                                            table.insert(outPts, {
+                                                x = mid.x, y = mid.y, npcId = npcId, npcName = npcName,
+                                                levelText = lvText, rankLabel = rkLabel, itemId = itemId, dropRate = dropRate,
+                                                spawnType = spawnType, objText = objText, isPatrolling = true,
+                                            })
+                                            if #pts >= 4 then
+                                                table.insert(outPts, {
+                                                    x = pts[1].x, y = pts[1].y, npcId = npcId, npcName = npcName,
+                                                    levelText = lvText, rankLabel = rkLabel, itemId = itemId, dropRate = dropRate,
+                                                    spawnType = spawnType, objText = objText, isPatrolling = true,
+                                                })
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if hasPatrolHere then
+                for k = #outPts, 1, -1 do
+                    if outPts[k].npcId == npcId then
+                        outPts[k].isPatrolling = true
+                    else
+                        break
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function CollectObjectSpawns(objIds, uiMapId, areaId, outPts, objText)
+    if type(objIds) ~= "table" or not QuestieDB then return end
+    for _, objId in pairs(objIds) do
+        local ok, obj = pcall(QuestieDB.GetObject, QuestieDB, objId)
+        if ok and obj and type(obj.spawns) == "table" then
+            local objName = ns.SafeString(obj.name, "Object")
+            for sArea, coords in pairs(obj.spawns) do
+                if AreaIdMatchesMap(sArea, uiMapId, areaId) and type(coords) == "table" then
+                    for i = 1, #coords do
+                        local pair = coords[i]
+                        if type(pair) == "table" and type(pair[1]) == "number" and type(pair[2]) == "number"
+                            and pair[1] >= 0 and pair[2] >= 0 then
+                            table.insert(outPts, {
+                                x = pair[1] / 100.0,
+                                y = pair[2] / 100.0,
+                                npcName = objName,
+                                spawnType = "object",
+                                objText = objText,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function BuildMapFeatures(uiMapId)
+    local cached = featureCache[uiMapId]
+    local now = GetTime and GetTime() or 0
+    if cached and (now - cached.builtAt) < 4.0 then
+        return cached
+    end
+
+    local pins = {}
+    local areas = {}
+    local patrols = {}
+    local spawns = {}
+    local seenPatrols = {}
+
+    local hasQuestie = ns.QuestData and ns.QuestData.IsQuestieReady() and BindQuestie()
+    local areaId = hasQuestie and UiMapToAreaId(uiMapId) or nil
+    local pinnedQuestId = ns.QuestData and ns.QuestData.GetPinnedQuestId() or nil
+    local pinnedWp = ns.QuestData and ns.QuestData.GetPinnedWaypoint() or nil
+
+    local activeQuests = ns.QuestData and ns.QuestData.GetActiveQuests(false) or {}
+    local activeIds = {}
+    for i = 1, #activeQuests do
+        activeIds[activeQuests[i].questId] = true
+    end
+
+    -- Zoomed-out Continent / World map: project EVERY active quest's target onto the continent/world map!
+    if IsZoomedOutMap(uiMapId) then
+        for i = 1, #activeQuests do
+            local q = activeQuests[i]
+            local isPinned = (pinnedQuestId == q.questId)
+            local srcMap, srcX, srcY, targetLabel = nil, nil, nil, nil
+
+            if q.target and q.target.uiMapId and q.target.x and q.target.y then
+                srcMap, srcX, srcY = q.target.uiMapId, q.target.x, q.target.y
+                targetLabel = q.target.targetName
+            elseif C_QuestLog and type(C_QuestLog.GetNextWaypoint) == "function" then
+                local okW, mId, wx, wy = pcall(C_QuestLog.GetNextWaypoint, q.questId)
+                if okW and not ns.IsSecret(mId) and not ns.IsSecret(wx) and not ns.IsSecret(wy)
+                    and type(mId) == "number" and mId > 0 and type(wx) == "number" and type(wy) == "number"
+                    and (wx > 0 or wy > 0) then
+                    srcMap, srcX, srcY = mId, wx, wy
+                end
+            end
+            if not srcMap and type(GetQuestUiMapID) == "function" then
+                local okQ, qMap = pcall(GetQuestUiMapID, q.questId)
+                if okQ and not ns.IsSecret(qMap) and type(qMap) == "number" and qMap > 0 then
+                    srcMap, srcX, srcY = qMap, 0.5, 0.5
+                end
+            end
+
+            if srcMap and srcX and srcY then
+                local px, py = ProjectZoneToParentMap(srcMap, srcX, srcY, uiMapId)
+                if px and py then
+                    local sub
+                    if q.isComplete then
+                        sub = "Turn in: " .. ns.SafeString(targetLabel, "Quest Giver")
+                    else
+                        sub = ns.Truncate(q.progressSummary, 38)
+                    end
+                    if q.zoneName and q.zoneName ~= "" then
+                        sub = q.zoneName .. " — " .. sub
+                    end
+                    table.insert(pins, {
+                        kind = q.isComplete and "TURNIN" or "OBJECTIVE",
+                        questId = q.questId,
+                        title = q.title,
+                        level = q.level,
+                        subtext = sub,
+                        uiMapId = uiMapId,
+                        questMapId = srcMap,
+                        x = px,
+                        y = py,
+                        isPinned = isPinned,
+                        isZoomedOut = true,
+                    })
+                end
+            end
+        end
+
+        -- Also show pinned Nearby Radar '!' waypoint on zoomed-out maps
+        if pinnedWp and pinnedWp.uiMapId and pinnedWp.x and pinnedWp.y then
+            local px, py = ProjectZoneToParentMap(pinnedWp.uiMapId, pinnedWp.x, pinnedWp.y, uiMapId)
+            if px and py then
+                table.insert(pins, {
+                    kind = pinnedWp.kind or "PICKUP",
+                    questId = pinnedWp.questId,
+                    title = pinnedWp.title or "Waypoint",
+                    level = 0,
+                    subtext = pinnedWp.subtext or pinnedWp.zoneName or "",
+                    uiMapId = uiMapId,
+                    questMapId = pinnedWp.uiMapId,
+                    x = px,
+                    y = py,
+                    isPinned = true,
+                    isParty = pinnedWp.isParty and true or false,
+                    isZoomedOut = true,
+                })
+            end
+        end
+
+        local zoomedResult = { pins = pins, areas = areas, patrols = patrols, spawns = spawns, builtAt = now }
+        featureCache[uiMapId] = zoomedResult
+        return zoomedResult
+    end
+
+    -- 1) Active Quests (Ready '?' Turn-Ins & Incomplete Objectives + Areas + Patrols)
+    for i = 1, #activeQuests do
+        local q = activeQuests[i]
+        local isPinned = (pinnedQuestId == q.questId)
+        local qObj = nil
+        if hasQuestie and type(QuestieDB.GetQuest) == "function" then
+            local okQ, res = pcall(QuestieDB.GetQuest, q.questId)
+            if okQ and type(res) == "table" then qObj = res end
+        end
+
+        local pts = {}
+        if q.isComplete then
+            if qObj and qObj.Finisher then
+                CollectNPCSpawnsAndPatrols(qObj.Finisher.NPC, uiMapId, areaId, true, pts, patrols, seenPatrols,
+                    { questId = q.questId, title = q.title, hostile = false, isPinned = isPinned, kind = "TURNIN" })
+                CollectObjectSpawns(qObj.Finisher.GameObject, uiMapId, areaId, pts)
+            end
+            if #pts == 0 and q.target and q.target.uiMapId == uiMapId then
+                table.insert(pts, { x = q.target.x, y = q.target.y, npcName = q.target.targetName or "Quest Giver" })
+            end
+            if #pts > 0 then
+                local cl = ClusterPoints(pts, 0.06)
+                for c = 1, #cl do
+                    local cont, wx, wy = ToWorldCoords(uiMapId, cl[c].cx, cl[c].cy)
+                    table.insert(pins, {
+                        kind = "TURNIN",
+                        questId = q.questId,
+                        title = q.title,
+                        level = q.level,
+                        subtext = "Turn in: " .. ns.SafeString(cl[c].pts[1].npcName, "Quest Giver"),
+                        uiMapId = uiMapId,
+                        x = cl[c].cx,
+                        y = cl[c].cy,
+                        cont = cont, wx = wx, wy = wy,
+                        isPinned = isPinned,
+                    })
+                end
+            end
+        else
+            -- Incomplete quest: gather ALL unfinished objective spawns + organic shaded areas + patrol routes
+            local fromDB = false
+            if qObj and type(qObj.ObjectiveData) == "table" then
+                local sameCount = (q.objectives and #q.objectives == #qObj.ObjectiveData)
+                for idx = 1, #qObj.ObjectiveData do
+                    local skip = sameCount and q.objectives[idx] and q.objectives[idx].finished
+                    if not skip then
+                        local od = qObj.ObjectiveData[idx]
+                        if od then
+                            local logText = (sameCount and q.objectives[idx] and q.objectives[idx].text) or od.Text or q.progressSummary
+                            local meta = { questId = q.questId, title = q.title, hostile = true, isPinned = isPinned, kind = "OBJECTIVE" }
+                            local prevN = #pts
+                            if od.Type == "monster" and od.Id then
+                                CollectNPCSpawnsAndPatrols({ od.Id }, uiMapId, areaId, false, pts, patrols, seenPatrols, meta, "slay", logText)
+                            elseif od.Type == "object" and od.Id then
+                                CollectObjectSpawns({ od.Id }, uiMapId, areaId, pts, logText)
+                            elseif od.Type == "killcredit" and type(od.IdList) == "table" then
+                                CollectNPCSpawnsAndPatrols(od.IdList, uiMapId, areaId, false, pts, patrols, seenPatrols, meta, "slay", logText)
+                            elseif od.Type == "item" and od.Id then
+                                local okI, item = pcall(QuestieDB.GetItem, QuestieDB, od.Id)
+                                if okI and item and type(item.Sources) == "table" then
+                                    local itemNote = logText or ("Drops: " .. ns.SafeString(item.name, "Quest Item"))
+                                    for s = 1, #item.Sources do
+                                        local src = item.Sources[s]
+                                        if src and src.Id then
+                                            if src.Type == "monster" then
+                                                CollectNPCSpawnsAndPatrols({ src.Id }, uiMapId, areaId, src.Vendor == true, pts, patrols, seenPatrols, meta, "loot", itemNote, od.Id)
+                                            elseif src.Type == "object" then
+                                                CollectObjectSpawns({ src.Id }, uiMapId, areaId, pts, itemNote)
+                                            end
+                                        end
+                                    end
+                                end
+                            elseif od.Type == "event" and type(od.Coordinates) == "table" then
+                                for eArea, coords in pairs(od.Coordinates) do
+                                    if AreaIdMatchesMap(eArea, uiMapId, areaId) and type(coords) == "table" then
+                                        for k = 1, #coords do
+                                            local pair = coords[k]
+                                            if type(pair) == "table" and pair[1] and pair[2] and pair[1] >= 0 and pair[2] >= 0 then
+                                                table.insert(pts, { x = pair[1] / 100.0, y = pair[2] / 100.0, npcName = od.Text or "Event Area", spawnType = "event", objText = logText })
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            if #pts > prevN then fromDB = true end
+                        end
+                    end
+                end
+            end
+
+            -- Fallback to Blizzard C_QuestLog waypoint if QuestieDB had no spawns on this map
+            if #pts == 0 and q.target and q.target.uiMapId == uiMapId then
+                table.insert(pts, { x = q.target.x, y = q.target.y, npcName = q.target.targetName or q.progressSummary, spawnType = "slay", objText = q.progressSummary })
+            end
+
+            if #pts > 0 then
+                -- Smooth organic drawn-out shaded area clouds hugging every spawn pocket!
+                BuildOrganicAreaBlobs(pts, uiMapId, q.questId, q.title, isPinned, false, areas)
+                -- Plot ALL exact known mob/object spawn dots from QuestieDB!
+                EmitAllExactSpawns(pts, uiMapId, q.questId, q.title, q.level, q.progressSummary, isPinned, false, spawns)
+
+                -- Only place a big 'O' pin on World Map if no DB spawns exist (Blizzard fallback),
+                -- OR as a minimap-edge-only guide for the pinned quest so the minimap rim guides you from afar!
+                if not fromDB or isPinned then
+                    local tx = (q.target and q.target.uiMapId == uiMapId and q.target.x) or pts[1].x
+                    local ty = (q.target and q.target.uiMapId == uiMapId and q.target.y) or pts[1].y
+                    local cont, wx, wy = ToWorldCoords(uiMapId, tx, ty)
+                    table.insert(pins, {
+                        kind = "OBJECTIVE",
+                        questId = q.questId,
+                        title = q.title,
+                        level = q.level,
+                        subtext = ns.Truncate(q.progressSummary, 38),
+                        uiMapId = uiMapId,
+                        x = tx,
+                        y = ty,
+                        cont = cont, wx = wx, wy = wy,
+                        isPinned = isPinned,
+                        minimapEdgeOnly = fromDB and true or false,
+                    })
+                end
+            end
+        end
+    end
+
+    -- 2) Available '!' Quest Pickups (and patrolling quest givers!) from QuestieDB
+    if ns.db and ns.db.map and ns.db.map.showAvailable and hasQuestie and areaId then
+        local zIds = EnsureAreaQuestIndex(areaId)
+        local playerLv = ns.SafeNumber(UnitLevel("player"), 1)
+        local isDoable = QuestieDB.IsDoable
+        local querySingle = QuestieDB.QueryQuestSingle
+        local availCount = 0
+
+        for i = 1, #zIds do
+            local qid = zIds[i]
+            if not activeIds[qid] and availCount < 80 then
+                local okD, doable = pcall(isDoable, qid)
+                if okD and doable == true then
+                    local doneFlag = C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted and ns.SafeBool(C_QuestLog.IsQuestFlaggedCompleted(qid), false)
+                    if not doneFlag then
+                        local okRL, reqLv = pcall(querySingle, qid, "requiredLevel")
+                        local okQL, qLv = pcall(querySingle, qid, "questLevel")
+                        reqLv = (okRL and type(reqLv) == "number") and reqLv or 0
+                        qLv = (okQL and type(qLv) == "number") and qLv or playerLv
+                        local skipLow = ns.db and ns.db.map and ns.db.map.hideLowLevel
+                            and ns.QuestData and ns.QuestData.IsLowLevelQuest and ns.QuestData.IsLowLevelQuest(qLv, playerLv)
+                        if not skipLow and reqLv <= playerLv and qLv <= (playerLv + 6) then
+                            local okSB, startedBy = pcall(querySingle, qid, "startedBy")
+                            if okSB and type(startedBy) == "table" then
+                                local okN, qName = pcall(querySingle, qid, "name")
+                                local title = (okN and ns.SafeString(qName, "Quest #" .. qid)) or ("Quest #" .. qid)
+                                local isPinWp = (pinnedWp and pinnedWp.questId == qid and pinnedWp.kind == "PICKUP")
+                                local pts = {}
+                                CollectNPCSpawnsAndPatrols(startedBy[1], uiMapId, areaId, true, pts, patrols, seenPatrols,
+                                    { questId = qid, title = title, hostile = false, isPinned = isPinWp, kind = "PICKUP" })
+                                CollectObjectSpawns(startedBy[2], uiMapId, areaId, pts)
+                                if #pts > 0 then
+                                    local p = pts[1]
+                                    local cont, wx, wy = ToWorldCoords(uiMapId, p.x, p.y)
+                                    local patTag = p.isPatrolling and " |cffffd448(Patrols)|r" or ""
+                                    table.insert(pins, {
+                                        kind = "PICKUP",
+                                        questId = qid,
+                                        title = title,
+                                        level = qLv,
+                                        subtext = "Pickup: " .. ns.SafeString(p.npcName, "Quest Giver") .. patTag,
+                                        isPatrolling = p.isPatrolling and true or false,
+                                        uiMapId = uiMapId,
+                                        x = p.x,
+                                        y = p.y,
+                                        cont = cont, wx = wx, wy = wy,
+                                        isPinned = isPinWp,
+                                    })
+                                    availCount = availCount + 1
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3) Pinned Party Quest or Radar Waypoint on Zone Map & Minimap (Full Exact Spawns, Organic Areas & Patrol Paths!)
+    if pinnedWp and (not pinnedWp.questId or not activeIds[pinnedWp.questId]) then
+        local pts = {}
+        local pKind = pinnedWp.kind or "OBJECTIVE"
+        local pTitle = pinnedWp.title or "Pinned Target"
+        local pLevel = 0
+        local fromDB = false
+
+        if hasQuestie and pinnedWp.questId and pinnedWp.questId > 0 and type(QuestieDB.GetQuest) == "function" then
+            local okQ, qObj = pcall(QuestieDB.GetQuest, pinnedWp.questId)
+            if okQ and type(qObj) == "table" then
+                pLevel = ns.SafeNumber(qObj.level or qObj.questLevel, 0)
+                local meta = {
+                    questId = pinnedWp.questId,
+                    title = pTitle,
+                    hostile = (pKind == "OBJECTIVE"),
+                    isPinned = true,
+                    kind = pKind,
+                }
+                if pKind == "TURNIN" and qObj.Finisher then
+                    CollectNPCSpawnsAndPatrols(qObj.Finisher.NPC, uiMapId, areaId, true, pts, patrols, seenPatrols, meta, "slay", pinnedWp.subtext)
+                    CollectObjectSpawns(qObj.Finisher.GameObject, uiMapId, areaId, pts, pinnedWp.subtext)
+                elseif pKind == "OBJECTIVE" and type(qObj.ObjectiveData) == "table" then
+                    for idx = 1, #qObj.ObjectiveData do
+                        local od = qObj.ObjectiveData[idx]
+                        if od then
+                            local objNote = pinnedWp.subtext or od.Text or "Party Objective"
+                            local prevN = #pts
+                            if od.Type == "monster" and od.Id then
+                                CollectNPCSpawnsAndPatrols({ od.Id }, uiMapId, areaId, false, pts, patrols, seenPatrols, meta, "slay", objNote)
+                            elseif od.Type == "object" and od.Id then
+                                CollectObjectSpawns({ od.Id }, uiMapId, areaId, pts, objNote)
+                            elseif od.Type == "killcredit" and type(od.IdList) == "table" then
+                                CollectNPCSpawnsAndPatrols(od.IdList, uiMapId, areaId, false, pts, patrols, seenPatrols, meta, "slay", objNote)
+                            elseif od.Type == "item" and od.Id then
+                                local okI, item = pcall(QuestieDB.GetItem, QuestieDB, od.Id)
+                                if okI and item and type(item.Sources) == "table" then
+                                    local itemNote = objNote or ("Drops: " .. ns.SafeString(item.name, "Quest Item"))
+                                    for s = 1, #item.Sources do
+                                        local src = item.Sources[s]
+                                        if src and src.Id then
+                                            if src.Type == "monster" then
+                                                CollectNPCSpawnsAndPatrols({ src.Id }, uiMapId, areaId, src.Vendor == true, pts, patrols, seenPatrols, meta, "loot", itemNote, od.Id)
+                                            elseif src.Type == "object" then
+                                                CollectObjectSpawns({ src.Id }, uiMapId, areaId, pts, itemNote)
+                                            end
+                                        end
+                                    end
+                                end
+                            elseif od.Type == "event" and type(od.Coordinates) == "table" then
+                                for eArea, coords in pairs(od.Coordinates) do
+                                    if AreaIdMatchesMap(eArea, uiMapId, areaId) and type(coords) == "table" then
+                                        for k = 1, #coords do
+                                            local pair = coords[k]
+                                            if type(pair) == "table" and pair[1] and pair[2] and pair[1] >= 0 and pair[2] >= 0 then
+                                                table.insert(pts, { x = pair[1] / 100.0, y = pair[2] / 100.0, npcName = od.Text or "Event Area", spawnType = "event", objText = objNote })
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            if #pts > prevN then fromDB = true end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Always ensure at least the pinned waypoint's exact coordinate appears on its map
+        if #pts == 0 and pinnedWp.uiMapId == uiMapId and pinnedWp.x and pinnedWp.y then
+            table.insert(pts, { x = pinnedWp.x, y = pinnedWp.y, npcName = pinnedWp.subtext or "Pinned Target", spawnType = "slay", objText = pinnedWp.subtext })
+        end
+
+        if #pts > 0 then
+            if pKind == "OBJECTIVE" then
+                BuildOrganicAreaBlobs(pts, uiMapId, pinnedWp.questId or 99999, pTitle, true, pinnedWp.isParty and true or false, areas)
+                EmitAllExactSpawns(pts, uiMapId, pinnedWp.questId or 99999, pTitle, pLevel, pinnedWp.subtext, true, pinnedWp.isParty and true or false, spawns)
+            end
+            local tx = (pinnedWp.uiMapId == uiMapId and pinnedWp.x) or pts[1].x
+            local ty = (pinnedWp.uiMapId == uiMapId and pinnedWp.y) or pts[1].y
+            local cont, wx, wy = ToWorldCoords(uiMapId, tx, ty)
+            table.insert(pins, {
+                kind = pKind,
+                questId = pinnedWp.questId,
+                title = pTitle,
+                level = pLevel,
+                subtext = ns.SafeString(pinnedWp.subtext, ""),
+                uiMapId = uiMapId,
+                x = tx,
+                y = ty,
+                cont = cont, wx = wx, wy = wy,
+                isPinned = true,
+                isParty = pinnedWp.isParty and true or false,
+                minimapEdgeOnly = (pKind == "OBJECTIVE" and fromDB) and true or false,
+            })
+        end
+    end
+
+    -- Tag every pin with Dungeon / Underground-Cave location context (cached in QuestData)
+    if ns.QuestData and ns.QuestData.GetLocationContext then
+        for i = 1, #pins do
+            local pd = pins[i]
+            pd.loc = ns.QuestData.GetLocationContext({
+                questId = pd.questId,
+                kind = pd.kind,
+                uiMapId = pd.questMapId or pd.uiMapId or uiMapId,
+                x = pd.x,
+                y = pd.y,
+                areaId = areaId,
+                extraText = pd.subtext,
+            })
+        end
+    end
+
+    -- Prioritize Pinned & Party Quest spawns/areas first so they always render on top and never hit pool caps
+    table.sort(spawns, function(a, b)
+        return (a.priority or 1) > (b.priority or 1)
+    end)
+    table.sort(areas, function(a, b)
+        return (a.priority or 1) > (b.priority or 1)
+    end)
+
+    local result = { pins = pins, areas = areas, patrols = patrols, spawns = spawns, builtAt = now }
+    featureCache[uiMapId] = result
+    return result
+end
+
+function MapOverlay.InvalidateCache()
+    featureCache = {}
+end
+
+--------------------------------------------------------------------------------
+-- Safe Blizzard Icon Replacement (Zero Taint: CVar + SetAlpha(0) on Quest Pins)
+--------------------------------------------------------------------------------
+local function IsBlizzardQuestPinTemplate(tpl)
+    if type(tpl) ~= "string" or ns.IsSecret(tpl) or tpl == "" then return false end
+    local low = string.lower(tpl)
+    -- Always keep Blizzard's native organic hand-drawn quest area blobs visible when showAreas is ON!
+    if string.find(low, "blob", 1, true) then
+        return false
+    end
+    return string.find(low, "quest", 1, true) ~= nil
+        or string.find(low, "storyline", 1, true) ~= nil
+        or string.find(low, "bonusobjective", 1, true) ~= nil
+        or string.find(low, "supertrack", 1, true) ~= nil
+end
+
+local function ApplyBlizzardWorldMapPins()
+    if not WorldMapFrame or not WorldMapFrame:IsShown() then return end
+    if ns.InCombat() then
+        pendingCVarApply = true
+        return
+    end
+    local hide = ns.db and ns.db.map and ns.db.map.enabled and ns.db.map.replaceBlizzardIcons
+    local alpha = hide and 0 or 1
+    local seen = {}
+
+    local function ApplyToPin(pin)
+        if not pin or seen[pin] then return end
+        seen[pin] = true
+        if pin.IsForbidden and pin:IsForbidden() then return end
+        if type(pin.SetAlpha) == "function" then
+            if type(pin.GetAlpha) == "function" then
+                local curA = ns.SafeNumber(pin:GetAlpha(), -1)
+                if math.abs(curA - alpha) < 0.01 then return end
+            end
+            pin:SetAlpha(alpha)
+        end
+    end
+
+    local function HidePinList(iter)
+        if not iter then return end
+        for pin in iter do
+            ApplyToPin(pin)
+        end
+    end
+
+    -- 1) Enumerate ALL dynamic Blizzard quest pin templates registered on WorldMapFrame.pinPools
+    if type(WorldMapFrame.pinPools) == "table" and type(WorldMapFrame.EnumeratePinsByTemplate) == "function" then
+        for tpl in pairs(WorldMapFrame.pinPools) do
+            if IsBlizzardQuestPinTemplate(tpl) then
+                local ok, iter = pcall(WorldMapFrame.EnumeratePinsByTemplate, WorldMapFrame, tpl)
+                if ok and iter then
+                    HidePinList(iter)
+                end
+            end
+        end
+    end
+
+    -- 2) Explicit known template list (covers pools even if pinPools isn't directly iterable)
+    if type(WorldMapFrame.EnumeratePinsByTemplate) == "function" then
+        for i = 1, #BLIZZARD_QUEST_TEMPLATES do
+            local ok, iter = pcall(WorldMapFrame.EnumeratePinsByTemplate, WorldMapFrame, BLIZZARD_QUEST_TEMPLATES[i])
+            if ok and iter then
+                HidePinList(iter)
+            end
+        end
+    end
+
+    -- 3) Catch-all via EnumerateAllPins: catches any Blizzard quest pin with questID/GetQuestID (never blobs/units/flight points!)
+    if type(WorldMapFrame.EnumerateAllPins) == "function" then
+        local okA, iter = pcall(WorldMapFrame.EnumerateAllPins, WorldMapFrame)
+        if okA and iter then
+            for pin in iter do
+                if pin and not seen[pin] and type(pin.SetAlpha) == "function" then
+                    local otype = (type(pin.GetObjectType) == "function") and ns.SafeString(pin:GetObjectType(), "") or ""
+                    local tpl = ns.SafeString(pin.pinTemplate, "")
+                    if otype ~= "QuestPOIFrame" and not string.find(string.lower(tpl), "blob", 1, true) then
+                        local qid = ns.SafeNumber(pin.questID or pin.questId, 0)
+                        if qid <= 0 and type(pin.GetQuestID) == "function" then
+                            local okQ, got = pcall(pin.GetQuestID, pin)
+                            if okQ then qid = ns.SafeNumber(got, 0) end
+                        end
+                        if qid > 0 or IsBlizzardQuestPinTemplate(tpl) then
+                            ApplyToPin(pin)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function ApplyBlizzardMinimapIcons(syncTracking)
+    if not (ns.db and ns.db.map) then return end
+    if ns.InCombat() then
+        pendingMinimapApply = true
+        return
+    end
+    local hide = ns.db.map.enabled and ns.db.map.replaceBlizzardIcons and ns.db.map.showMinimap
+    local targetAlpha = hide and 0 or 1
+
+    -- 1) Hide/restore Blizzard's native Minimap quest blobs & rings (only when state changes!)
+    if Minimap and lastMinimapBlobHide ~= hide then
+        lastMinimapBlobHide = hide
+        local blobMethods = {
+            "SetQuestBlobInsideAlpha",
+            "SetQuestBlobOutsideAlpha",
+            "SetQuestBlobRingAlpha",
+            "SetTaskBlobInsideAlpha",
+            "SetTaskBlobOutsideAlpha",
+            "SetTaskBlobRingAlpha",
+        }
+        for i = 1, #blobMethods do
+            local fn = Minimap[blobMethods[i]]
+            if type(fn) == "function" then
+                pcall(fn, Minimap, targetAlpha)
+            end
+        end
+    end
+
+    -- 2) Hide/restore Blizzard Minimap QuestPOI / QuestPin child frames (NEVER touch QuestPadMinimapOverlay!)
+    if Minimap and type(Minimap.GetChildren) == "function" then
+        local okC, children = pcall(function() return { Minimap:GetChildren() } end)
+        if okC and type(children) == "table" then
+            for i = 1, #children do
+                local child = children[i]
+                if child and child ~= mmOverlay and not (child.IsForbidden and child:IsForbidden()) then
+                    local cname = (type(child.GetName) == "function") and ns.SafeString(child:GetName(), "") or ""
+                    local otype = (type(child.GetObjectType) == "function") and ns.SafeString(child:GetObjectType(), "") or ""
+                    if not string.find(cname, "^QuestPad") then
+                        if otype == "QuestPOIFrame"
+                            or string.find(cname, "QuestPOI", 1, true)
+                            or string.find(cname, "QuestPin", 1, true)
+                            or string.find(cname, "QuestBlob", 1, true) then
+                            if type(child.SetAlpha) == "function" then
+                                local curA = (type(child.GetAlpha) == "function") and ns.SafeNumber(child:GetAlpha(), -1) or -1
+                                if math.abs(curA - targetAlpha) >= 0.01 then
+                                    child:SetAlpha(targetAlpha)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3) Hide/restore minimapShowQuestBlobs CVar (ONLY if value actually differs!)
+    if C_CVar and type(C_CVar.GetCVar) == "function" then
+        if savedMinimapBlobsCVar == nil then
+            local okB, curB = pcall(C_CVar.GetCVar, "minimapShowQuestBlobs")
+            if okB and curB ~= nil then
+                savedMinimapBlobsCVar = curB
+            end
+        end
+        if savedMinimapBlobsCVar ~= nil then
+            SetCVarIfChanged("minimapShowQuestBlobs", hide and "0" or savedMinimapBlobsCVar)
+        end
+    end
+
+    -- 4) Disable/restore Blizzard's Minimap Quest Tracking filters (Available Quests, Low-Level/Trivial Quests, Quest Objectives)
+    if syncTracking and not applyingMinimapTracking and not ns.InCombat() then
+        local getNum = (C_Minimap and C_Minimap.GetNumTrackingTypes) or GetNumTrackingTypes
+        local getInfo = (C_Minimap and C_Minimap.GetTrackingInfo) or GetTrackingInfo
+        local setTrack = (C_Minimap and C_Minimap.SetTracking) or SetTracking
+        if type(getNum) == "function" and type(getInfo) == "function" and type(setTrack) == "function" then
+            applyingMinimapTracking = true
+            local okN, num = pcall(getNum)
+            num = (okN and type(num) == "number" and not ns.IsSecret(num)) and num or 0
+            for i = 1, num do
+                local okI, r1, _, r3 = pcall(getInfo, i)
+                if okI and r1 then
+                    local tName, tActive
+                    if type(r1) == "table" then
+                        tName = ns.SafeString(r1.name, "")
+                        tActive = ns.SafeBool(r1.active, false)
+                    else
+                        tName = ns.SafeString(r1, "")
+                        tActive = ns.SafeBool(r3, false)
+                    end
+                    local low = string.lower(tName)
+                    if low ~= "" and string.find(low, "quest", 1, true) then
+                        if hide then
+                            if savedMinimapTracking[tName] == nil then
+                                savedMinimapTracking[tName] = tActive
+                            end
+                            if tActive then
+                                pcall(setTrack, i, false)
+                            end
+                        else
+                            if savedMinimapTracking[tName] ~= nil then
+                                local prev = savedMinimapTracking[tName]
+                                savedMinimapTracking[tName] = nil
+                                if tActive ~= prev then
+                                    pcall(setTrack, i, prev)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            applyingMinimapTracking = false
+        end
+    end
+end
+
+function MapOverlay.ApplyBlizzardIconReplacement()
+    if not (ns.db and ns.db.map) then return end
+    local showNativeBlobs = ns.db.map.enabled and ns.db.map.showAreas
+
+    -- Keep Blizzard's native organic hand-drawn quest area blobs ON when showAreas is enabled!
+    -- ApplyBlizzardWorldMapPins() cleanly hides only Blizzard's cluttered POI pins while preserving QuestBlobPinTemplate!
+    if C_CVar and type(C_CVar.SetCVar) == "function" and type(C_CVar.GetCVar) == "function" then
+        if ns.InCombat() then
+            pendingCVarApply = true
+        else
+            if savedQuestPOICVar == nil then
+                local ok, cur = pcall(C_CVar.GetCVar, "questPOI")
+                savedQuestPOICVar = (ok and cur) or "1"
+            end
+            if showNativeBlobs then
+                SetCVarIfChanged("questPOI", "1")
+                SetCVarIfChanged("showQuestObjectivesOnMap", "1")
+            elseif ns.db.map.enabled and ns.db.map.replaceBlizzardIcons then
+                SetCVarIfChanged("questPOI", "0")
+                SetCVarIfChanged("showQuestObjectivesOnMap", "0")
+            else
+                SetCVarIfChanged("questPOI", savedQuestPOICVar or "1")
+                SetCVarIfChanged("showQuestObjectivesOnMap", "1")
+            end
+        end
+    end
+
+    ApplyBlizzardWorldMapPins()
+    ApplyBlizzardMinimapIcons(true)
+end
+
+--------------------------------------------------------------------------------
+-- World Map Canvas Renderer (Pins + Shaded Areas + NPC Patrol Polylines)
+--------------------------------------------------------------------------------
+local wmOverlay = nil
+local wmPinPool = {}
+local wmSpawnPool = {}
+local wmAreaPool = {}
+local wmLinePool = {}
+local wmDotPool = {}
+local wmLastMapId = nil
+local wmLastScale = nil
+local wmDirty = true
+local wmHooked = false
+
+local function GetPinTexture(kind)
+    if kind == "TURNIN" then return TEX_TURNIN end
+    if kind == "PICKUP" then return TEX_AVAIL end
+    return TEX_OBJ
+end
+
+local function AcquireWMPin(idx)
+    local btn = wmPinPool[idx]
+    if btn then return btn end
+    btn = CreateFrame("Button", nil, wmOverlay)
+    btn:SetSize(22, 22)
+    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+
+    local halo = btn:CreateTexture(nil, "BACKGROUND")
+    halo:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    halo:SetSize(32, 32)
+    halo:SetTexture(TEX_PINNED)
+    halo:SetVertexColor(0.31, 0.85, 1.0, 0.90)
+    halo:Hide()
+    btn.halo = halo
+
+    local tex = btn:CreateTexture(nil, "ARTWORK")
+    tex:SetAllPoints(btn)
+    btn.tex = tex
+
+    local badge = btn:CreateTexture(nil, "OVERLAY", nil, 2)
+    badge:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 4, -4)
+    badge:SetSize(12, 12)
+    badge:Hide()
+    btn.badge = badge
+
+    btn:SetScript("OnClick", function(self, button)
+        local d = self._data
+        if not d then return end
+        ns.PlayClickSound(true)
+        if button == "RightButton" and d.isZoomedOut and d.questMapId and not ns.InCombat() then
+            if C_Map and type(C_Map.OpenWorldMap) == "function" then
+                pcall(C_Map.OpenWorldMap, d.questMapId)
+            end
+            return
+        end
+        if d.kind == "PICKUP" then
+            ns.QuestData.PinWaypoint(d)
+        else
+            ns.QuestData.PinQuest(d.questId)
+        end
+        ns.Print("Compass pinned: |cff4fd1ff" .. ns.SafeString(d.title, "") .. "|r")
+    end)
+
+    btn:SetScript("OnEnter", function(self)
+        local d = self._data
+        if not GameTooltip or not d then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 16, 0)
+        local isPickup = (d.kind == "PICKUP")
+        local isTurnIn = (d.kind == "TURNIN")
+        local tr, tg, tb = 0.31, 0.85, 1.0
+        if isPickup then
+            tr, tg, tb = 1.0, 0.83, 0.28
+        elseif isTurnIn then
+            tr, tg, tb = 0.12, 0.95, 0.36
+        end
+        local lvPrefix = (d.level and d.level > 0) and string.format("[%d] ", d.level) or ""
+        GameTooltip:AddLine(lvPrefix .. ns.SafeString(d.title, ""), tr, tg, tb)
+
+        -- Action prompt(s) right below title (pixel-for-pixel identical to Blizzard's native crosshair tooltip!)
+        if ns.IsGamepadActive and ns.IsGamepadActive() then
+            local iconA = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD1", 17)) or ns.GetPadIcons(15).A
+            local iconX = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD3", 17)) or ns.GetPadIcons(15).X
+            GameTooltip:AddLine(iconA .. " Pin to QuestPad Compass", 0.12, 0.92, 0.38)
+            if d.isZoomedOut and d.questMapId then
+                GameTooltip:AddLine(iconX .. " Open Quest Zone Map", 0.12, 0.92, 0.38)
+            end
+        else
+            GameTooltip:AddLine("|cffc8d6e5Left-Click:|r Pin to QuestPad Compass", 0.12, 0.92, 0.38)
+            if d.isZoomedOut and d.questMapId then
+                GameTooltip:AddLine("|cffc8d6e5Right-Click:|r Open Quest Zone Map", 0.12, 0.92, 0.38)
+            end
+        end
+
+        -- Unified QuestPad Intel Footer (identical format to Turn-In & Active Quest crosshair popups!)
+        GameTooltip:AddLine(" ", 1, 1, 1)
+        local intel = (d.questId and ns.QuestData and ns.QuestData.GetQuestIntel) and ns.QuestData.GetQuestIntel(d.questId) or nil
+        local xpVal = (intel and intel.xp) or 0
+        if xpVal <= 0 and d.questId and ns.QuestData and ns.QuestData.GetQuestXP then
+            local _, x = ns.QuestData.GetQuestXP(d.questId)
+            xpVal = x or 0
+        end
+        if xpVal and xpVal > 0 then
+            GameTooltip:AddLine("|cff4fd1ffQuestPad:|r |cff00ff96+" .. ns.QuestData.FormatXP(xpVal) .. "|r", 0.31, 0.82, 1.0)
+        end
+
+        local isEscort = (intel and intel.isEscort) or (d.questId and ns.QuestData and ns.QuestData.IsEscortQuest and ns.QuestData.IsEscortQuest(d.questId))
+        if isPickup then
+            local giver = (intel and intel.starterName and intel.starterName ~= "") and intel.starterName
+                or ns.SafeString(d.subtext, "Quest Giver"):gsub("^Pickup:%s*", "")
+            local patTag = d.isPatrolling and " |cffffd448(Patrols)|r" or ""
+            local escTag = isEscort and " |cffffa834(Escort)|r" or ""
+            GameTooltip:AddLine("|cffffd448Quest Giver:|r |cffffffff" .. giver .. "|r" .. patTag .. escTag, 1.0, 0.85, 0.35)
+        elseif isTurnIn then
+            local fin = (intel and intel.finisherName and intel.finisherName ~= "") and intel.finisherName
+                or ns.SafeString(d.subtext, "Quest Giver"):gsub("^Turn in:%s*", "")
+            GameTooltip:AddLine("|cff00ff96Turn in:|r |cffffffff" .. fin .. "|r", 0.85, 0.96, 0.90)
+        elseif d.subtext and d.subtext ~= "" then
+            GameTooltip:AddLine("|cff4fd1ffObjective:|r |cffffffff" .. d.subtext .. "|r", 0.84, 0.90, 0.96, true)
+        end
+        local availTip = (isPickup or isTurnIn) and ns.QuestData and ns.QuestData.GetNPCAvailabilityTip
+            and ns.QuestData.GetNPCAvailabilityTip(d.questId, d.kind) or nil
+        if availTip then
+            GameTooltip:AddLine("|cffffa834Heads up:|r " .. availTip, 1.0, 0.72, 0.28, true)
+        elseif isEscort then
+            if isPickup then
+                GameTooltip:AddLine("|cffffa834Escort Quest:|r NPC may be away if another player is escorting them", 1.0, 0.72, 0.28, true)
+            else
+                GameTooltip:AddLine("|cffffa834Escort Quest|r", 1.0, 0.72, 0.28)
+            end
+        end
+        if d.isPatrolling then
+            GameTooltip:AddLine("|cffffd448Patrolling NPC:|r Follow the gold route on the map", 1.0, 0.85, 0.35, true)
+        end
+        if d.loc and ns.QuestData and ns.QuestData.FormatLocationTooltipLine then
+            local locLine = ns.QuestData.FormatLocationTooltipLine(d.loc)
+            if locLine then
+                GameTooltip:AddLine(locLine, 0.90, 0.90, 0.95, true)
+            end
+        end
+
+        if intel then
+            if intel.prevNames and #intel.prevNames > 0 then
+                GameTooltip:AddLine("|cff8899aaFollows:|r " .. table.concat(intel.prevNames, ", "), 0.78, 0.84, 0.90, true)
+            end
+            if intel.nextName and intel.nextName ~= "" then
+                GameTooltip:AddLine("|cff8899aaLeads to:|r " .. intel.nextName, 0.78, 0.84, 0.90, true)
+            end
+        end
+        if not d.isZoomedOut then
+            GameTooltip:AddLine(string.format("|cff8899aaCoords:|r %.1f, %.1f", (d.x or 0) * 100, (d.y or 0) * 100), 0.70, 0.76, 0.84)
+        end
+        GameTooltip:Show()
+        if ns.PreviewCard and ns.PreviewCard.ShowForQuest and d.questId and d.questId > 0 then
+            ns.PreviewCard.ShowForQuest(GameTooltip, d.questId, {
+                isComplete = isTurnIn,
+                kindHint = d.kind,
+                dockSide = "MAP_TOOLTIP",
+            })
+        end
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+        if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+    end)
+
+    wmPinPool[idx] = btn
+    return btn
+end
+
+local function AcquireWMArea(idx)
+    local tex = wmAreaPool[idx]
+    if tex then return tex end
+    tex = wmOverlay:CreateTexture(nil, "BACKGROUND", nil, 1)
+    tex:SetTexture(TEX_AREA_CLOUD)
+    wmAreaPool[idx] = tex
+    return tex
+end
+
+local function AcquireWMSpawn(idx)
+    local btn = wmSpawnPool[idx]
+    if btn then return btn end
+    btn = CreateFrame("Button", nil, wmOverlay)
+    btn:SetSize(11, 11)
+    btn:RegisterForClicks("LeftButtonUp")
+
+    local tex = btn:CreateTexture(nil, "ARTWORK")
+    tex:SetAllPoints(btn)
+    tex:SetTexture(TEX_SPAWN)
+    btn.tex = tex
+
+    btn:SetScript("OnClick", function(self)
+        local d = self._data
+        if not d then return end
+        ns.PlayClickSound(true)
+        ns.QuestData.PinWaypoint({
+            uiMapId = d.uiMapId,
+            x = d.x,
+            y = d.y,
+            title = d.title,
+            subtext = string.format("%s (%.1f, %.1f)", ns.SafeString(d.npcName, "Spawn"), d.x * 100, d.y * 100),
+            kind = "OBJECTIVE",
+            questId = d.questId,
+            isParty = d.isParty,
+        })
+        ns.Print(string.format("Compass pinned to exact spawn: |cff4fd1ff%s|r (%.1f, %.1f)",
+            ns.SafeString(d.npcName, "Target"), d.x * 100, d.y * 100))
+    end)
+
+    btn:SetScript("OnEnter", function(self)
+        local d = self._data
+        if not GameTooltip or not d then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 16, 0)
+        local tag = (d.spawnType == "object") and "|cffffd448[Object]|r "
+            or ((d.spawnType == "loot") and "|cff00ff96[Loot]|r " or "|cffff6655[Mob]|r ")
+        local lvMeta = ""
+        if d.levelText and d.levelText ~= "" then
+            local rk = (d.rankLabel and d.rankLabel ~= "") and (" " .. d.rankLabel) or ""
+            lvMeta = " |cff8899aa(" .. d.levelText .. rk .. ")|r"
+        end
+        local dropPart = ""
+        if d.isVendor then
+            dropPart = " — |cff00ff96Vendor|r"
+        elseif type(d.dropRate) == "number" and ns.QuestData and ns.QuestData.FormatDropRate then
+            dropPart = " — " .. ns.QuestData.FormatDropRate(d.dropRate) .. " drop"
+        end
+        GameTooltip:AddLine(tag .. ns.SafeString(d.npcName, "Quest Spawn") .. lvMeta .. dropPart, 1, 1, 1)
+        if d.objText and d.objText ~= "" then
+            GameTooltip:AddLine("  " .. d.objText, 0.86, 0.92, 0.98, true)
+        end
+        local lvStr = (d.level and d.level > 0) and string.format("[%d] ", d.level) or ""
+        local xpTag = ""
+        if d.questId and ns.QuestData and ns.QuestData.GetQuestXP then
+            local _, xp = ns.QuestData.GetQuestXP(d.questId)
+            if xp and xp > 0 then
+                xpTag = " |cff8899aa(+" .. ns.QuestData.FormatXP(xp) .. ")|r"
+            end
+        end
+        GameTooltip:AddLine(lvStr .. ns.SafeString(d.title, "") .. xpTag, d.r or 0.31, d.g or 0.85, d.b or 1.0)
+        if d.spawnType ~= "object" and d.npcId and ns.db and ns.db.map and ns.db.map.showKillXP ~= false
+            and ns.QuestData and ns.QuestData.GetNPCInfo and ns.QuestData.EstimateMobKillXP then
+            local info = ns.QuestData.GetNPCInfo(d.npcId)
+            if info and not info.friendly and (info.maxLevel or 0) > 0 then
+                local avgLv = math.floor((((info.minLevel or info.maxLevel) + info.maxLevel) * 0.5) + 0.5)
+                local isEl = (info.rank == 1 or info.rank == 2)
+                local est = ns.QuestData.EstimateMobKillXP(avgLv, isEl)
+                if est and not est.isMaxLevel then
+                    if est.isGray or est.xp <= 0 then
+                        GameTooltip:AddLine("|cff8899aaEst. Kill XP:|r |cff7788990 XP (Grey)|r")
+                    else
+                        local valStr = (est.isRested and est.restedXP > est.xp)
+                            and string.format("|cff4fd1ff~%d XP|r (Rested)", est.restedXP)
+                            or string.format("|cff00ff96~%d XP|r", est.xp)
+                        local pNote = (est.partyCount > 1) and string.format(" |cffb49bff(Party %d)|r", est.partyCount) or ""
+                        GameTooltip:AddLine("|cff8899aaEst. Kill XP:|r " .. valStr .. pNote)
+                    end
+                end
+            end
+        end
+        GameTooltip:AddLine(string.format("|cff8899aaExact Spawn:|r %.1f, %.1f", (d.x or 0) * 100, (d.y or 0) * 100), 0.70, 0.78, 0.86)
+        if ns.QuestData and ns.QuestData.GetLocationContext and ns.QuestData.FormatLocationTooltipLine then
+            local sLoc = ns.QuestData.GetLocationContext({
+                questId = d.questId,
+                kind = "SPAWN",
+                uiMapId = d.uiMapId,
+                x = d.x,
+                y = d.y,
+                npcId = (d.spawnType ~= "object") and d.npcId or nil,
+                objectId = (d.spawnType == "object") and d.npcId or nil,
+                extraText = d.objText,
+            })
+            local locLine = ns.QuestData.FormatLocationTooltipLine(sLoc)
+            if locLine then
+                GameTooltip:AddLine(locLine, 0.90, 0.90, 0.95, true)
+            end
+        end
+        if ns.IsGamepadActive and ns.IsGamepadActive() then
+            local iconA = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD1", 17)) or ns.GetPadIcons(15).A
+            GameTooltip:AddLine(iconA .. " Pin Exact Spawn to Compass", 0.12, 0.92, 0.38)
+        else
+            GameTooltip:AddLine("|cffc8d6e5Left-Click:|r Pin Exact Spawn to Compass", 0.12, 0.92, 0.38)
+        end
+        GameTooltip:Show()
+        if ns.PreviewCard and ns.PreviewCard.ShowForSpawn then
+            ns.PreviewCard.ShowForSpawn(GameTooltip, d)
+        end
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+        if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+    end)
+
+    wmSpawnPool[idx] = btn
+    return btn
+end
+
+local function AcquireWMLine(idx)
+    local line = wmLinePool[idx]
+    if line then return line end
+    line = wmOverlay:CreateLine(nil, "ARTWORK")
+    wmLinePool[idx] = line
+    return line
+end
+
+local function AcquireWMDot(idx)
+    local dot = wmDotPool[idx]
+    if dot then return dot end
+    dot = wmOverlay:CreateTexture(nil, "ARTWORK", nil, 2)
+    dot:SetTexture(TEX_DOT)
+    wmDotPool[idx] = dot
+    return dot
+end
+
+local function HideAllWorldMapElements()
+    for i = 1, #wmPinPool do wmPinPool[i]:Hide() end
+    for i = 1, #wmSpawnPool do wmSpawnPool[i]:Hide() end
+    for i = 1, #wmAreaPool do wmAreaPool[i]:Hide() end
+    for i = 1, #wmLinePool do wmLinePool[i]:Hide() end
+    for i = 1, #wmDotPool do wmDotPool[i]:Hide() end
+end
+
+local function RefreshWorldMap()
+    if not wmOverlay or not WorldMapFrame or not WorldMapFrame:IsShown() then return end
+    local cfg = ns.db and ns.db.map
+    if not cfg or not cfg.enabled or not cfg.showWorldMap then
+        HideAllWorldMapElements()
+        return
+    end
+
+    ApplyBlizzardWorldMapPins()
+
+    local canvas = WorldMapFrame:GetCanvas()
+    local mapId = WorldMapFrame:GetMapID()
+    if not canvas or not mapId or ns.IsSecret(mapId) or mapId <= 0 then
+        HideAllWorldMapElements()
+        return
+    end
+
+    local w, h = canvas:GetWidth(), canvas:GetHeight()
+    if not (w and h and w > 10 and h > 10) then return end
+    local cScale = (WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer.GetCanvasScale and WorldMapFrame.ScrollContainer:GetCanvasScale()) or 1.0
+    if cScale <= 0.1 then cScale = 1.0 end
+
+    wmLastMapId = mapId
+    wmLastScale = cScale
+    wmDirty = false
+
+    -- Re-apply Blizzard World Map quest pin suppression every refresh so recycled Blizzard pins stay hidden!
+    ApplyBlizzardWorldMapPins()
+
+    local feat = BuildMapFeatures(mapId)
+    local iconScale = ns.ClampScale(cfg.iconScale or 1.0)
+    local invScale = 1.0 / math.pow(cScale, 0.72)
+
+    -- 1) Smooth Organic Drawn-Out Quest Area Clouds (hugs coastlines/camps/valleys, complements Blizzard native blobs!)
+    local aIdx = 0
+    if cfg.showAreas then
+        for i = 1, #feat.areas do
+            if aIdx < 160 then
+                local ar = feat.areas[i]
+                if ar.x and ar.y and ar.radiusNorm then
+                    aIdx = aIdx + 1
+                    local tex = AcquireWMArea(aIdx)
+                    local dw = ns.Clamp(ar.radiusNorm * 2.0 * w, 26, 130)
+                    local dh = ns.Clamp(ar.radiusNorm * 2.0 * h, 26, 130)
+                    local alpha = ar.isParty and 0.40 or (ar.isPinned and 0.36 or 0.25)
+                    tex:SetSize(dw, dh)
+                    tex:SetVertexColor(ar.r or 0.30, ar.g or 0.85, ar.b or 1.0, alpha)
+                    tex:ClearAllPoints()
+                    tex:SetPoint("CENTER", canvas, "TOPLEFT", ar.x * w, -ar.y * h)
+                    tex:Show()
+                end
+            end
+        end
+    end
+    for i = aIdx + 1, #wmAreaPool do wmAreaPool[i]:Hide() end
+
+    -- 1b) ALL Exact Mob & Object Spawn Dots from QuestieDB (Questie-grade precision!)
+    local sIdx = 0
+    if feat.spawns and #feat.spawns > 0 then
+        local spSize = math.max(8, 10.5 * iconScale * invScale)
+        for i = 1, #feat.spawns do
+            if sIdx < 450 then
+                local sp = feat.spawns[i]
+                sIdx = sIdx + 1
+                local btn = AcquireWMSpawn(sIdx)
+                btn._data = sp
+                local sz = sp.isPinned and (spSize * 1.18) or spSize
+                btn:SetSize(sz, sz)
+                btn.tex:SetTexture(sp.spawnType == "object" and TEX_SPAWN_OBJ or TEX_SPAWN)
+                btn.tex:SetVertexColor(sp.r or 0.35, sp.g or 0.88, sp.b or 1.0, sp.isPinned and 1.0 or 0.92)
+                btn:SetFrameLevel(wmOverlay:GetFrameLevel() + (sp.isPinned and 9 or 4))
+                btn:ClearAllPoints()
+                btn:SetPoint("CENTER", canvas, "TOPLEFT", sp.x * w, -sp.y * h)
+                btn:Show()
+            end
+        end
+    end
+    for i = sIdx + 1, #wmSpawnPool do wmSpawnPool[i]:Hide() end
+
+    -- 2) Quest NPC Patrol Paths (Polylines + Waypoint Dots)
+    local lIdx = 0
+    local dIdx = 0
+    if cfg.showPatrols then
+        local thickness = math.max(1.4, 2.6 / cScale)
+        local dotSize = math.max(3.5, 5.5 * invScale)
+        for i = 1, #feat.patrols do
+            local pat = feat.patrols[i]
+            local pts = pat.points
+            local r, g, b, a
+            if pat.isPinned then
+                r, g, b, a = 0.31, 0.92, 1.0, 0.92
+            elseif pat.hostile then
+                r, g, b, a = 1.0, 0.42, 0.36, 0.80
+            elseif pat.kind == "TURNIN" then
+                r, g, b, a = 0.0, 1.0, 0.59, 0.85
+            else
+                r, g, b, a = 1.0, 0.83, 0.28, 0.88
+            end
+
+            for p = 1, #pts - 1 do
+                if lIdx < 360 then
+                    lIdx = lIdx + 1
+                    local line = AcquireWMLine(lIdx)
+                    line:SetColorTexture(r, g, b, a)
+                    line:SetThickness(thickness)
+                    line:SetStartPoint("TOPLEFT", canvas, pts[p].x * w, -pts[p].y * h)
+                    line:SetEndPoint("TOPLEFT", canvas, pts[p + 1].x * w, -pts[p + 1].y * h)
+                    line:Show()
+                end
+            end
+
+            -- Subtle waypoint dots every few points along the patrol route
+            local step = math.max(1, math.floor(#pts / 8))
+            for p = 1, #pts, step do
+                if dIdx < 120 then
+                    dIdx = dIdx + 1
+                    local dot = AcquireWMDot(dIdx)
+                    dot:SetSize(dotSize, dotSize)
+                    dot:SetVertexColor(r, g, b, 0.95)
+                    dot:ClearAllPoints()
+                    dot:SetPoint("CENTER", canvas, "TOPLEFT", pts[p].x * w, -pts[p].y * h)
+                    dot:Show()
+                end
+            end
+        end
+    end
+
+    -- 2b) Active GPS Navigation Route Line (World Map — Roads, Flights, Boats, Zeppelins, Tram)
+    if ns.NavRouter and ns.NavRouter.GetWorldMapSegments and (not (ns.db and ns.db.gps and ns.db.gps.showWorldMapLine == false)) then
+        local gpsSegs, gpsMode = ns.NavRouter.GetWorldMapSegments(uiMapId)
+        if gpsSegs and #gpsSegs > 0 then
+            local gpsThick = math.max(2.0, 3.6 / cScale)
+            for si = 1, #gpsSegs do
+                if lIdx < 520 then
+                    local seg = gpsSegs[si]
+                    local gr, gg, gb, ga
+                    if seg.kind == "FLIGHT" then
+                        gr, gg, gb, ga = 0.35, 0.82, 1.00, 0.90
+                    elseif seg.kind == "BOAT" then
+                        gr, gg, gb, ga = 0.20, 0.72, 1.00, 0.90
+                    elseif seg.kind == "ZEPPELIN" then
+                        gr, gg, gb, ga = 1.00, 0.56, 0.28, 0.92
+                    elseif seg.kind == "TRAM" or seg.kind == "PORTAL" then
+                        gr, gg, gb, ga = 0.78, 0.52, 1.00, 0.92
+                    elseif gpsMode == "FAST" then
+                        gr, gg, gb, ga = 1.00, 0.84, 0.22, 0.95
+                    else
+                        gr, gg, gb, ga = 0.08, 0.96, 0.68, 0.95
+                    end
+                    lIdx = lIdx + 1
+                    local line = AcquireWMLine(lIdx)
+                    line:SetColorTexture(gr, gg, gb, ga)
+                    line:SetThickness(gpsThick)
+                    line:SetStartPoint("TOPLEFT", canvas, seg.x1 * w, -seg.y1 * h)
+                    line:SetEndPoint("TOPLEFT", canvas, seg.x2 * w, -seg.y2 * h)
+                    line:Show()
+                end
+            end
+        end
+    end
+    for i = lIdx + 1, #wmLinePool do wmLinePool[i]:Hide() end
+    for i = dIdx + 1, #wmDotPool do wmDotPool[i]:Hide() end
+
+    -- 3) Custom QuestPad Pins (Turn-Ins '?', Pickups '!', Zoomed-Out Continent/World Pins & Fallback Objectives)
+    local pIdx = 0
+    local pinSize = math.max(14, 21 * iconScale * invScale)
+    for i = 1, #feat.pins do
+        local pd = feat.pins[i]
+        if not pd.minimapEdgeOnly then
+            pIdx = pIdx + 1
+            local btn = AcquireWMPin(pIdx)
+            btn._data = pd
+            local sz = pd.isPinned and (pinSize * 1.18) or pinSize
+            btn:SetSize(sz, sz)
+            btn.tex:SetTexture(GetPinTexture(pd.kind))
+            if btn.badge then
+                local bType = pd.loc and pd.loc.badgeType
+                if bType == "DUNGEON" or bType == "PVP" or bType == "CAVE" then
+                    local bSz = ns.Clamp(math.floor(sz * 0.54 + 0.5), 10, 15)
+                    btn.badge:SetSize(bSz, bSz)
+                    btn.badge:SetTexture(bType == "DUNGEON" and TEX_BADGE_DUNGEON or (bType == "PVP" and TEX_BADGE_PVP or TEX_BADGE_CAVE))
+                    btn.badge:Show()
+                else
+                    btn.badge:Hide()
+                end
+            end
+            if pd.isPinned then
+                btn.halo:SetSize(sz * 1.48, sz * 1.48)
+                btn.halo:Show()
+                btn:SetFrameLevel(wmOverlay:GetFrameLevel() + 12)
+            else
+                btn.halo:Hide()
+                btn:SetFrameLevel(wmOverlay:GetFrameLevel() + (pd.kind == "TURNIN" and 8 or (pd.kind == "OBJECTIVE" and 6 or 4)))
+            end
+            btn:ClearAllPoints()
+            btn:SetPoint("CENTER", canvas, "TOPLEFT", pd.x * w, -pd.y * h)
+            btn:Show()
+        end
+    end
+    for i = pIdx + 1, #wmPinPool do wmPinPool[i]:Hide() end
+end
+
+local function InitWorldMapOverlay()
+    if wmOverlay or not WorldMapFrame or type(WorldMapFrame.GetCanvas) ~= "function" then return end
+    local canvas = WorldMapFrame:GetCanvas()
+    if not canvas then return end
+
+    local ov = CreateFrame("Frame", "QuestPadWorldMapOverlay", canvas)
+    ov:SetAllPoints(canvas)
+    ov:SetFrameLevel(2050)
+    ov:EnableMouse(false)
+
+    local blizzPinSweepElapsed = 0
+    local gamepadHoverBtn = nil
+    local gamepadHoverPoll = 0
+    local mapPinBtnArmed = true
+    local mapZoneBtnArmed = true
+    local padOverrideActive = false
+
+    -- SecureHandlerStateTemplate automatically clears PAD1/PAD3 inside Blizzard's restricted environment
+    -- the exact instant combat begins (ZERO taint and ZERO blocked action in combat!).
+    local okSec, mapPadOwner = pcall(CreateFrame, "Frame", "QuestPadMapPadOwner", UIParent, "SecureHandlerStateTemplate")
+    if not okSec or not mapPadOwner then
+        mapPadOwner = CreateFrame("Frame", "QuestPadMapPadOwner", UIParent)
+    else
+        mapPadOwner:SetAttribute("_onstate-combat", [[
+            if newstate == "combat" then
+                self:ClearBindings()
+            end
+        ]])
+        if type(RegisterStateDriver) == "function" then
+            pcall(RegisterStateDriver, mapPadOwner, "combat", "[combat] combat; peace")
+        end
+    end
+
+    local mapPadAcceptBtn = CreateFrame("Button", "QuestPadMapPadAcceptBtn", UIParent)
+    mapPadAcceptBtn:RegisterForClicks("LeftButtonUp")
+    mapPadAcceptBtn:SetScript("OnClick", function()
+        if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
+            local onClick = gamepadHoverBtn:GetScript("OnClick")
+            if onClick then pcall(onClick, gamepadHoverBtn, "LeftButton") end
+        end
+    end)
+    local mapPadZoneBtn = CreateFrame("Button", "QuestPadMapPadZoneBtn", UIParent)
+    mapPadZoneBtn:RegisterForClicks("LeftButtonUp")
+    mapPadZoneBtn:SetScript("OnClick", function()
+        if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
+            local onClick = gamepadHoverBtn:GetScript("OnClick")
+            if onClick then pcall(onClick, gamepadHoverBtn, "RightButton") end
+        end
+    end)
+
+    local pendingPadClear = false
+    local function ClearMapPadOverride()
+        if not padOverrideActive then return end
+        if ns.InCombat() then
+            -- SecureHandlerStateTemplate already cleared bindings in combat; sync flag when combat ends
+            pendingPadClear = true
+            padOverrideActive = false
+            return
+        end
+        padOverrideActive = false
+        pendingPadClear = false
+        if type(mapPadOwner.Execute) == "function" then
+            pcall(mapPadOwner.Execute, mapPadOwner, "self:ClearBindings()")
+        elseif type(ClearOverrideBindings) == "function" then
+            pcall(ClearOverrideBindings, mapPadOwner)
+        end
+    end
+
+    local function ApplyMapPadOverride(btn)
+        if ns.InCombat() or not btn or not btn:IsShown() or not (WorldMapFrame and WorldMapFrame:IsShown()) then
+            ClearMapPadOverride()
+            return
+        end
+        if not padOverrideActive then
+            padOverrideActive = true
+            local d = btn._data
+            local wantZone = (d and d.isZoomedOut and d.questMapId) and true or false
+            if type(mapPadOwner.Execute) == "function" then
+                local code = 'self:ClearBindings()\nself:SetBindingClick(true, "PAD1", "QuestPadMapPadAcceptBtn", "LeftButton")'
+                if wantZone then
+                    code = code .. '\nself:SetBindingClick(true, "PAD3", "QuestPadMapPadZoneBtn", "LeftButton")'
+                end
+                pcall(mapPadOwner.Execute, mapPadOwner, code)
+            elseif type(SetOverrideBindingClick) == "function" then
+                pcall(SetOverrideBindingClick, mapPadOwner, true, "PAD1", "QuestPadMapPadAcceptBtn", "LeftButton")
+                if wantZone then
+                    pcall(SetOverrideBindingClick, mapPadOwner, true, "PAD3", "QuestPadMapPadZoneBtn", "LeftButton")
+                end
+            end
+        end
+    end
+
+    ns.RegisterCallback("PLAYER_REGEN_DISABLED", function()
+        -- NEVER call ClearOverrideBindings here (combat lockdown is already active!);
+        -- SecureHandlerStateTemplate handles clearing inside the secure environment.
+        if padOverrideActive then
+            padOverrideActive = false
+            pendingPadClear = true
+        end
+    end)
+
+    ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+        if pendingPadClear then
+            pendingPadClear = false
+            if type(mapPadOwner.Execute) == "function" then
+                pcall(mapPadOwner.Execute, mapPadOwner, "self:ClearBindings()")
+            elseif type(ClearOverrideBindings) == "function" then
+                pcall(ClearOverrideBindings, mapPadOwner)
+            end
+        end
+    end)
+
+    local function ReleaseGamepadHover()
+        ClearMapPadOverride()
+        if not gamepadHoverBtn then return end
+        local prev = gamepadHoverBtn
+        gamepadHoverBtn = nil
+        if GameTooltip and GameTooltip:IsShown() and type(GameTooltip.GetOwner) == "function" then
+            local okO, own = pcall(GameTooltip.GetOwner, GameTooltip)
+            if okO and own == prev then
+                GameTooltip:Hide()
+                if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+            end
+        end
+    end
+
+    local function UpdateWorldMapGamepadHover(curScale)
+        if not (ns.IsGamepadActive and ns.IsGamepadActive()) then
+            ReleaseGamepadHover()
+            return
+        end
+        if type(WorldMapFrame.GetNormalizedGamepadCursorPosition) ~= "function" then
+            ReleaseGamepadHover()
+            return
+        end
+        if type(WorldMapFrame.IsMapFocused) == "function" then
+            local okF, focused = pcall(WorldMapFrame.IsMapFocused, WorldMapFrame)
+            if okF and focused == false then
+                ReleaseGamepadHover()
+                return
+            end
+        end
+        if SoftCursor and type(SoftCursor.IsShown) == "function" then
+            local okS, shown = pcall(SoftCursor.IsShown, SoftCursor)
+            if okS and shown == false then
+                ReleaseGamepadHover()
+                return
+            end
+        end
+
+        -- Never fight real mouse hover over a QuestPad pin
+        for i = 1, #wmPinPool do
+            local b = wmPinPool[i]
+            if b and b:IsShown() and b:IsMouseOver() then
+                gamepadHoverBtn = nil
+                return
+            end
+        end
+        for i = 1, #wmSpawnPool do
+            local b = wmSpawnPool[i]
+            if b and b:IsShown() and b:IsMouseOver() then
+                gamepadHoverBtn = nil
+                return
+            end
+        end
+
+        local okP, gx, gy = pcall(WorldMapFrame.GetNormalizedGamepadCursorPosition, WorldMapFrame)
+        if not okP or type(gx) ~= "number" or type(gy) ~= "number" or ns.IsSecret(gx) or ns.IsSecret(gy) then
+            ReleaseGamepadHover()
+            return
+        end
+        if gx <= 0 or gx >= 1 or gy <= 0 or gy >= 1 then
+            ReleaseGamepadHover()
+            return
+        end
+
+        local w, h = canvas:GetWidth(), canvas:GetHeight()
+        if not (w and h and w > 10 and h > 10) then return end
+        local scale = (type(curScale) == "number" and curScale > 0.1) and curScale or 1.0
+
+        -- If Blizzard's native Gamepad Crosshair tooltip is ALREADY showing a non-QuestPad pin (e.g. an active quest
+        -- with X Toggle Focus / Square Toggle Details), keep Blizzard's tooltip in charge (PreviewCard enhances it
+        -- with XP, Turn-In, Drops & 3D Preview!) instead of flip-flopping between two popups on slight joystick moves!
+        local nativeMapTooltipActive = false
+        if GameTooltip and GameTooltip:IsShown() and type(GameTooltip.GetOwner) == "function" then
+            local okO, own = pcall(GameTooltip.GetOwner, GameTooltip)
+            if okO and own and not ns.IsSecret(own) and own ~= gamepadHoverBtn and not (own._data and own._data.questId) then
+                nativeMapTooltipActive = true
+            end
+        end
+
+        local bestBtn = nil
+        local bestScore = 999999
+
+        -- 1) Check QuestPad Quest Pins (!, ?, [O]) first with generous joystick hit radius
+        for i = 1, #wmPinPool do
+            local btn = wmPinPool[i]
+            local d = btn and btn:IsShown() and btn._data
+            if d and type(d.x) == "number" and type(d.y) == "number" then
+                -- When Blizzard's native crosshair tooltip is active, only take over for QuestPad-only '!' pickups!
+                if (not nativeMapTooltipActive) or d.kind == "PICKUP" then
+                    local dx = (gx - d.x) * w * scale
+                    local dy = (gy - d.y) * h * scale
+                    local dist = math.sqrt(dx * dx + dy * dy)
+                    local hitR = math.max(17, (btn:GetWidth() or 20) * 0.80) + ((btn == gamepadHoverBtn) and 4 or 0)
+                    if dist <= hitR and dist < bestScore then
+                        bestScore = dist
+                        bestBtn = btn
+                    end
+                end
+            end
+        end
+
+        -- 2) If no main quest pin directly under crosshair (and no native crosshair tooltip active), check Mob/Loot/Object spawn dots!
+        if not bestBtn and not nativeMapTooltipActive then
+            for i = 1, #wmSpawnPool do
+                local btn = wmSpawnPool[i]
+                local d = btn and btn:IsShown() and btn._data
+                if d and type(d.x) == "number" and type(d.y) == "number" then
+                    local dx = (gx - d.x) * w * scale
+                    local dy = (gy - d.y) * h * scale
+                    local dist = math.sqrt(dx * dx + dy * dy)
+                    local hitR = math.max(11, (btn:GetWidth() or 11) * 0.95) + ((btn == gamepadHoverBtn) and 3 or 0)
+                    if dist <= hitR and dist < bestScore then
+                        bestScore = dist
+                        bestBtn = btn
+                    end
+                end
+            end
+        end
+
+        if bestBtn then
+            if bestBtn ~= gamepadHoverBtn or not (GameTooltip and GameTooltip:IsShown()) then
+                ClearMapPadOverride()
+                gamepadHoverBtn = bestBtn
+                local onEnter = bestBtn:GetScript("OnEnter")
+                if onEnter then pcall(onEnter, bestBtn) end
+            end
+            ApplyMapPadOverride(bestBtn)
+        else
+            ReleaseGamepadHover()
+        end
+    end
+
+    ov:SetScript("OnUpdate", function(_, elapsed)
+        if not WorldMapFrame or not WorldMapFrame:IsShown() then
+            ReleaseGamepadHover()
+            return
+        end
+        local curMap = WorldMapFrame:GetMapID()
+        local curScale = (WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer.GetCanvasScale and WorldMapFrame.ScrollContainer:GetCanvasScale()) or 1.0
+        if wmDirty or curMap ~= wmLastMapId or not wmLastScale or math.abs(curScale - wmLastScale) > 0.04 then
+            RefreshWorldMap()
+            blizzPinSweepElapsed = 0
+        else
+            -- Lightweight 0.25s sweep while World Map is open so Blizzard's async QuestOffer/POI refreshes never peek out
+            blizzPinSweepElapsed = blizzPinSweepElapsed + (elapsed or 0)
+            if blizzPinSweepElapsed >= 0.25 then
+                blizzPinSweepElapsed = 0
+                ApplyBlizzardWorldMapPins()
+            end
+        end
+
+        -- Track controller joystick crosshair over QuestPad's World Map pins & spawns (~20 Hz)
+        gamepadHoverPoll = gamepadHoverPoll + (elapsed or 0)
+        if gamepadHoverPoll >= 0.05 then
+            gamepadHoverPoll = 0
+            UpdateWorldMapGamepadHover(curScale)
+        end
+
+        -- Controller 1-tap Pin (R1/RB) & Open Zone Map (L1/LB) while joystick crosshair hovers a QuestPad pin!
+        if gamepadHoverBtn and gamepadHoverBtn:IsShown() and ns.IsControllerButtonDown then
+            local r1Down = ns.IsControllerButtonDown("PADRSHOULDER")
+            if r1Down then
+                if mapPinBtnArmed then
+                    mapPinBtnArmed = false
+                    local onClick = gamepadHoverBtn:GetScript("OnClick")
+                    if onClick then pcall(onClick, gamepadHoverBtn, "LeftButton") end
+                end
+            else
+                mapPinBtnArmed = true
+            end
+
+            local l1Down = ns.IsControllerButtonDown("PADLSHOULDER")
+            if l1Down then
+                if mapZoneBtnArmed then
+                    mapZoneBtnArmed = false
+                    local onClick = gamepadHoverBtn:GetScript("OnClick")
+                    if onClick then pcall(onClick, gamepadHoverBtn, "RightButton") end
+                end
+            else
+                mapZoneBtnArmed = true
+            end
+        else
+            mapPinBtnArmed = true
+            mapZoneBtnArmed = true
+        end
+    end)
+
+    if not wmHooked then
+        wmHooked = true
+        -- Strictly HookScript & hooksecurefunc (NEVER SetScript on Blizzard WorldMapFrame!)
+        pcall(WorldMapFrame.HookScript, WorldMapFrame, "OnShow", function()
+            wmDirty = true
+            RefreshWorldMap()
+            if C_Timer and type(C_Timer.After) == "function" then
+                C_Timer.After(0.1, ApplyBlizzardWorldMapPins)
+            end
+        end)
+        pcall(WorldMapFrame.HookScript, WorldMapFrame, "OnHide", function()
+            ReleaseGamepadHover()
+        end)
+        if type(hooksecurefunc) == "function" and type(WorldMapFrame.RefreshAllDataProviders) == "function" then
+            pcall(hooksecurefunc, WorldMapFrame, "RefreshAllDataProviders", function()
+                ApplyBlizzardWorldMapPins()
+            end)
+        end
+    end
+
+    wmOverlay = ov
+end
+
+--------------------------------------------------------------------------------
+-- Minimap Circular-Masked Renderer (Icons + Areas + Patrol Paths)
+--------------------------------------------------------------------------------
+local mmOverlay = nil
+local mmMask = nil
+local mmPinPool = {}
+local mmSpawnPool = {}
+local mmAreaPool = {}
+local mmLinePool = {}
+local mmElapsed = 0
+
+local function ApplyMinimapMask(region)
+    if mmMask and region and type(region.AddMaskTexture) == "function" then
+        pcall(region.AddMaskTexture, region, mmMask)
+    end
+end
+
+local function AcquireMMPin(idx)
+    local btn = mmPinPool[idx]
+    if btn then return btn end
+    btn = CreateFrame("Button", nil, mmOverlay)
+    btn:SetSize(16, 16)
+    btn:RegisterForClicks("LeftButtonUp")
+
+    -- Subtle opaque dark disc backing so QuestPad's minimap icon cleanly masks any C++-baked blip beneath it
+    local disc = btn:CreateTexture(nil, "BACKGROUND", nil, 0)
+    disc:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    disc:SetSize(18, 18)
+    disc:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+    disc:SetVertexColor(0.03, 0.04, 0.07, 0.96)
+    btn.disc = disc
+
+    local halo = btn:CreateTexture(nil, "BACKGROUND", nil, 1)
+    halo:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    halo:SetSize(22, 22)
+    halo:SetTexture(TEX_PINNED)
+    halo:SetVertexColor(0.31, 0.85, 1.0, 0.90)
+    halo:Hide()
+    btn.halo = halo
+
+    local tex = btn:CreateTexture(nil, "ARTWORK")
+    tex:SetAllPoints(btn)
+    btn.tex = tex
+
+    local badge = btn:CreateTexture(nil, "OVERLAY", nil, 2)
+    badge:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 3, -3)
+    badge:SetSize(9, 9)
+    badge:Hide()
+    btn.badge = badge
+
+    btn:SetScript("OnClick", function(self)
+        local d = self._data
+        if not d then return end
+        ns.PlayClickSound(true)
+        if d.kind == "PICKUP" then
+            ns.QuestData.PinWaypoint(d)
+        else
+            ns.QuestData.PinQuest(d.questId)
+        end
+        ns.Print("Compass pinned: |cff4fd1ff" .. ns.SafeString(d.title, "") .. "|r")
+    end)
+
+    btn:SetScript("OnEnter", function(self)
+        local d = self._data
+        if not GameTooltip or not d then return end
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        local prefix = d.kind == "PICKUP" and "|cffffd448[!]|r "
+            or (d.kind == "TURNIN" and "|cff00ff96[?]|r " or "|cff4fd1ff[O]|r ")
+        GameTooltip:AddLine(string.format("%s[%d] %s", prefix, d.level or 0, ns.SafeString(d.title, "")), 1, 1, 1)
+        if d.subtext and d.subtext ~= "" then
+            GameTooltip:AddLine(d.subtext, 0.82, 0.88, 0.94, true)
+        end
+        if d.isPatrolling then
+            GameTooltip:AddLine("|cffffd448Patrolling NPC:|r Follow the marked patrol route on the map!", 1.0, 0.85, 0.35, true)
+        end
+        local mAvailTip = (d.kind == "PICKUP" or d.kind == "TURNIN") and ns.QuestData and ns.QuestData.GetNPCAvailabilityTip
+            and ns.QuestData.GetNPCAvailabilityTip(d.questId, d.kind) or nil
+        if mAvailTip then
+            GameTooltip:AddLine("|cffffa834Heads up:|r " .. mAvailTip, 1.0, 0.72, 0.28, true)
+        elseif d.questId and ns.QuestData and ns.QuestData.IsEscortQuest and ns.QuestData.IsEscortQuest(d.questId) then
+            if d.kind == "PICKUP" then
+                GameTooltip:AddLine("|cffffa834Escort Quest:|r NPC may be away if another player is escorting them", 1.0, 0.72, 0.28, true)
+            else
+                GameTooltip:AddLine("|cffffa834Escort Quest|r", 1.0, 0.72, 0.28)
+            end
+        end
+        if d.loc and ns.QuestData and ns.QuestData.FormatLocationTooltipLine then
+            local locLine = ns.QuestData.FormatLocationTooltipLine(d.loc)
+            if locLine then
+                GameTooltip:AddLine(locLine, 0.90, 0.90, 0.95, true)
+            end
+        end
+        GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin to Compass", 0.31, 0.82, 1.0)
+        GameTooltip:Show()
+        if ns.PreviewCard and ns.PreviewCard.ShowForQuest and d.questId and d.questId > 0 then
+            ns.PreviewCard.ShowForQuest(GameTooltip, d.questId, {
+                isComplete = (d.kind == "TURNIN"),
+                kindHint = d.kind,
+            })
+        end
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+        if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+    end)
+
+    mmPinPool[idx] = btn
+    return btn
+end
+
+local function AcquireMMArea(idx)
+    local tex = mmAreaPool[idx]
+    if tex then return tex end
+    tex = mmOverlay:CreateTexture(nil, "BACKGROUND", nil, 1)
+    tex:SetTexture(TEX_AREA_CLOUD)
+    ApplyMinimapMask(tex)
+    mmAreaPool[idx] = tex
+    return tex
+end
+
+local function AcquireMMSpawn(idx)
+    local tex = mmSpawnPool[idx]
+    if tex then return tex end
+    tex = mmOverlay:CreateTexture(nil, "ARTWORK", nil, 1)
+    tex:SetTexture(TEX_SPAWN)
+    ApplyMinimapMask(tex)
+    mmSpawnPool[idx] = tex
+    return tex
+end
+
+local function AcquireMMLine(idx)
+    local line = mmLinePool[idx]
+    if line then return line end
+    line = mmOverlay:CreateLine(nil, "ARTWORK")
+    ApplyMinimapMask(line)
+    mmLinePool[idx] = line
+    return line
+end
+
+local function HideAllMinimapElements()
+    for i = 1, #mmPinPool do mmPinPool[i]:Hide() end
+    for i = 1, #mmSpawnPool do mmSpawnPool[i]:Hide() end
+    for i = 1, #mmAreaPool do mmAreaPool[i]:Hide() end
+    for i = 1, #mmLinePool do mmLinePool[i]:Hide() end
+end
+
+-- Exact analytical segment-vs-circle clipper (WoW Line widgets do not respect MaskTexture!)
+local function ClipSegmentToCircle(x1, y1, x2, y2, r)
+    local r2 = r * r
+    local d1 = x1 * x1 + y1 * y1
+    local d2 = x2 * x2 + y2 * y2
+    if d1 <= r2 and d2 <= r2 then
+        return x1, y1, x2, y2
+    end
+    local dx = x2 - x1
+    local dy = y2 - y1
+    local a = dx * dx + dy * dy
+    if a < 1e-6 then return nil end
+    local b = 2 * (x1 * dx + y1 * dy)
+    local c = d1 - r2
+    local disc = b * b - 4 * a * c
+    if disc < 0 then return nil end
+    local sqrtD = math.sqrt(disc)
+    local t1 = (-b - sqrtD) / (2 * a)
+    local t2 = (-b + sqrtD) / (2 * a)
+    if t2 < 0 or t1 > 1 then return nil end
+    local s1 = math.max(0, t1)
+    local s2 = math.min(1, t2)
+    if s2 <= s1 then return nil end
+    return x1 + dx * s1, y1 + dy * s1, x1 + dx * s2, y1 + dy * s2
+end
+
+local function ProjectToMinimap(playerPos, wx, wy, scaleX, scaleY, sinF, cosF)
+    -- WoW world space: +X is North, +Y is West. Minimap UI: +x is East (Right), +y is North (Up).
+    local dNorth = wx - playerPos.worldX
+    local dEast  = playerPos.worldY - wy
+    local rx = dEast * cosF - dNorth * sinF
+    local ry = dEast * sinF + dNorth * cosF
+    return rx * scaleX, ry * scaleY
+end
+
+local function UpdateMinimap(elapsed)
+    mmElapsed = mmElapsed + (elapsed or 0)
+    if mmElapsed < 0.08 then return end
+    mmElapsed = 0
+
+    local cfg = ns.db and ns.db.map
+    if not mmOverlay or not Minimap or not Minimap:IsVisible() or not cfg or not cfg.enabled or not cfg.showMinimap then
+        HideAllMinimapElements()
+        return
+    end
+
+    local playerPos = ns.QuestData and ns.QuestData.GetPlayerPosition() or nil
+    if not playerPos or not playerPos.worldX or not playerPos.worldY or ns.QuestData.IsInInstanceMap() then
+        HideAllMinimapElements()
+        return
+    end
+
+    local halfW = (Minimap:GetWidth() or 140) * 0.5
+    local halfH = (Minimap:GetHeight() or 140) * 0.5
+    local radiusYds = nil
+    if C_Minimap and type(C_Minimap.GetViewRadius) == "function" then
+        local okR, vr = pcall(C_Minimap.GetViewRadius)
+        if okR and type(vr) == "number" and not ns.IsSecret(vr) and vr > 5 then
+            radiusYds = vr
+        end
+    end
+    if not radiusYds then
+        local zoom = (type(Minimap.GetZoom) == "function") and ns.SafeNumber(Minimap:GetZoom(), 0) or 0
+        local isIndoor = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
+        radiusYds = (isIndoor and MINIMAP_RADII_INDOOR[zoom]) or MINIMAP_RADII_OUTDOOR[zoom] or 166.67
+    end
+    local scaleX = halfW / radiusYds
+    local scaleY = halfH / radiusYds
+
+    local rotate = false
+    if C_CVar and type(C_CVar.GetCVarBool) == "function" then
+        local ok, v = pcall(C_CVar.GetCVarBool, "rotateMinimap")
+        rotate = ok and v == true
+    end
+    local facing = 0
+    if rotate and type(GetPlayerFacing) == "function" then
+        local ok, f = pcall(GetPlayerFacing)
+        if ok and type(f) == "number" and not ns.IsSecret(f) then
+            facing = f
+        end
+    end
+    local sinF, cosF = math.sin(facing), math.cos(facing)
+
+    local feat = BuildMapFeatures(playerPos.uiMapId)
+    local iconScale = ns.ClampScale(cfg.iconScale or 1.0)
+    local edgeLimit = math.min(halfW, halfH) * 0.90
+
+    -- 1) Minimap Organic Drawn-Out Quest Area Clouds (circular-masked!)
+    local aIdx = 0
+    local cullDist = halfW * 1.95
+    if cfg.showAreas then
+        for i = 1, #feat.areas do
+            local ar = feat.areas[i]
+            if aIdx < 80 and ar.cont == playerPos.continentId and ar.wx and ar.wy then
+                local mx, my = ProjectToMinimap(playerPos, ar.wx, ar.wy, scaleX, scaleY, sinF, cosF)
+                local radPx = ns.Clamp((ar.radiusYds or 50) * scaleX, 18, halfW * 1.45)
+                if math.abs(mx) <= (cullDist + radPx) and math.abs(my) <= (cullDist + radPx) then
+                    aIdx = aIdx + 1
+                    local tex = AcquireMMArea(aIdx)
+                    local alpha = ar.isParty and 0.36 or (ar.isPinned and 0.34 or 0.24)
+                    tex:SetSize(radPx * 2.0, radPx * 2.0)
+                    tex:SetVertexColor(ar.r or 0.30, ar.g or 0.85, ar.b or 1.0, alpha)
+                    tex:ClearAllPoints()
+                    tex:SetPoint("CENTER", mmOverlay, "CENTER", mx, my)
+                    tex:Show()
+                end
+            end
+        end
+    end
+    for i = aIdx + 1, #mmAreaPool do mmAreaPool[i]:Hide() end
+
+    -- 1b) Minimap Exact Mob & Object Spawn Dots from QuestieDB
+    local sIdx = 0
+    if feat.spawns and #feat.spawns > 0 then
+        local spSz = math.max(7, 8.5 * iconScale)
+        for i = 1, #feat.spawns do
+            local sp = feat.spawns[i]
+            if sIdx < 140 and sp.cont == playerPos.continentId and sp.wx and sp.wy then
+                local mx, my = ProjectToMinimap(playerPos, sp.wx, sp.wy, scaleX, scaleY, sinF, cosF)
+                if math.sqrt(mx * mx + my * my) <= (halfW * 0.94) then
+                    sIdx = sIdx + 1
+                    local tex = AcquireMMSpawn(sIdx)
+                    local sz = sp.isPinned and (spSz * 1.15) or spSz
+                    tex:SetSize(sz, sz)
+                    tex:SetTexture(sp.spawnType == "object" and TEX_SPAWN_OBJ or TEX_SPAWN)
+                    tex:SetVertexColor(sp.r or 0.35, sp.g or 0.88, sp.b or 1.0, sp.isPinned and 0.98 or 0.90)
+                    tex:ClearAllPoints()
+                    tex:SetPoint("CENTER", mmOverlay, "CENTER", mx, my)
+                    tex:Show()
+                end
+            end
+        end
+    end
+    for i = sIdx + 1, #mmSpawnPool do mmSpawnPool[i]:Hide() end
+
+    -- 2) Minimap Quest NPC Patrol Paths (mathematically clipped to circular minimap rim!)
+    local lIdx = 0
+    if cfg.showPatrols then
+        local clipR = math.min(halfW, halfH) * 0.94
+        for i = 1, #feat.patrols do
+            local pat = feat.patrols[i]
+            local pts = pat.points
+            local r, g, b, a
+            if pat.isPinned then
+                r, g, b, a = 0.31, 0.92, 1.0, 0.85
+            elseif pat.hostile then
+                r, g, b, a = 1.0, 0.42, 0.36, 0.75
+            else
+                r, g, b, a = 1.0, 0.83, 0.28, 0.75
+            end
+            for p = 1, #pts - 1 do
+                local p1, p2 = pts[p], pts[p + 1]
+                if lIdx < 120 and p1.cont == playerPos.continentId and p2.cont == playerPos.continentId and p1.wx and p2.wx then
+                    local x1, y1 = ProjectToMinimap(playerPos, p1.wx, p1.wy, scaleX, scaleY, sinF, cosF)
+                    local x2, y2 = ProjectToMinimap(playerPos, p2.wx, p2.wy, scaleX, scaleY, sinF, cosF)
+                    local cx1, cy1, cx2, cy2 = ClipSegmentToCircle(x1, y1, x2, y2, clipR)
+                    if cx1 then
+                        lIdx = lIdx + 1
+                        local line = AcquireMMLine(lIdx)
+                        line:SetColorTexture(r, g, b, a)
+                        line:SetThickness(1.8)
+                        line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
+                        line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
+                        line:Show()
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2b) Active GPS Navigation Line on Minimap (mathematically clipped inside circular rim!)
+    if ns.NavRouter and ns.NavRouter.GetMinimapPolyline and (not (ns.db and ns.db.gps and ns.db.gps.showMinimapLine == false)) then
+        local gpsPts, _, _, _, gpsMode = ns.NavRouter.GetMinimapPolyline(playerPos)
+        if gpsPts and #gpsPts >= 2 then
+            local clipR = math.min(halfW, halfH) * 0.94
+            local gr, gg, gb, ga
+            if gpsMode == "FAST" then
+                gr, gg, gb, ga = 1.00, 0.84, 0.22, 0.95
+            else
+                gr, gg, gb, ga = 0.08, 0.96, 0.68, 0.95
+            end
+            for p = 1, #gpsPts - 1 do
+                if lIdx < 200 then
+                    local p1, p2 = gpsPts[p], gpsPts[p + 1]
+                    local x1, y1 = ProjectToMinimap(playerPos, p1.x, p1.y, scaleX, scaleY, sinF, cosF)
+                    local x2, y2 = ProjectToMinimap(playerPos, p2.x, p2.y, scaleX, scaleY, sinF, cosF)
+                    local cx1, cy1, cx2, cy2 = ClipSegmentToCircle(x1, y1, x2, y2, clipR)
+                    if cx1 then
+                        lIdx = lIdx + 1
+                        local line = AcquireMMLine(lIdx)
+                        line:SetColorTexture(gr, gg, gb, ga)
+                        line:SetThickness(3.0)
+                        line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
+                        line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
+                        line:Show()
+                    end
+                end
+            end
+        end
+    end
+    for i = lIdx + 1, #mmLinePool do mmLinePool[i]:Hide() end
+
+    -- 3) Minimap Pins (Pinned target clamps cleanly to circular rim when far; hides redundant 'O' once inside exact spawn cloud!)
+    local pIdx = 0
+    local pinSz = math.max(11, 14 * iconScale)
+    for i = 1, #feat.pins do
+        local pd = feat.pins[i]
+        if pIdx < 40 and pd.cont == playerPos.continentId and pd.wx and pd.wy then
+            local mx, my = ProjectToMinimap(playerPos, pd.wx, pd.wy, scaleX, scaleY, sinF, cosF)
+            local distPx = math.sqrt(mx * mx + my * my)
+            local show
+            if pd.minimapEdgeOnly then
+                show = pd.isPinned and (distPx > edgeLimit)
+            else
+                show = (distPx <= edgeLimit) or pd.isPinned
+            end
+            if show then
+                if distPx > edgeLimit and distPx > 0.001 then
+                    local k = edgeLimit / distPx
+                    mx, my = mx * k, my * k
+                end
+                pIdx = pIdx + 1
+                local btn = AcquireMMPin(pIdx)
+                btn._data = pd
+                local sz = pd.isPinned and (pinSz * 1.2) or pinSz
+                btn:SetSize(sz, sz)
+                if btn.disc then btn.disc:SetSize(sz + 4, sz + 4) end
+                btn.tex:SetTexture(GetPinTexture(pd.kind))
+                if btn.badge then
+                    local bType = pd.loc and pd.loc.badgeType
+                    if bType == "DUNGEON" or bType == "PVP" or bType == "CAVE" then
+                        local bSz = ns.Clamp(math.floor(sz * 0.58 + 0.5), 8, 12)
+                        btn.badge:SetSize(bSz, bSz)
+                        btn.badge:SetTexture(bType == "DUNGEON" and TEX_BADGE_DUNGEON or (bType == "PVP" and TEX_BADGE_PVP or TEX_BADGE_CAVE))
+                        btn.badge:Show()
+                    else
+                        btn.badge:Hide()
+                    end
+                end
+                if pd.isPinned then
+                    btn.halo:SetSize(sz * 1.5, sz * 1.5)
+                    btn.halo:Show()
+                    btn:SetFrameLevel(mmOverlay:GetFrameLevel() + 10)
+                else
+                    btn.halo:Hide()
+                    btn:SetFrameLevel(mmOverlay:GetFrameLevel() + (pd.kind == "TURNIN" and 6 or 4))
+                end
+                -- Questie-style near-player fade: crisp 100% alpha at distance, smoothly fades near player arrow (< 22 yd)
+                local distYds = (scaleX and scaleX > 0) and (distPx / scaleX) or 999
+                if distYds < 22 and not btn:IsMouseOver() then
+                    btn:SetAlpha(ns.Clamp(0.22 + (distYds / 22.0) * 0.78, 0.22, 1.0))
+                else
+                    btn:SetAlpha(1.0)
+                end
+                btn:ClearAllPoints()
+                btn:SetPoint("CENTER", mmOverlay, "CENTER", mx, my)
+                btn:Show()
+            end
+        end
+    end
+    for i = pIdx + 1, #mmPinPool do mmPinPool[i]:Hide() end
+end
+
+local function InitMinimapOverlay()
+    if mmOverlay or not Minimap then return end
+
+    local ov = CreateFrame("Frame", "QuestPadMinimapOverlay", Minimap)
+    ov:SetAllPoints(Minimap)
+    ov:SetFrameLevel((Minimap.GetFrameLevel and Minimap:GetFrameLevel() or 5) + 8)
+    ov:EnableMouse(false)
+
+    mmMask = ov:CreateMaskTexture()
+    mmMask:SetAllPoints(ov)
+    local hasAtlas = C_Texture and type(C_Texture.GetAtlasInfo) == "function"
+        and C_Texture.GetAtlasInfo("ui-hud-minimap-frame-generic-mask") ~= nil
+    if hasAtlas then
+        pcall(mmMask.SetAtlas, mmMask, "ui-hud-minimap-frame-generic-mask", false, nil, nil, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    else
+        pcall(mmMask.SetTexture, mmMask, "Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    end
+
+    ov:SetScript("OnUpdate", function(_, elapsed)
+        UpdateMinimap(elapsed)
+    end)
+
+    mmOverlay = ov
+end
+
+--------------------------------------------------------------------------------
+-- Public Refresh & Lifecycle
+--------------------------------------------------------------------------------
+function MapOverlay.ApplySettings()
+    MapOverlay.InvalidateCache()
+    MapOverlay.ApplyBlizzardIconReplacement()
+    wmDirty = true
+    if WorldMapFrame and WorldMapFrame:IsShown() then
+        RefreshWorldMap()
+    end
+    mmElapsed = 10
+end
+
+ns.RegisterCallback("PLAYER_LOGIN", function()
+    InitWorldMapOverlay()
+    InitMinimapOverlay()
+    MapOverlay.ApplySettings()
+    if C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(2.5, function()
+            MapOverlay.ApplySettings()
+        end)
+    end
+end)
+
+ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+    if pendingCVarApply then
+        pendingCVarApply = false
+        pendingMinimapApply = false
+        MapOverlay.ApplyBlizzardIconReplacement()
+    elseif pendingMinimapApply then
+        pendingMinimapApply = false
+        ApplyBlizzardMinimapIcons(false)
+    end
+end)
+
+ns.RegisterCallback("QUESTDATA_UPDATED", function()
+    MapOverlay.InvalidateCache()
+    ApplyBlizzardMinimapIcons(false)
+    wmDirty = true
+    mmElapsed = 10
+end)
+
+ns.RegisterEvent("PLAYER_ENTERING_WORLD", function()
+    ApplyBlizzardMinimapIcons(true)
+    mmElapsed = 10
+end)
+
+ns.RegisterCallback("PIN_CHANGED", function()
+    MapOverlay.InvalidateCache()
+    wmDirty = true
+    mmElapsed = 10
+end)
