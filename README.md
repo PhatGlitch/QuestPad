@@ -99,7 +99,9 @@ QuestPad's GPS doesn't just know the map — it understands your quests:
    ```text
    World of Warcraft\_forever_\Interface\AddOns\QuestPad
    ```
-2. *(Strongly Recommended)* Install and enable **[QuestieDB](https://github.com/Questie/QuestieDB)** (or **[Questie](https://github.com/Questie/Questie)**) for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, and available `!` quest pickups. QuestPad queries `LibQuestieDB-1.0` strictly at runtime and does **not** bundle any QuestieDB files.
+2. *(Strongly Recommended — Database Only!)* Install standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, and available `!` quest pickups. **You do NOT need to install the full Questie addon** — QuestPad queries `QuestieDB` (`LibQuestieDB-1.0`) directly at runtime and never bundles any QuestieDB files:
+   - **CurseForge (Standalone QuestieDB):** [Download QuestieDB on CurseForge](https://www.curseforge.com/wow/addons/questiedb)
+   - **Direct Download (WoW: Forever ZIP):** [QuestieDB-1.1.7-Forever.zip](https://github.com/Questie/QuestieDB/releases/download/v1.1.7/QuestieDB-1.1.7-Forever.zip) *(or grab the newest `*-Forever.zip` from [QuestieDB Latest Releases](https://github.com/Questie/QuestieDB/releases/latest) — do **not** download GitHub's "Source code" archive)*
 3. Log in and **talk to any Flight Master once per continent** so QuestPad can sync your character's exact unlocked flight paths!
 
 ---
