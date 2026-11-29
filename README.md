@@ -95,10 +95,12 @@ QuestPad's GPS doesn't just know the map — it understands your quests:
 
 ## Installation
 
-1. Copy the **`QuestPad`** folder into your WoW AddOns directory:
-   ```text
-   World of Warcraft\_forever_\Interface\AddOns\QuestPad
-   ```
+1. **Download QuestPad (Ready-to-Extract ZIP):**
+   - **Direct Download:** [**QuestPad-v1.0.0.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.0.zip) *(or browse all versions on [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*
+   - Extract the ZIP straight into your WoW: Forever AddOns folder so the final path is:
+     ```text
+     World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc
+     ```
 2. *(Strongly Recommended — Database Only!)* Install standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** for exact mob/object spawn dots, multi-area branches, escort paths, patrol routes, and available `!` quest pickups. **You do NOT need to install the full Questie addon** — QuestPad queries `QuestieDB` (`LibQuestieDB-1.0`) directly at runtime and never bundles any QuestieDB files:
    - **CurseForge (Standalone QuestieDB):** [Download QuestieDB on CurseForge](https://www.curseforge.com/wow/addons/questiedb)
    - **Direct Download (WoW: Forever ZIP):** [QuestieDB-1.1.7-Forever.zip](https://github.com/Questie/QuestieDB/releases/download/v1.1.7/QuestieDB-1.1.7-Forever.zip) *(or grab the newest `*-Forever.zip` from [QuestieDB Latest Releases](https://github.com/Questie/QuestieDB/releases/latest) — do **not** download GitHub's "Source code" archive)*
