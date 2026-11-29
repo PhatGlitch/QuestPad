@@ -748,7 +748,7 @@ ns.DEFAULT_DB = {
         showPatrols = true,
         replaceBlizzardIcons = true,
         revealFog = true,
-        fogRevealAlpha = 0.62,
+        fogRevealAlpha = 0.40,
         fogTint = true,
         autoDungeonMap = true,
         iconScale = 1.0,
@@ -758,7 +758,9 @@ ns.DEFAULT_DB = {
         mode = "SAFE", -- "SAFE" (Safest / Common-Sense) or "FAST" (Shortest / Fastest)
         showMinimapLine = true,
         showWorldMapLine = true,
+        lineAlpha = 0.70, -- Slightly transparent by default (0.20..1.00)
         onlyKnownFlights = true,
+        useClassTeleports = true, -- Mage Teleports & Druid Teleport: Moonglade (checks spell known + reagent)
     },
     hub = {
         alpha = 0.96,
@@ -866,6 +868,12 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
                 ns.db.coexist.hideQuestieTracker = true
                 ns.db.coexist.hideBlizzardTracker = true
                 ns.db.layoutVersion = 3
+            end
+            if prevLayout < 4 then
+                if ns.db.map and math.abs((ns.db.map.fogRevealAlpha or 0.62) - 0.62) < 0.01 then
+                    ns.db.map.fogRevealAlpha = 0.40
+                end
+                ns.db.layoutVersion = 4
             end
             ns.FireCallback("ADDON_READY")
         end
@@ -1226,7 +1234,7 @@ SlashCmdList["QUESTPAD"] = function(msg)
         if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
         ns.Print(string.format("Transparent Map Fog: %s  (|cff4fd1ff%d%% visibility|r)",
             ns.db.map.revealFog and "|cff00ff96ON|r" or "|cffff5555OFF|r",
-            math.floor((ns.db.map.fogRevealAlpha or 0.62) * 100 + 0.5)))
+            math.floor((ns.db.map.fogRevealAlpha or 0.40) * 100 + 0.5)))
     elseif cmd == "dungeon" or cmd == "dungeons" or cmd == "dung" or cmd == "dmap" then
         local query = arg
         if arg and arg2 and arg2 ~= "" then
@@ -1237,12 +1245,22 @@ SlashCmdList["QUESTPAD"] = function(msg)
         end
     elseif cmd == "gps" or cmd == "nav" or cmd == "route" then
         local sub = string.lower(tostring(arg or ""))
+        local pct = tonumber(arg2) or tonumber(arg)
         if sub == "safe" or sub == "safest" or sub == "common" then
             ns.db.gps.enabled = true
             if ns.NavRouter and ns.NavRouter.SetMode then ns.NavRouter.SetMode("SAFE") end
         elseif sub == "fast" or sub == "fastest" or sub == "short" or sub == "shortest" then
             ns.db.gps.enabled = true
             if ns.NavRouter and ns.NavRouter.SetMode then ns.NavRouter.SetMode("FAST") end
+        elseif (sub == "alpha" or sub == "opacity" or tonumber(arg)) and pct then
+            if pct > 1 then pct = pct / 100.0 end
+            ns.db.gps.lineAlpha = ns.Clamp(pct, 0.20, 1.00)
+            ns.Print(string.format("GPS Navigation Line Opacity: |cff00ff96%d%%|r",
+                math.floor(ns.db.gps.lineAlpha * 100 + 0.5)))
+        elseif sub == "flights" or sub == "fp" or sub == "taxi" then
+            if ns.NavRouter and ns.NavRouter.PrintKnownFlights then
+                ns.NavRouter.PrintKnownFlights()
+            end
         elseif sub == "on" then
             ns.db.gps.enabled = true
             if ns.NavRouter and ns.NavRouter.Invalidate then ns.NavRouter.Invalidate() end

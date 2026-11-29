@@ -17,6 +17,8 @@ local TEX_AREA_CLOUD    = ICON_BASE .. "map_area_cloud.tga"
 local TEX_BADGE_DUNGEON = ICON_BASE .. "map_badge_dungeon.tga"
 local TEX_BADGE_PVP     = ICON_BASE .. "map_badge_pvp.tga"
 local TEX_BADGE_CAVE    = ICON_BASE .. "map_badge_cave.tga"
+local TEX_NAV_LINE      = ICON_BASE .. "nav_line.tga"
+local TEX_NAV_JOINT     = ICON_BASE .. "nav_joint.tga"
 local TEX_DOT           = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 
 -- Standard WoW Minimap yard radii per zoom level (0 = zoomed out .. 5 = zoomed in)
@@ -1157,8 +1159,12 @@ local wmSpawnPool = {}
 local wmAreaPool = {}
 local wmLinePool = {}
 local wmDotPool = {}
+local wmGpsBgLinePool = {}
+local wmGpsLinePool = {}
+local wmGpsDotPool = {}
 local wmLastMapId = nil
 local wmLastScale = nil
+local wmLastRouteRev = -1
 local wmDirty = true
 local wmHooked = false
 
@@ -1460,12 +1466,189 @@ local function AcquireWMDot(idx)
     return dot
 end
 
+local function AcquireWMGpsBgLine(idx)
+    local line = wmGpsBgLinePool[idx]
+    if line then return line end
+    line = wmOverlay:CreateLine(nil, "OVERLAY", nil, 1)
+    line:SetTexture(TEX_NAV_LINE)
+    line:SetTexCoord(0, 1, 0, 1)
+    wmGpsBgLinePool[idx] = line
+    return line
+end
+
+local function AcquireWMGpsLine(idx)
+    local line = wmGpsLinePool[idx]
+    if line then return line end
+    line = wmOverlay:CreateLine(nil, "OVERLAY", nil, 2)
+    line:SetTexture(TEX_NAV_LINE)
+    line:SetTexCoord(0, 1, 0, 1)
+    wmGpsLinePool[idx] = line
+    return line
+end
+
+local function AcquireWMGpsDot(idx)
+    local dot = wmGpsDotPool[idx]
+    if dot then return dot end
+    dot = wmOverlay:CreateTexture(nil, "OVERLAY", nil, 3)
+    dot:SetTexture(TEX_NAV_JOINT)
+    wmGpsDotPool[idx] = dot
+    return dot
+end
+
+local function HideWorldMapGPS()
+    for i = 1, #wmGpsBgLinePool do wmGpsBgLinePool[i]:Hide() end
+    for i = 1, #wmGpsLinePool do wmGpsLinePool[i]:Hide() end
+    for i = 1, #wmGpsDotPool do wmGpsDotPool[i]:Hide() end
+end
+
 local function HideAllWorldMapElements()
     for i = 1, #wmPinPool do wmPinPool[i]:Hide() end
     for i = 1, #wmSpawnPool do wmSpawnPool[i]:Hide() end
     for i = 1, #wmAreaPool do wmAreaPool[i]:Hide() end
     for i = 1, #wmLinePool do wmLinePool[i]:Hide() end
     for i = 1, #wmDotPool do wmDotPool[i]:Hide() end
+    HideWorldMapGPS()
+end
+
+-- Smoothly blends the GPS road ribbon into QuestPad's Cave / Dungeon / PvP / Indoor accent colors!
+-- Matches QuestData.lua tags: Cave (#ffbe44), Dungeon/Raid (#b49bff), PvP (#ff6666), Indoors (#4fd1ff)
+local function BlendGpsLocationColor(r, g, b, locKind, blend)
+    if not locKind or not blend or blend <= 0.01 then
+        return r, g, b
+    end
+    local t = ns.Clamp(blend, 0.0, 1.0)
+    local tr, tg, tb
+    if locKind == "CAVE" then
+        tr, tg, tb = 1.00, 0.68, 0.20 -- Warm Cave Amber (matches |cffffbe44 [Cave])
+    elseif locKind == "DUNGEON" then
+        tr, tg, tb = 0.71, 0.56, 1.00 -- Arcane Dungeon Purple (matches |cffb49bff [Dungeon])
+    elseif locKind == "PVP" then
+        tr, tg, tb = 1.00, 0.40, 0.40 -- PvP Crimson (matches |cffff6666 [PvP])
+    elseif locKind == "INDOORS" then
+        tr, tg, tb = 0.35, 0.82, 1.00 -- Indoor Exit Sky-Cyan (matches |cff4fd1ff Exit Outside)
+    else
+        return r, g, b
+    end
+    return r + (tr - r) * t, g + (tg - g) * t, b + (tb - b) * t
+end
+
+-- Lightweight dedicated GPS route overlay updater (runs on full map refresh AND smoothly at ~3 Hz while walking!)
+local function RefreshWorldMapGPS(canvas, mapId, cScale)
+    if not wmOverlay or not canvas or not mapId then
+        HideWorldMapGPS()
+        return
+    end
+    local cfg = ns.db and ns.db.map
+    if not cfg or not cfg.enabled or not cfg.showWorldMap then
+        HideWorldMapGPS()
+        return
+    end
+    if not (ns.NavRouter and ns.NavRouter.GetWorldMapSegments)
+        or (ns.db and ns.db.gps and (ns.db.gps.enabled == false or ns.db.gps.showWorldMapLine == false)) then
+        HideWorldMapGPS()
+        return
+    end
+
+    local w, h = canvas:GetWidth(), canvas:GetHeight()
+    if not (w and h and w > 10 and h > 10) then
+        HideWorldMapGPS()
+        return
+    end
+    cScale = (type(cScale) == "number" and cScale > 0.1) and cScale or 1.0
+    if ns.NavRouter.GetRouteRevision then
+        wmLastRouteRev = ns.NavRouter.GetRouteRevision()
+    end
+
+    local gpsSegs, gpsMode, gpsStops = ns.NavRouter.GetWorldMapSegments(mapId)
+    local lineAlpha = ns.Clamp((ns.db and ns.db.gps and ns.db.gps.lineAlpha) or 0.70, 0.20, 1.00)
+    local gIdx = 0
+    local gdIdx = 0
+    if gpsSegs and #gpsSegs > 0 then
+        -- Slightly wider thickness accounts for the smooth anti-aliased feathered edge in nav_line.tga
+        local gpsThick = math.max(3.6, 5.2 / cScale)
+        local bgThick = gpsThick + math.max(2.2, 3.0 / cScale)
+        local bgAlpha = 0.62 * lineAlpha * lineAlpha
+        for si = 1, #gpsSegs do
+            if gIdx < 560 then
+                local seg = gpsSegs[si]
+                local gr, gg, gb, ga
+                if seg.kind == "FLIGHT" then
+                    gr, gg, gb, ga = 0.35, 0.85, 1.00, 0.94
+                elseif seg.kind == "BOAT" then
+                    gr, gg, gb, ga = 0.20, 0.74, 1.00, 0.94
+                elseif seg.kind == "ZEPPELIN" then
+                    gr, gg, gb, ga = 1.00, 0.56, 0.28, 0.95
+                elseif seg.kind == "TRAM" or seg.kind == "PORTAL" then
+                    gr, gg, gb, ga = 0.78, 0.52, 1.00, 0.95
+                elseif gpsMode == "FAST" then
+                    gr, gg, gb, ga = 1.00, 0.86, 0.20, 0.98
+                    gr, gg, gb = BlendGpsLocationColor(gr, gg, gb, seg.locKind, seg.locBlend)
+                else
+                    gr, gg, gb, ga = 0.08, 0.98, 0.68, 0.98
+                    gr, gg, gb = BlendGpsLocationColor(gr, gg, gb, seg.locKind, seg.locBlend)
+                end
+                local sx, sy = seg.x1 * w, -seg.y1 * h
+                local ex, ey = seg.x2 * w, -seg.y2 * h
+                -- Tiny 0.85px tangent extension closes hairline V-cracks cleanly at curved bends
+                local sdx, sdy = ex - sx, ey - sy
+                local slen = math.sqrt(sdx * sdx + sdy * sdy)
+                if slen > 0.5 then
+                    local ox, oy = (sdx / slen) * 0.85, (sdy / slen) * 0.85
+                    sx, sy = sx - ox, sy - oy
+                    ex, ey = ex + ox, ey + oy
+                end
+                gIdx = gIdx + 1
+                local segThick = seg.isBranch and (gpsThick * 0.72) or gpsThick
+                local segBgThick = seg.isBranch and (bgThick * 0.76) or bgThick
+                local segBgA = seg.isBranch and (bgAlpha * 0.45) or bgAlpha
+                local segLineA = seg.isBranch and (ga * lineAlpha * 0.56) or (ga * lineAlpha)
+
+                local bg = AcquireWMGpsBgLine(gIdx)
+                bg:SetVertexColor(0.03, 0.06, 0.09, segBgA)
+                bg:SetThickness(segBgThick)
+                bg:SetStartPoint("TOPLEFT", canvas, sx, sy)
+                bg:SetEndPoint("TOPLEFT", canvas, ex, ey)
+                bg:Show()
+
+                local line = AcquireWMGpsLine(gIdx)
+                line:SetVertexColor(gr, gg, gb, segLineA)
+                line:SetThickness(segThick)
+                line:SetStartPoint("TOPLEFT", canvas, sx, sy)
+                line:SetEndPoint("TOPLEFT", canvas, ex, ey)
+                line:Show()
+            end
+        end
+    end
+
+    if gpsStops and #gpsStops > 0 then
+        local invScale = 1.0 / math.pow(cScale, 0.72)
+        local stopSz = math.max(7.5, 10.5 * invScale)
+        local stopAlpha = ns.Clamp(lineAlpha + 0.14, 0.35, 1.00)
+        for ti = 1, #gpsStops do
+            if gdIdx < 24 then
+                local st = gpsStops[ti]
+                local sr, sg, sb = 0.35, 0.85, 1.00
+                if st.kind == "ZEPPELIN" then
+                    sr, sg, sb = 1.00, 0.56, 0.28
+                elseif st.kind == "TRAM" or st.kind == "PORTAL" then
+                    sr, sg, sb = 0.78, 0.52, 1.00
+                elseif st.kind == "BOAT" then
+                    sr, sg, sb = 0.20, 0.74, 1.00
+                end
+                gdIdx = gdIdx + 1
+                local dot = AcquireWMGpsDot(gdIdx)
+                dot:SetSize(stopSz, stopSz)
+                dot:SetVertexColor(sr, sg, sb, stopAlpha)
+                dot:ClearAllPoints()
+                dot:SetPoint("CENTER", canvas, "TOPLEFT", st.x * w, -st.y * h)
+                dot:Show()
+            end
+        end
+    end
+
+    for i = gIdx + 1, #wmGpsBgLinePool do wmGpsBgLinePool[i]:Hide() end
+    for i = gIdx + 1, #wmGpsLinePool do wmGpsLinePool[i]:Hide() end
+    for i = gdIdx + 1, #wmGpsDotPool do wmGpsDotPool[i]:Hide() end
 end
 
 local function RefreshWorldMap()
@@ -1596,38 +1779,7 @@ local function RefreshWorldMap()
     end
 
     -- 2b) Active GPS Navigation Route Line (World Map — Roads, Flights, Boats, Zeppelins, Tram)
-    if ns.NavRouter and ns.NavRouter.GetWorldMapSegments and (not (ns.db and ns.db.gps and ns.db.gps.showWorldMapLine == false)) then
-        local gpsSegs, gpsMode = ns.NavRouter.GetWorldMapSegments(uiMapId)
-        if gpsSegs and #gpsSegs > 0 then
-            local gpsThick = math.max(2.0, 3.6 / cScale)
-            for si = 1, #gpsSegs do
-                if lIdx < 520 then
-                    local seg = gpsSegs[si]
-                    local gr, gg, gb, ga
-                    if seg.kind == "FLIGHT" then
-                        gr, gg, gb, ga = 0.35, 0.82, 1.00, 0.90
-                    elseif seg.kind == "BOAT" then
-                        gr, gg, gb, ga = 0.20, 0.72, 1.00, 0.90
-                    elseif seg.kind == "ZEPPELIN" then
-                        gr, gg, gb, ga = 1.00, 0.56, 0.28, 0.92
-                    elseif seg.kind == "TRAM" or seg.kind == "PORTAL" then
-                        gr, gg, gb, ga = 0.78, 0.52, 1.00, 0.92
-                    elseif gpsMode == "FAST" then
-                        gr, gg, gb, ga = 1.00, 0.84, 0.22, 0.95
-                    else
-                        gr, gg, gb, ga = 0.08, 0.96, 0.68, 0.95
-                    end
-                    lIdx = lIdx + 1
-                    local line = AcquireWMLine(lIdx)
-                    line:SetColorTexture(gr, gg, gb, ga)
-                    line:SetThickness(gpsThick)
-                    line:SetStartPoint("TOPLEFT", canvas, seg.x1 * w, -seg.y1 * h)
-                    line:SetEndPoint("TOPLEFT", canvas, seg.x2 * w, -seg.y2 * h)
-                    line:Show()
-                end
-            end
-        end
-    end
+    RefreshWorldMapGPS(canvas, mapId, cScale)
     for i = lIdx + 1, #wmLinePool do wmLinePool[i]:Hide() end
     for i = dIdx + 1, #wmDotPool do wmDotPool[i]:Hide() end
 
@@ -1681,6 +1833,7 @@ local function InitWorldMapOverlay()
     ov:EnableMouse(false)
 
     local blizzPinSweepElapsed = 0
+    local wmGpsElapsed = 0
     local gamepadHoverBtn = nil
     local gamepadHoverPoll = 0
     local mapPinBtnArmed = true
@@ -1924,12 +2077,20 @@ local function InitWorldMapOverlay()
         if wmDirty or curMap ~= wmLastMapId or not wmLastScale or math.abs(curScale - wmLastScale) > 0.04 then
             RefreshWorldMap()
             blizzPinSweepElapsed = 0
+            wmGpsElapsed = 0
         else
             -- Lightweight 0.25s sweep while World Map is open so Blizzard's async QuestOffer/POI refreshes never peek out
             blizzPinSweepElapsed = blizzPinSweepElapsed + (elapsed or 0)
             if blizzPinSweepElapsed >= 0.25 then
                 blizzPinSweepElapsed = 0
                 ApplyBlizzardWorldMapPins()
+            end
+            -- Lightweight live World Map GPS route refresh when route changes or player moves (~3 Hz)
+            wmGpsElapsed = wmGpsElapsed + (elapsed or 0)
+            local curRev = (ns.NavRouter and ns.NavRouter.GetRouteRevision) and ns.NavRouter.GetRouteRevision() or -1
+            if curRev ~= wmLastRouteRev or wmGpsElapsed >= 0.35 then
+                wmGpsElapsed = 0
+                RefreshWorldMapGPS(WorldMapFrame:GetCanvas(), curMap, curScale)
             end
         end
 
@@ -2001,6 +2162,8 @@ local mmPinPool = {}
 local mmSpawnPool = {}
 local mmAreaPool = {}
 local mmLinePool = {}
+local mmGpsBgLinePool = {}
+local mmGpsLinePool = {}
 local mmElapsed = 0
 
 local function ApplyMinimapMask(region)
@@ -2131,11 +2294,33 @@ local function AcquireMMLine(idx)
     return line
 end
 
+local function AcquireMMGpsBgLine(idx)
+    local line = mmGpsBgLinePool[idx]
+    if line then return line end
+    line = mmOverlay:CreateLine(nil, "ARTWORK", nil, 2)
+    line:SetTexture(TEX_NAV_LINE)
+    line:SetTexCoord(0, 1, 0, 1)
+    mmGpsBgLinePool[idx] = line
+    return line
+end
+
+local function AcquireMMGpsLine(idx)
+    local line = mmGpsLinePool[idx]
+    if line then return line end
+    line = mmOverlay:CreateLine(nil, "ARTWORK", nil, 3)
+    line:SetTexture(TEX_NAV_LINE)
+    line:SetTexCoord(0, 1, 0, 1)
+    mmGpsLinePool[idx] = line
+    return line
+end
+
 local function HideAllMinimapElements()
     for i = 1, #mmPinPool do mmPinPool[i]:Hide() end
     for i = 1, #mmSpawnPool do mmSpawnPool[i]:Hide() end
     for i = 1, #mmAreaPool do mmAreaPool[i]:Hide() end
     for i = 1, #mmLinePool do mmLinePool[i]:Hide() end
+    for i = 1, #mmGpsBgLinePool do mmGpsBgLinePool[i]:Hide() end
+    for i = 1, #mmGpsLinePool do mmGpsLinePool[i]:Hide() end
 end
 
 -- Exact analytical segment-vs-circle clipper (WoW Line widgets do not respect MaskTexture!)
@@ -2308,37 +2493,76 @@ local function UpdateMinimap(elapsed)
         end
     end
 
-    -- 2b) Active GPS Navigation Line on Minimap (mathematically clipped inside circular rim!)
+    for i = lIdx + 1, #mmLinePool do mmLinePool[i]:Hide() end
+
+    -- 2b) Active Anti-Aliased GPS Navigation Ribbon on Minimap (mathematically clipped inside circular rim!)
+    local mgIdx = 0
     if ns.NavRouter and ns.NavRouter.GetMinimapPolyline and (not (ns.db and ns.db.gps and ns.db.gps.showMinimapLine == false)) then
-        local gpsPts, _, _, _, gpsMode = ns.NavRouter.GetMinimapPolyline(playerPos)
+        local gpsPts, _, _, _, gpsMode, branchPolys = ns.NavRouter.GetMinimapPolyline(playerPos)
         if gpsPts and #gpsPts >= 2 then
             local clipR = math.min(halfW, halfH) * 0.94
-            local gr, gg, gb, ga
+            local lineAlpha = ns.Clamp((ns.db and ns.db.gps and ns.db.gps.lineAlpha) or 0.70, 0.20, 1.00)
+            local bgAlpha = 0.54 * lineAlpha * lineAlpha
+            local baseR, baseG, baseB, baseA
             if gpsMode == "FAST" then
-                gr, gg, gb, ga = 1.00, 0.84, 0.22, 0.95
+                baseR, baseG, baseB, baseA = 1.00, 0.86, 0.20, 0.96 * lineAlpha
             else
-                gr, gg, gb, ga = 0.08, 0.96, 0.68, 0.95
+                baseR, baseG, baseB, baseA = 0.08, 0.98, 0.68, 0.96 * lineAlpha
             end
-            for p = 1, #gpsPts - 1 do
-                if lIdx < 200 then
-                    local p1, p2 = gpsPts[p], gpsPts[p + 1]
-                    local x1, y1 = ProjectToMinimap(playerPos, p1.x, p1.y, scaleX, scaleY, sinF, cosF)
-                    local x2, y2 = ProjectToMinimap(playerPos, p2.x, p2.y, scaleX, scaleY, sinF, cosF)
-                    local cx1, cy1, cx2, cy2 = ClipSegmentToCircle(x1, y1, x2, y2, clipR)
-                    if cx1 then
-                        lIdx = lIdx + 1
-                        local line = AcquireMMLine(lIdx)
-                        line:SetColorTexture(gr, gg, gb, ga)
-                        line:SetThickness(3.0)
-                        line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
-                        line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
-                        line:Show()
+
+            local function DrawMMGpsPolyline(poly, isBranch)
+                local thick = isBranch and 3.3 or 4.4
+                local bgThick = isBranch and 4.8 or 6.4
+                local bA = isBranch and (bgAlpha * 0.45) or bgAlpha
+                local lA = isBranch and (baseA * 0.56) or baseA
+                for p = 1, #poly - 1 do
+                    if mgIdx < 240 then
+                        local p1, p2 = poly[p], poly[p + 1]
+                        local x1, y1 = ProjectToMinimap(playerPos, p1.x, p1.y, scaleX, scaleY, sinF, cosF)
+                        local x2, y2 = ProjectToMinimap(playerPos, p2.x, p2.y, scaleX, scaleY, sinF, cosF)
+                        local cx1, cy1, cx2, cy2 = ClipSegmentToCircle(x1, y1, x2, y2, clipR)
+                        if cx1 then
+                            -- Tiny 0.85px tangent extension closes hairline V-cracks cleanly at curved bends
+                            local sdx, sdy = cx2 - cx1, cy2 - cy1
+                            local slen = math.sqrt(sdx * sdx + sdy * sdy)
+                            if slen > 0.5 then
+                                local ox, oy = (sdx / slen) * 0.85, (sdy / slen) * 0.85
+                                cx1, cy1 = cx1 - ox, cy1 - oy
+                                cx2, cy2 = cx2 + ox, cy2 + oy
+                            end
+                            local segLk = p2.locKind or p1.locKind
+                            local segLb = ((p1.locBlend or 0.0) + (p2.locBlend or 0.0)) * 0.5
+                            local gr, gg, gb = BlendGpsLocationColor(baseR, baseG, baseB, segLk, segLb)
+                            mgIdx = mgIdx + 1
+                            local bg = AcquireMMGpsBgLine(mgIdx)
+                            bg:SetVertexColor(0.03, 0.06, 0.09, bA)
+                            bg:SetThickness(bgThick)
+                            bg:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
+                            bg:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
+                            bg:Show()
+
+                            local line = AcquireMMGpsLine(mgIdx)
+                            line:SetVertexColor(gr, gg, gb, lA)
+                            line:SetThickness(thick)
+                            line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
+                            line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
+                            line:Show()
+                        end
                     end
                 end
             end
+
+            -- Draw softer alternate spawn-area branches first, then bright primary path on top!
+            if branchPolys then
+                for bi = 1, #branchPolys do
+                    DrawMMGpsPolyline(branchPolys[bi], true)
+                end
+            end
+            DrawMMGpsPolyline(gpsPts, false)
         end
     end
-    for i = lIdx + 1, #mmLinePool do mmLinePool[i]:Hide() end
+    for i = mgIdx + 1, #mmGpsBgLinePool do mmGpsBgLinePool[i]:Hide() end
+    for i = mgIdx + 1, #mmGpsLinePool do mmGpsLinePool[i]:Hide() end
 
     -- 3) Minimap Pins (Pinned target clamps cleanly to circular rim when far; hides redundant 'O' once inside exact spawn cloud!)
     local pIdx = 0
@@ -2471,6 +2695,173 @@ end)
 ns.RegisterEvent("PLAYER_ENTERING_WORLD", function()
     ApplyBlizzardMinimapIcons(true)
     mmElapsed = 10
+end)
+
+--------------------------------------------------------------------------------
+-- Flight Master Map (TaxiFrame / FlightMapFrame) Recommended Flight Highlight
+--------------------------------------------------------------------------------
+local taxiMarker = nil
+local taxiPulseT = 0
+
+local function EnsureTaxiMarker(parentFrame)
+    if not parentFrame then return nil end
+    if not taxiMarker then
+        local m = CreateFrame("Frame", "QuestPadTaxiHighlight", parentFrame)
+        m:SetSize(44, 44)
+        m:EnableMouse(false)
+
+        local ring = m:CreateTexture(nil, "OVERLAY", nil, 6)
+        ring:SetTexture(TEX_PINNED)
+        ring:SetPoint("CENTER", m, "CENTER", 0, 0)
+        ring:SetSize(36, 36)
+        m.ring = ring
+
+        local outer = m:CreateTexture(nil, "OVERLAY", nil, 5)
+        outer:SetTexture(TEX_PINNED)
+        outer:SetPoint("CENTER", m, "CENTER", 0, 0)
+        outer:SetSize(46, 46)
+        m.outer = outer
+
+        local pill = CreateFrame("Frame", nil, m, "BackdropTemplate")
+        pill:SetHeight(18)
+        pill:EnableMouse(false)
+        ns.ApplyBackdropStyle(pill, ns.BACKDROP_CLASSIC_CARD, 0.04, 0.07, 0.11, 0.94, 0.08, 0.98, 0.68, 0.95)
+        local lbl = pill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lbl:SetPoint("CENTER", pill, "CENTER", 0, 0)
+        pill.lbl = lbl
+        m.pill = pill
+
+        m:SetScript("OnUpdate", function(self, elapsed)
+            taxiPulseT = taxiPulseT + (elapsed or 0) * 4.5
+            local s = 0.5 + 0.5 * math.sin(taxiPulseT)
+            local rSz = 32 + s * 6
+            self.ring:SetSize(rSz, rSz)
+            self.outer:SetSize(42 + s * 10, 42 + s * 10)
+            self.outer:SetAlpha(0.55 - s * 0.30)
+        end)
+        m:Hide()
+        taxiMarker = m
+    end
+    if taxiMarker:GetParent() ~= parentFrame then
+        taxiMarker:SetParent(parentFrame)
+    end
+    taxiMarker:SetFrameStrata(parentFrame:GetFrameStrata() or "HIGH")
+    taxiMarker:SetFrameLevel((parentFrame:GetFrameLevel() or 20) + 40)
+    return taxiMarker
+end
+
+local function HideTaxiHighlight()
+    if taxiMarker then taxiMarker:Hide() end
+end
+
+local function UpdateTaxiFlightHighlight()
+    if not (ns.NavRouter and ns.NavRouter.GetRecommendedFlightDestination) then
+        HideTaxiHighlight()
+        return
+    end
+    local rec = ns.NavRouter.GetRecommendedFlightDestination()
+    if not rec or not rec.normToName or rec.normToName == "" then
+        HideTaxiHighlight()
+        return
+    end
+
+    local isFast = (rec.mode == "FAST")
+    local r, g, b = isFast and 1.00 or 0.08, isFast and 0.86 or 0.98, isFast and 0.20 or 0.68
+    local hex = isFast and "|cffffd100" or "|cff00ff96"
+    local pillText = string.format("%sGPS: Fly Here|r |cffc8d6e5(%s)|r", hex, rec.etaText or "")
+
+    local function PlaceMarker(parentFrame, anchorObj, offX, offY, flipBelow)
+        local m = EnsureTaxiMarker(parentFrame)
+        if not m then return end
+        m:ClearAllPoints()
+        if anchorObj then
+            m:SetPoint("CENTER", anchorObj, "CENTER", offX or 0, offY or 0)
+        else
+            m:SetPoint("BOTTOMLEFT", parentFrame, "BOTTOMLEFT", offX or 0, offY or 0)
+        end
+        m.ring:SetVertexColor(r, g, b, 1.0)
+        m.outer:SetVertexColor(r, g, b, 0.45)
+        ns.ApplyBackdropStyle(m.pill, ns.BACKDROP_CLASSIC_CARD, 0.04, 0.07, 0.11, 0.94, r, g, b, 0.95)
+        m.pill.lbl:SetText(pillText)
+        local textW = (m.pill.lbl.GetStringWidth and m.pill.lbl:GetStringWidth()) or 110
+        m.pill:SetWidth(math.max(96, math.floor(textW + 14)))
+        m.pill:ClearAllPoints()
+        if flipBelow then
+            m.pill:SetPoint("TOP", m, "BOTTOM", 0, 2)
+        else
+            m.pill:SetPoint("BOTTOM", m, "TOP", 0, -2)
+        end
+        m:Show()
+    end
+
+    -- 1) Classic / WoW: Forever TaxiFrame (TaxiButton1..N on TaxiRouteMap)
+    local taxiFrame = _G["TaxiFrame"]
+    if taxiFrame and taxiFrame:IsShown() and type(NumTaxiNodes) == "function" and type(TaxiNodeName) == "function" then
+        local mapTex = _G["TaxiRouteMap"] or taxiFrame
+        local okN, num = pcall(NumTaxiNodes)
+        num = okN and ns.SafeNumber(num, 0) or 0
+        for i = 1, num do
+            local okT, nType = pcall(TaxiNodeGetType, i)
+            local tStr = okT and ns.SafeString(nType, "NONE") or "NONE"
+            if tStr == "REACHABLE" then
+                local okName, rawName = pcall(TaxiNodeName, i)
+                local nm = okName and ns.NavRouter.NormTaxiName(ns.SafeString(rawName, "")) or ""
+                if nm == rec.normToName then
+                    local btn = _G["TaxiButton" .. i]
+                    local flipBelow = false
+                    if type(TaxiNodePosition) == "function" then
+                        local okP, _, ny = pcall(TaxiNodePosition, i)
+                        if okP and type(ny) == "number" and ny > 0.82 then flipBelow = true end
+                    end
+                    if btn and btn:IsShown() then
+                        PlaceMarker(taxiFrame, btn, 0, 0, flipBelow)
+                        return
+                    elseif type(TaxiNodePosition) == "function" and mapTex then
+                        local okP, nx, ny = pcall(TaxiNodePosition, i)
+                        if okP and type(nx) == "number" and type(ny) == "number" then
+                            local mw = mapTex:GetWidth() or 316
+                            local mh = mapTex:GetHeight() or 352
+                            PlaceMarker(taxiFrame, nil, nx * mw, ny * mh, ny > 0.82)
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2) Modern FlightMapFrame fallback (if client uses FlightMapFrame)
+    local fmf = _G["FlightMapFrame"]
+    if fmf and fmf:IsShown() and type(fmf.EnumeratePinsByTemplate) == "function" then
+        local canvas = (type(fmf.GetCanvas) == "function") and fmf:GetCanvas() or fmf
+        local okE, iter = pcall(fmf.EnumeratePinsByTemplate, fmf, "FlightMap_FlightPointPinTemplate")
+        if okE and iter then
+            for pin in iter do
+                local nd = pin and pin.taxiNodeData
+                if type(nd) == "table" then
+                    local nid = ns.SafeNumber(nd.nodeID, nil)
+                    local nm = ns.NavRouter.NormTaxiName(ns.SafeString(nd.name, ""))
+                    if (rec.toTaxi and nid == rec.toTaxi) or (nm ~= "" and nm == rec.normToName) then
+                        PlaceMarker(canvas, pin, 0, 0, false)
+                        return
+                    end
+                end
+            end
+        end
+    end
+
+    HideTaxiHighlight()
+end
+
+ns.RegisterEvent("TAXIMAP_OPENED", function()
+    UpdateTaxiFlightHighlight()
+    if C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(0.08, UpdateTaxiFlightHighlight)
+    end
+end)
+
+ns.RegisterEvent("TAXIMAP_CLOSED", function()
+    HideTaxiHighlight()
 end)
 
 ns.RegisterCallback("PIN_CHANGED", function()

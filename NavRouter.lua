@@ -18,8 +18,8 @@ local WALK_SPEED_M60    = 11.2
 local WALK_SPEED_M100   = 14.0
 local DIRECT_CUT_FAST   = 260.0   -- Fastest mode can cut straight off-road within 260 yd
 local DIRECT_CUT_SAFE   = 95.0    -- Safest mode prefers paved roads until within 95 yd
-local ROUTE_RECALC_SEC  = 2.2
-local OFF_PATH_RECALC   = 110.0
+local ROUTE_RECALC_SEC  = 1.0
+local OFF_PATH_RECALC   = 32.0
 
 local graphBuilt = false
 local nodeMap = {}       -- [idx] = continent (0 or 1)
@@ -34,24 +34,49 @@ local adjDist = {}       -- [idx] = { yardsOrSec, ... }
 local adjKind = {}       -- [idx] = { "ROAD"|"CONN"|"FLIGHT"|"BOAT"|"ZEPPELIN"|"TRAM"|"PORTAL", ... }
 local adjMeta = {}       -- [idx] = { extra table or nil, ... }
 local spatialBuckets = { [0] = {}, [1] = {} }
+local teleportGraphNodes = {}
 local totalNodes = 0
 
 local cachedRoute = nil
 local cachedKey = nil
 local cachedAt = 0
+local routeRevision = 0
+local mapBoundsCache = {}
 
 --------------------------------------------------------------------------------
 -- Safe Helpers & World Coordinate Conversions
 --------------------------------------------------------------------------------
+local cachedPlayerFaction = nil
+local cachedPlayerClass = nil
+
 local function GetPlayerFaction()
     if type(UnitFactionGroup) == "function" then
         local ok, fac = pcall(UnitFactionGroup, "player")
         if ok then
             local s = ns.SafeString(fac, "")
-            if s == "Alliance" or s == "Horde" then return s end
+            if s == "Alliance" or s == "Horde" then
+                cachedPlayerFaction = s
+                return s
+            end
         end
     end
-    return "Alliance"
+    return cachedPlayerFaction
+end
+
+local function GetPlayerClass()
+    if cachedPlayerClass then return cachedPlayerClass end
+    if type(UnitClass) == "function" then
+        local ok, _, engClass = pcall(UnitClass, "player")
+        if ok and type(engClass) == "string" and not ns.IsSecret(engClass) and engClass ~= "" then
+            cachedPlayerClass = string.upper(engClass)
+            return cachedPlayerClass
+        end
+    end
+    return nil
+end
+
+function NavRouter.GetPlayerFaction()
+    return GetPlayerFaction()
 end
 
 local function GetPlayerLevelSafe()
@@ -67,11 +92,13 @@ end
 
 local function EstimateWalkSpeed()
     if type(GetUnitSpeed) == "function" then
-        local ok, spd = pcall(GetUnitSpeed, "player")
+        local ok, curSpd, runSpd = pcall(GetUnitSpeed, "player")
         if ok then
-            local s = ns.SafeNumber(spd, 0)
-            if s >= 12.5 then return WALK_SPEED_M100 end
-            if s >= 9.5 then return WALK_SPEED_M60 end
+            -- 2nd return value (runSpd) reports exact live foot/buff/mount speed even while standing still!
+            local r = ns.SafeNumber(runSpd, 0)
+            if r >= 4.0 and r <= 30.0 then return r end
+            local c = ns.SafeNumber(curSpd, 0)
+            if c >= 4.0 and c <= 30.0 then return c end
         end
     end
     local lv = GetPlayerLevelSafe()
@@ -104,10 +131,15 @@ function NavRouter.SetMode(mode, silent)
     end
 end
 
+function NavRouter.GetRouteRevision()
+    return routeRevision
+end
+
 function NavRouter.Invalidate()
     cachedRoute = nil
     cachedKey = nil
     cachedAt = 0
+    routeRevision = routeRevision + 1
 end
 
 -- Convert (uiMapId, x 0..1 or 0..100, y 0..1 or 0..100) -> continentId (0 or 1), wx (north), wy (west)
@@ -132,14 +164,121 @@ function NavRouter.MapPosToWorld(uiMapId, mx, my)
     return nil
 end
 
+-- Compute direct 2x2 world->map affine bounds for a single zone map using GetWorldPosFromMapPos corners
+local function ComputeDirectMapBounds(uiMapId)
+    local c0, wx0, wy0 = NavRouter.MapPosToWorld(uiMapId, 0.0, 0.0)
+    local c1, wx10, wy10 = NavRouter.MapPosToWorld(uiMapId, 1.0, 0.0)
+    local c2, wx01, wy01 = NavRouter.MapPosToWorld(uiMapId, 0.0, 1.0)
+    if c0 and c1 == c0 and c2 == c0 then
+        local a = wx10 - wx0
+        local b = wx01 - wx0
+        local c = wy10 - wy0
+        local d = wy01 - wy0
+        local det = a * d - b * c
+        if math.abs(det) > 1e-4 then
+            local invDet = 1.0 / det
+            return {
+                contId = c0,
+                wx0 = wx0, wy0 = wy0,
+                offX = 0.0, offY = 0.0,
+                m11 = d * invDet,  m12 = -b * invDet,
+                m21 = -c * invDet, m22 = a * invDet,
+            }
+        end
+    end
+    return nil
+end
+
+-- Cache exact 2x2 world->map affine transform per (targetUiMapId, contId).
+-- Handles ALL zone maps, Continent maps (Eastern Kingdoms 1415, Kalimdor 1414), AND Azeroth World (947)!
+local ANCHOR_ZONES = { [0] = 1429, [1] = 1411 }       -- Elwynn Forest (EK), Durotar (Kalimdor)
+local CONTINENT_MAPS = { [0] = 1415, [1] = 1414 }     -- Eastern Kingdoms, Kalimdor
+
+local function GetMapAffineBounds(targetUiMapId, contId)
+    local key = tostring(targetUiMapId) .. ":" .. tostring(contId)
+    local cached = mapBoundsCache[key]
+    if cached ~= nil then
+        return cached or nil
+    end
+
+    -- 1) Direct zone/city map bounds
+    local direct = ComputeDirectMapBounds(targetUiMapId)
+    if direct then
+        if direct.contId == contId then
+            mapBoundsCache[key] = direct
+            return direct
+        end
+        mapBoundsCache[key] = false
+        return nil
+    end
+
+    -- 2) Zoomed-out Continent (1415 / 1414) or Azeroth World (947) via C_Map.GetMapRectOnMap!
+    local anchorZone = ANCHOR_ZONES[contId]
+    local parentCont = CONTINENT_MAPS[contId]
+    if anchorZone and C_Map and type(C_Map.GetMapRectOnMap) == "function" then
+        local zb = ComputeDirectMapBounds(anchorZone)
+        if zb and zb.contId == contId then
+            local minX, maxX, minY, maxY = nil, nil, nil, nil
+            -- Direct hop: Anchor Zone -> Continent (e.g. Elwynn 1429 -> Eastern Kingdoms 1415)
+            local ok1, a1, a2, b1, b2 = pcall(C_Map.GetMapRectOnMap, anchorZone, targetUiMapId)
+            if ok1 and type(a1) == "number" and type(a2) == "number" and type(b1) == "number" and type(b2) == "number"
+                and not ns.IsSecret(a1) and (a2 > a1) and (b2 > b1) then
+                minX, maxX, minY, maxY = a1, a2, b1, b2
+            elseif parentCont and parentCont ~= targetUiMapId then
+                -- Two-hop: Anchor Zone -> Continent -> World (e.g. Elwynn 1429 -> EK 1415 -> Azeroth 947)
+                local okA, z1, z2, y1, y2 = pcall(C_Map.GetMapRectOnMap, anchorZone, parentCont)
+                local okB, c1, c2, d1, d2 = pcall(C_Map.GetMapRectOnMap, parentCont, targetUiMapId)
+                if okA and okB and type(z1) == "number" and type(c1) == "number"
+                    and not ns.IsSecret(z1) and not ns.IsSecret(c1)
+                    and (z2 > z1) and (y2 > y1) and (c2 > c1) and (d2 > d1) then
+                    minX = c1 + z1 * (c2 - c1)
+                    maxX = c1 + z2 * (c2 - c1)
+                    minY = d1 + y1 * (d2 - d1)
+                    maxY = d1 + y2 * (d2 - d1)
+                end
+            end
+
+            if minX and maxX and minY and maxY then
+                local spanX = maxX - minX
+                local spanY = maxY - minY
+                local composed = {
+                    contId = contId,
+                    wx0 = zb.wx0, wy0 = zb.wy0,
+                    offX = minX, offY = minY,
+                    m11 = zb.m11 * spanX, m12 = zb.m12 * spanX,
+                    m21 = zb.m21 * spanY, m22 = zb.m22 * spanY,
+                }
+                mapBoundsCache[key] = composed
+                return composed
+            end
+        end
+    end
+
+    mapBoundsCache[key] = false
+    return nil
+end
+
 -- Convert (continentId, wx, wy) -> uiMapId normalized (x 0..1, y 0..1)
 function NavRouter.WorldToMapPos(contId, wx, wy, targetUiMapId)
     if not contId or not wx or not wy or not targetUiMapId then return nil end
+    local bounds = GetMapAffineBounds(targetUiMapId, contId)
+    if bounds then
+        local dx = wx - bounds.wx0
+        local dy = wy - bounds.wy0
+        return bounds.offX + bounds.m11 * dx + bounds.m12 * dy,
+               bounds.offY + bounds.m21 * dx + bounds.m22 * dy
+    end
     if C_Map and type(C_Map.GetMapPosFromWorldPos) == "function" and type(CreateVector2D) == "function" then
         local ok, _, mp = pcall(C_Map.GetMapPosFromWorldPos, contId, CreateVector2D(wx, wy), targetUiMapId)
-        if ok and mp then
-            local mx = ns.SafeNumber(mp.x, nil)
-            local my = ns.SafeNumber(mp.y, nil)
+        if ok and mp and not ns.IsSecret(mp) then
+            local mx, my
+            if type(mp.GetXY) == "function" then
+                mx, my = mp:GetXY()
+            else
+                mx, my = mp.x, mp.y
+            end
+            mx = ns.SafeNumber(mx, nil)
+            my = ns.SafeNumber(my, nil)
             if mx and my then
                 return mx, my
             end
@@ -170,9 +309,12 @@ end
 --------------------------------------------------------------------------------
 -- Per-Character Unlocked Flight Path Tracking
 --------------------------------------------------------------------------------
+local taxiTipShown = {}
+
 local function GetKnownTaxiSet()
     if not ns.charDb then return nil, 0 end
     ns.charDb.knownTaxiNodes = ns.charDb.knownTaxiNodes or {}
+    ns.charDb.taxiSyncedContinents = ns.charDb.taxiSyncedContinents or {}
     local count = 0
     for _ in pairs(ns.charDb.knownTaxiNodes) do
         count = count + 1
@@ -192,61 +334,396 @@ local function NormTaxiName(s)
     return clean
 end
 
+local function ContinentDisplayName(contId)
+    if contId == 0 then return "Eastern Kingdoms" end
+    if contId == 1 then return "Kalimdor" end
+    return "this continent"
+end
+
 local function SyncKnownTaxiNodesFromMap()
-    if type(NumTaxiNodes) ~= "function" or type(TaxiNodeName) ~= "function" or type(TaxiNodeGetType) ~= "function" then
-        return
-    end
     local T = ns.NavTransit
     if not (T and T.taxiNodes and ns.charDb) then return end
     ns.charDb.knownTaxiNodes = ns.charDb.knownTaxiNodes or {}
+    ns.charDb.taxiSyncedContinents = ns.charDb.taxiSyncedContinents or {}
 
-    local okN, num = pcall(NumTaxiNodes)
-    num = okN and ns.SafeNumber(num, 0) or 0
-    if num <= 0 then return end
-
-    local nameLookup = {}
+    local pCont = NavRouter.GetPlayerWorldPos()
     local pFac = GetPlayerFaction()
+    local nameLookup = {}
     for nodeId, info in pairs(T.taxiNodes) do
-        if not info.faction or info.faction == pFac then
+        if (not info.faction or info.faction == pFac) and (pCont == nil or info.map == pCont) then
             nameLookup[NormTaxiName(info.name)] = nodeId
         end
     end
 
-    local learned = 0
-    for i = 1, num do
-        local okT, nType = pcall(TaxiNodeGetType, i)
-        local tStr = okT and ns.SafeString(nType, "NONE") or "NONE"
-        if tStr == "CURRENT" or tStr == "REACHABLE" then
-            local okName, rawName = pcall(TaxiNodeName, i)
-            local nm = okName and NormTaxiName(ns.SafeString(rawName, "")) or ""
-            local matchedId = (nm ~= "") and nameLookup[nm] or nil
-            if matchedId and not ns.charDb.knownTaxiNodes[matchedId] then
-                ns.charDb.knownTaxiNodes[matchedId] = true
-                learned = learned + 1
+    local discovered = {}
+    local foundAny = false
+
+    -- 1) Classic universal API: NumTaxiNodes / TaxiNodeGetType / TaxiNodeName
+    if type(NumTaxiNodes) == "function" and type(TaxiNodeName) == "function" and type(TaxiNodeGetType) == "function" then
+        local okN, num = pcall(NumTaxiNodes)
+        num = okN and ns.SafeNumber(num, 0) or 0
+        for i = 1, num do
+            local okT, nType = pcall(TaxiNodeGetType, i)
+            local tStr = okT and ns.SafeString(nType, "NONE") or "NONE"
+            -- CURRENT, REACHABLE, and DISTANT are all unlocked flight masters on this continent!
+            if tStr == "CURRENT" or tStr == "REACHABLE" or tStr == "DISTANT" then
+                local okName, rawName = pcall(TaxiNodeName, i)
+                local nm = okName and NormTaxiName(ns.SafeString(rawName, "")) or ""
+                local matchedId = (nm ~= "") and nameLookup[nm] or nil
+                if matchedId then
+                    discovered[matchedId] = true
+                    foundAny = true
+                end
             end
         end
     end
-    if learned > 0 then
-        NavRouter.Invalidate()
+
+    -- 2) Modern C_TaxiMap API fallback / supplement (matches exact Blizzard nodeID!)
+    if C_TaxiMap and type(C_TaxiMap.GetAllTaxiNodes) == "function" then
+        local taxiMapId = (pCont == 0) and 1415 or ((pCont == 1) and 1414 or nil)
+        if not taxiMapId and C_Map and type(C_Map.GetBestMapForUnit) == "function" then
+            local okM, mid = pcall(C_Map.GetBestMapForUnit, "player")
+            if okM then taxiMapId = ns.SafeNumber(mid, nil) end
+        end
+        if taxiMapId then
+            local okL, list = pcall(C_TaxiMap.GetAllTaxiNodes, taxiMapId)
+            if okL and type(list) == "table" then
+                local stCur = (Enum and Enum.FlightPathState and Enum.FlightPathState.Current) or 0
+                local stReach = (Enum and Enum.FlightPathState and Enum.FlightPathState.Reachable) or 1
+                for i = 1, #list do
+                    local tn = list[i]
+                    if type(tn) == "table" then
+                        local st = ns.SafeNumber(tn.state, -1)
+                        if st == stCur or st == stReach then
+                            local nid = ns.SafeNumber(tn.nodeID, nil)
+                            if nid and T.taxiNodes[nid] then
+                                discovered[nid] = true
+                                foundAny = true
+                            else
+                                local nm = NormTaxiName(ns.SafeString(tn.name, ""))
+                                local mid = (nm ~= "") and nameLookup[nm] or nil
+                                if mid then
+                                    discovered[mid] = true
+                                    foundAny = true
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if not foundAny then return end
+
+    -- Replace this continent's known set accurately so we know BOTH unlocked AND locked nodes!
+    local prevContCount = 0
+    local newContCount = 0
+    if pCont == 0 or pCont == 1 then
+        for nid, info in pairs(T.taxiNodes) do
+            if info.map == pCont then
+                if ns.charDb.knownTaxiNodes[nid] then prevContCount = prevContCount + 1 end
+                if discovered[nid] then
+                    ns.charDb.knownTaxiNodes[nid] = true
+                    newContCount = newContCount + 1
+                else
+                    ns.charDb.knownTaxiNodes[nid] = nil
+                end
+            end
+        end
+        local firstSync = not ns.charDb.taxiSyncedContinents[pCont]
+        ns.charDb.taxiSyncedContinents[pCont] = true
+        if firstSync or newContCount ~= prevContCount then
+            ns.Print(string.format("Synced |cff00ff96%d|r unlocked Flight Master%s on |cff4fd1ff%s|r! GPS routes now match your unlocked flight paths.",
+                newContCount, (newContCount == 1) and "" or "s", ContinentDisplayName(pCont)))
+        end
+    else
+        for nid in pairs(discovered) do
+            ns.charDb.knownTaxiNodes[nid] = true
+            newContCount = newContCount + 1
+        end
+    end
+
+    NavRouter.Invalidate()
+    if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
+    if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end
+    if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+end
+
+local function DiscoverNearestFlightMaster()
+    local T = ns.NavTransit
+    if not (T and T.taxiNodes and ns.charDb) then return end
+    local pCont, px, py = NavRouter.GetPlayerWorldPos()
+    if not pCont or not px or not py then return end
+
+    local pFac = GetPlayerFaction()
+    local bestId, bestD, bestName = nil, 140.0, nil
+    for nid, info in pairs(T.taxiNodes) do
+        if info.map == pCont and (not info.faction or info.faction == pFac) then
+            local d = math.sqrt((px - info.x) ^ 2 + (py - info.y) ^ 2)
+            if d < bestD then
+                bestD = d
+                bestId = nid
+                bestName = info.name
+            end
+        end
+    end
+    if bestId then
+        ns.charDb.knownTaxiNodes = ns.charDb.knownTaxiNodes or {}
+        if not ns.charDb.knownTaxiNodes[bestId] then
+            ns.charDb.knownTaxiNodes[bestId] = true
+            ns.Print("GPS unlocked new Flight Master: |cff00ff96" .. tostring(bestName or "Unknown") .. "|r!")
+            NavRouter.Invalidate()
+            if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
+            if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end
+            if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        end
     end
 end
 
-local function IsTaxiNodeUsable(nodeId, nodeInfo, playerFaction, knownSet, knownCount)
+local function IsTaxiNodeUsable(nodeId, nodeInfo, playerFaction, knownSet)
     if not nodeInfo then return false end
-    if nodeInfo.faction and nodeInfo.faction ~= playerFaction then
-        return false
+    if nodeInfo.faction then
+        if not playerFaction or nodeInfo.faction ~= playerFaction then
+            return false
+        end
     end
     if nodeInfo.class then
-        local _, engClass = (type(UnitClass) == "function") and UnitClass("player") or nil, nil
-        if engClass and string.upper(engClass) ~= string.upper(nodeInfo.class) then
+        local engClass = GetPlayerClass()
+        if not engClass or engClass ~= string.upper(nodeInfo.class) then
             return false
         end
     end
     local onlyKnown = not (ns.db and ns.db.gps and ns.db.gps.onlyKnownFlights == false)
-    if onlyKnown and knownCount > 0 then
+    if onlyKnown then
         return (knownSet and knownSet[nodeId]) and true or false
     end
     return true
+end
+
+local function IsSpellReady(spellId, minLv, reagentItemId)
+    if not spellId then return false end
+    local playerLv = GetPlayerLevelSafe()
+    if minLv and playerLv < minLv then return false end
+
+    local known = false
+    if type(IsSpellKnown) == "function" then
+        local ok, k = pcall(IsSpellKnown, spellId)
+        known = ok and ns.SafeBool(k, false)
+    elseif type(IsPlayerSpell) == "function" then
+        local ok, k = pcall(IsPlayerSpell, spellId)
+        known = ok and ns.SafeBool(k, false)
+    end
+    if not known then return false end
+
+    if reagentItemId then
+        local cnt = 0
+        if C_Item and type(C_Item.GetItemCount) == "function" then
+            local okC, n = pcall(C_Item.GetItemCount, reagentItemId)
+            if okC then cnt = ns.SafeNumber(n, 0) end
+        elseif type(GetItemCount) == "function" then
+            local okC, n = pcall(GetItemCount, reagentItemId)
+            if okC then cnt = ns.SafeNumber(n, 0) end
+        end
+        if cnt < 1 then return false end
+    end
+
+    if C_Spell and type(C_Spell.GetSpellCooldown) == "function" then
+        local okCd, cd = pcall(C_Spell.GetSpellCooldown, spellId)
+        if okCd and type(cd) == "table" then
+            local startT = ns.SafeNumber(cd.startTime, 0)
+            local dur = ns.SafeNumber(cd.duration, 0)
+            if startT > 0 and dur > 5 then
+                local now = (type(GetTime) == "function") and GetTime() or 0
+                if (startT + dur - now) > 5 then return false end
+            end
+        end
+    elseif type(GetSpellCooldown) == "function" then
+        local okCd, startT, dur = pcall(GetSpellCooldown, spellId)
+        if okCd then
+            startT = ns.SafeNumber(startT, 0)
+            dur = ns.SafeNumber(dur, 0)
+            if startT > 0 and dur > 5 then
+                local now = (type(GetTime) == "function") and GetTime() or 0
+                if (startT + dur - now) > 5 then return false end
+            end
+        end
+    end
+
+    return true
+end
+
+local function IsItemReady(itemId)
+    if not itemId then return false end
+    local cnt = 0
+    if C_Item and type(C_Item.GetItemCount) == "function" then
+        local okC, n = pcall(C_Item.GetItemCount, itemId)
+        if okC then cnt = ns.SafeNumber(n, 0) end
+    elseif type(GetItemCount) == "function" then
+        local okC, n = pcall(GetItemCount, itemId)
+        if okC then cnt = ns.SafeNumber(n, 0) end
+    end
+    if cnt < 1 then return false end
+
+    local startT, dur = 0, 0
+    if C_Container and type(C_Container.GetItemCooldown) == "function" then
+        local okCd, s, d = pcall(C_Container.GetItemCooldown, itemId)
+        if okCd then startT = ns.SafeNumber(s, 0); dur = ns.SafeNumber(d, 0) end
+    elseif type(GetItemCooldown) == "function" then
+        local okCd, s, d = pcall(GetItemCooldown, itemId)
+        if okCd then startT = ns.SafeNumber(s, 0); dur = ns.SafeNumber(d, 0) end
+    end
+    if startT > 0 and dur > 5 then
+        local now = (type(GetTime) == "function") and GetTime() or 0
+        if (startT + dur - now) > 5 then return false end
+    end
+    return true
+end
+
+local function IsTeleportSpellUsable(tp, playerFaction, playerClass)
+    if not tp or not tp.spellId then return false end
+    if ns.db and ns.db.gps and ns.db.gps.useClassTeleports == false then return false end
+    if tp.class and (not playerClass or playerClass ~= tp.class) then return false end
+    if tp.faction and (not playerFaction or playerFaction ~= tp.faction) then return false end
+    return IsSpellReady(tp.spellId, tp.minLv, tp.reagent)
+end
+
+local function IsPartyPortalUsable(tp, playerFaction, playerClass)
+    if not tp or not tp.portalSpellId then return false end
+    if ns.db and ns.db.gps and ns.db.gps.useClassTeleports == false then return false end
+    if tp.class and (not playerClass or playerClass ~= tp.class) then return false end
+    if tp.faction and (not playerFaction or playerFaction ~= tp.faction) then return false end
+    return IsSpellReady(tp.portalSpellId, tp.portalMinLv, tp.portalReagent)
+end
+
+local function RecordCurrentBindLocation()
+    if type(GetBindLocation) ~= "function" or not ns.charDb then return end
+    local okB, bindName = pcall(GetBindLocation)
+    local raw = okB and ns.SafeString(bindName, "") or ""
+    if raw == "" then return end
+    local pCont, px, py = NavRouter.GetPlayerWorldPos()
+    if not (pCont and px and py) then return end
+    ns.charDb.bindCoords = ns.charDb.bindCoords or {}
+    ns.charDb.bindCoords[NormTaxiName(raw)] = { map = pCont, x = px, y = py, name = raw }
+end
+
+local function ResolveHearthstoneLocation()
+    if type(GetBindLocation) ~= "function" then return nil end
+    local okB, bindName = pcall(GetBindLocation)
+    local raw = okB and ns.SafeString(bindName, "") or ""
+    if raw == "" then return nil end
+    local norm = NormTaxiName(raw)
+    if norm == "" then return nil end
+
+    -- 1) Exact saved player bind coordinates (auto-recorded at any Innkeeper!)
+    if ns.charDb and ns.charDb.bindCoords and ns.charDb.bindCoords[norm] then
+        local bc = ns.charDb.bindCoords[norm]
+        if (bc.map == 0 or bc.map == 1) and bc.x and bc.y then
+            return bc.map, bc.x, bc.y, raw
+        end
+    end
+
+    local T = ns.NavTransit
+    if not T then return nil end
+
+    -- 2) Built-in Classic / Forever Inn table (exact Inn coordinates for towns & capital districts)
+    if T.inns then
+        local inn = T.inns[norm] or T.inns[string.lower(raw)]
+        if inn and (inn.map == 0 or inn.map == 1) then
+            return inn.map, inn.x, inn.y, raw
+        end
+    end
+
+    -- 3) Fallback match against Flight Master town names
+    local fac = GetPlayerFaction()
+    if T.taxiNodes then
+        for _, info in pairs(T.taxiNodes) do
+            if (info.map == 0 or info.map == 1) and (not info.faction or info.faction == fac) then
+                if NormTaxiName(info.name) == norm then
+                    return info.map, info.x, info.y, raw
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function GetReadyHearthMethod(playerClass)
+    if ns.db and ns.db.gps and ns.db.gps.useClassTeleports == false then return nil end
+    local hMap, hx, hy, hName = ResolveHearthstoneLocation()
+    if not hMap then return nil end
+    -- Prefer Shaman Astral Recall (15m CD, lv 30) when known & ready so Hearthstone is saved!
+    if playerClass == "SHAMAN" and IsSpellReady(556, 30, nil) then
+        return { kind = "ASTRAL", name = "Astral Recall", bindName = hName, map = hMap, x = hx, y = hy, sec = 16, minSave = 60 }
+    end
+    -- Standard Hearthstone (itemId 6948)
+    if IsItemReady(6948) then
+        return { kind = "HEARTH", name = "Hearthstone", bindName = hName, map = hMap, x = hx, y = hy, sec = 16, minSave = 75 }
+    end
+    return nil
+end
+
+function NavRouter.PrintKnownFlights()
+    local T = ns.NavTransit
+    if not (T and T.taxiNodes) then return end
+    local fac = GetPlayerFaction()
+    local cls = GetPlayerClass()
+    local lv = GetPlayerLevelSafe()
+    local facLbl = (fac == "Horde") and "|cffff5555Horde|r" or ((fac == "Alliance") and "|cff4fd1ffAlliance|r" or "|cffaaaaaaUnknown|r")
+    local transitDesc = (fac == "Horde")
+        and "Horde Wind Riders/Bats, Horde Zeppelins & Neutral Goblin Boats (Booty Bay/Ratchet, Steamwheedle/Riverglades)"
+        or ((fac == "Alliance")
+            and "Alliance Gryphons/Hippogryphs, Alliance & Neutral Boats, Deeprun Tram & Darnassus Portal"
+            or "Neutral Boats only (waiting for faction)")
+    ns.Print(string.format("GPS Profile: %s Lv%d %s — Transit: |cffc8d6e5%s|r", facLbl, lv, tostring(cls or ""), transitDesc))
+
+    local availTps = {}
+    for i = 1, #(T.teleports or {}) do
+        local tp = T.teleports[i]
+        if IsPartyPortalUsable(tp, fac, cls) then
+            availTps[#availTps + 1] = tp.portalName .. " (Party)"
+        elseif IsTeleportSpellUsable(tp, fac, cls) then
+            availTps[#availTps + 1] = tp.name
+        end
+    end
+    if #availTps > 0 then
+        ns.Print("  |cffd2a4ffReady Class Teleports (Alt Shortcuts):|r " .. table.concat(availTps, ", "))
+    end
+
+    local hMap, _, _, hName = ResolveHearthstoneLocation()
+    if hMap then
+        local hm = GetReadyHearthMethod(cls)
+        local st = hm and ("|cff00ff96Ready (" .. hm.name .. ")|r") or "|cff8899aaOn Cooldown|r"
+        ns.Print("  |cffffd448Hearthstone Home:|r " .. tostring(hName) .. " — " .. st)
+    elseif type(GetBindLocation) == "function" then
+        local okB, bn = pcall(GetBindLocation)
+        if okB and bn and bn ~= "" then
+            ns.Print("  |cffffd448Hearthstone Home:|r " .. tostring(bn) .. " (re-bind once at Innkeeper to record coords)")
+        end
+    end
+
+    local knownSet, count = GetKnownTaxiSet()
+    if count == 0 then
+        ns.Print("No Flight Masters synced yet for this character. Talk to any Flight Master once to auto-sync!")
+        return
+    end
+    local ek, kal = {}, {}
+    for nid in pairs(knownSet) do
+        local info = T.taxiNodes[nid]
+        if info and (not info.faction or info.faction == fac) then
+            local short = string.gsub(info.name or ("#" .. tostring(nid)), ",.*$", "")
+            if info.map == 0 then ek[#ek + 1] = short else kal[#kal + 1] = short end
+        end
+    end
+    table.sort(ek)
+    table.sort(kal)
+    ns.Print(string.format("Synced Flight Masters (|cff00ff96%d|r total):", #ek + #kal))
+    if #ek > 0 then
+        ns.Print("  |cff4fd1ffEastern Kingdoms (" .. #ek .. "):|r " .. table.concat(ek, ", "))
+    end
+    if #kal > 0 then
+        ns.Print("  |cff4fd1ffKalimdor (" .. #kal .. "):|r " .. table.concat(kal, ", "))
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -409,6 +886,18 @@ local function EnsureGraphBuilt()
     end
 
     -- 2) Add Flight Master Nodes & Connect to Nearest Road Nodes
+    -- Also tag nearby road nodes (<= 95 yd) around strictly single-faction towns so Safe mode avoids hostile guards!
+    local NEUTRAL_TOWNS = {
+        ["booty bay"] = true,
+        ["gadgetzan"] = true,
+        ["everlook"] = true,
+        ["cenarion hold"] = true,
+        ["light's hope chapel"] = true,
+        ["thorium point"] = true,
+        ["moonglade"] = true,
+        ["ratchet"] = true,
+        ["marshal's refuge"] = true,
+    }
     local taxiGraphId = {}
     for tid, tn in pairs(T.taxiNodes or {}) do
         if tn.map == 0 or tn.map == 1 then
@@ -418,6 +907,15 @@ local function EnsureGraphBuilt()
             for i = 1, #near do
                 AddDirectedEdge(gid, near[i].id, near[i].dist, "CONN", nil)
                 AddDirectedEdge(near[i].id, gid, near[i].dist, "CONN", nil)
+            end
+            if tn.faction and not NEUTRAL_TOWNS[NormTaxiName(tn.name)] then
+                nodeFaction[gid] = tn.faction
+                local guardNear = FindNearestRoadNodes(tn.map, tn.x, tn.y, 95, 8)
+                for i = 1, #guardNear do
+                    if not nodeFaction[guardNear[i].id] then
+                        nodeFaction[guardNear[i].id] = tn.faction
+                    end
+                end
             end
         end
     end
@@ -489,6 +987,19 @@ local function EnsureGraphBuilt()
                 name = p.name,
                 sec = p.sec or 15,
             })
+        end
+    end
+
+    -- 5) Add Class Teleport Landing Nodes (Mage Teleports & Druid Teleport: Moonglade)
+    for i = 1, #(T.teleports or {}) do
+        local tp = T.teleports[i]
+        if tp.map == 0 or tp.map == 1 then
+            local gid = AddNode(tp.map, tp.x, tp.y, "TELEPORT", i)
+            teleportGraphNodes[i] = gid
+            local near = FindNearestRoadNodes(tp.map, tp.x, tp.y, 600, 2)
+            for k = 1, #near do
+                AddDirectedEdge(gid, near[k].id, near[k].dist, "CONN", nil)
+            end
         end
     end
 
@@ -616,7 +1127,8 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         return math.sqrt(dx * dx + dy * dy) / 36.0
     end
 
-    -- Seed start road nodes
+    -- Seed start road nodes (primary route always stays universal / party-safe; personal teleports & Hearthstone
+    -- are evaluated separately as alternate shortcut suggestions so party members are never left behind!)
     for i = 1, #startNear do
         local nd = startNear[i].id
         local enterSec = (startNear[i].dist / walkSpeed) * offRoadMult
@@ -641,7 +1153,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         end
     end
 
-    local maxExpansions = 4800
+    local maxExpansions = 8500
     local expansions = 0
     local goalFound = false
 
@@ -689,10 +1201,10 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                         realSec = val / walkSpeed
                         local mult = (ek == "ROAD") and (isSafe and 0.85 or 1.0) or (isSafe and 1.15 or 1.05)
 
-                        -- Safety / Common-Sense modifiers!
+                        -- Safety / Common-Sense modifiers (avoid hostile capitals & enemy-guarded towns!)
                         local vFac = nodeFaction[v]
-                        if vFac and vFac ~= playerFac then
-                            mult = mult * (isSafe and 25.0 or 1.35)
+                        if vFac and playerFac and vFac ~= playerFac then
+                            mult = mult * (isSafe and 25.0 or 1.45)
                         end
                         if isSafe then
                             local vLv = nodeMinLv[v] or 1
@@ -704,22 +1216,22 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                     elseif ek == "FLIGHT" then
                         local fromInfo = T.taxiNodes[meta.fromTaxi]
                         local toInfo = T.taxiNodes[meta.toTaxi]
-                        if not IsTaxiNodeUsable(meta.fromTaxi, fromInfo, playerFac, knownSet, knownCount)
-                            or not IsTaxiNodeUsable(meta.toTaxi, toInfo, playerFac, knownSet, knownCount) then
+                        if not IsTaxiNodeUsable(meta.fromTaxi, fromInfo, playerFac, knownSet)
+                            or not IsTaxiNodeUsable(meta.toTaxi, toInfo, playerFac, knownSet) then
                             allowed = false
                         else
                             realSec = (val or 60) + 12
                             edgeCost = realSec * (isSafe and 0.80 or 1.0)
                         end
                     elseif ek == "BOAT" or ek == "ZEPPELIN" then
-                        if meta and meta.faction and meta.faction ~= playerFac then
+                        if meta and meta.faction and (not playerFac or meta.faction ~= playerFac) then
                             allowed = false
                         else
                             realSec = val or 120
                             edgeCost = realSec * (isSafe and 0.82 or 1.0)
                         end
                     elseif ek == "TRAM" or ek == "PORTAL" then
-                        if meta and meta.faction and meta.faction ~= playerFac then
+                        if meta and meta.faction and (not playerFac or meta.faction ~= playerFac) then
                             allowed = false
                         else
                             realSec = val or 15
@@ -783,8 +1295,60 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     local curWalk = nil
     local totalSec = 0
 
+    -- Smooth polygonal road bends into organic curves via Chaikin corner-cutting (pins exact start & end)
+    local function SmoothWalkPolyline(rawPts)
+        if not rawPts or #rawPts <= 2 then return rawPts end
+        local pts = rawPts
+        local passes = (#pts <= 90) and 2 or 1
+        for _ = 1, passes do
+            local out = { pts[1] }
+            local n = #pts
+            for k = 1, n - 1 do
+                local a = pts[k]
+                local b = pts[k + 1]
+                local dx = b.x - a.x
+                local dy = b.y - a.y
+                local dist2 = dx * dx + dy * dy
+                if k == 1 then
+                    -- Keep exact start; place gentle curve control point toward first bend
+                    if dist2 > 225 then
+                        out[#out + 1] = { x = a.x + dx * 0.72, y = a.y + dy * 0.72 }
+                    end
+                elseif k == n - 1 then
+                    -- Approach exact end smoothly from last bend
+                    if dist2 > 225 then
+                        out[#out + 1] = { x = a.x + dx * 0.28, y = a.y + dy * 0.28 }
+                    end
+                else
+                    if dist2 > 144 then
+                        out[#out + 1] = { x = a.x + dx * 0.25, y = a.y + dy * 0.25 }
+                        out[#out + 1] = { x = a.x + dx * 0.75, y = a.y + dy * 0.75 }
+                    else
+                        out[#out + 1] = { x = (a.x + b.x) * 0.5, y = (a.y + b.y) * 0.5 }
+                    end
+                end
+            end
+            out[#out + 1] = pts[n]
+            -- Prune tiny collinear micro-steps (< 6 yd) to keep segment counts lean
+            local clean = { out[1] }
+            for k = 2, #out - 1 do
+                local prev = clean[#clean]
+                local curP = out[k]
+                local dx = curP.x - prev.x
+                local dy = curP.y - prev.y
+                if (dx * dx + dy * dy) >= 36 then
+                    clean[#clean + 1] = curP
+                end
+            end
+            clean[#clean + 1] = out[#out]
+            pts = clean
+        end
+        return pts
+    end
+
     local function FlushWalk()
         if curWalk and #curWalk.points >= 2 then
+            curWalk.points = SmoothWalkPolyline(curWalk.points)
             legs[#legs + 1] = curWalk
         end
         curWalk = nil
@@ -828,6 +1392,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
             -- Merge consecutive flight hops into a single clean Flight leg!
             local prevLeg = legs[#legs]
             if prevLeg and prevLeg.kind == "FLIGHT" then
+                prevLeg.toTaxi = meta.toTaxi
                 prevLeg.toName = toTn and toTn.name or "Destination"
                 prevLeg.toX = toTn and toTn.x or nodeX[nd]
                 prevLeg.toY = toTn and toTn.y or nodeY[nd]
@@ -837,6 +1402,8 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                 legs[#legs + 1] = {
                     kind = "FLIGHT",
                     map = fromTn and fromTn.map or nodeMap[nd],
+                    fromTaxi = meta.fromTaxi,
+                    toTaxi = meta.toTaxi,
                     fromName = fromTn and fromTn.name or "Flight Master",
                     toName = toTn and toTn.name or "Destination",
                     fromX = fromTn and fromTn.x or 0,
@@ -866,7 +1433,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                 sec = step.sec or 120,
             }
             PushWalkPoint(nodeMap[nd], nodeX[nd], nodeY[nd], 0)
-        elseif ek == "TRAM" or ek == "PORTAL" then
+        elseif ek == "TRAM" or ek == "PORTAL" or ek == "TELEPORT" then
             FlushWalk()
             local prevNode = rev[i + 1] and rev[i + 1].node or nil
             local fx = (prevNode and prevNode > 0) and nodeX[prevNode] or startX
@@ -876,7 +1443,8 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                 kind = ek,
                 fromMap = fm,
                 toMap = nodeMap[nd],
-                name = (meta and meta.name) or (ek == "TRAM" and "Deeprun Tram" or "Portal"),
+                name = (meta and meta.name) or (ek == "TRAM" and "Deeprun Tram" or (ek == "TELEPORT" and "Teleport" or "Portal")),
+                spellId = meta and meta.spellId or nil,
                 fromX = fx,
                 fromY = fy,
                 toX = nodeX[nd],
@@ -919,11 +1487,19 @@ end
 
 local function FormatEta(sec)
     sec = math.max(0, math.floor((sec or 0) + 0.5))
+    if sec < 5 then
+        return "<5s"
+    end
     if sec < 60 then
         return sec .. "s"
     end
     local m = math.floor(sec / 60)
     local s = sec % 60
+    if m >= 60 then
+        local h = math.floor(m / 60)
+        m = m % 60
+        return string.format("%dh %dm", h, m)
+    end
     if s < 5 then
         return m .. "m"
     end
@@ -991,15 +1567,41 @@ local function BuildStepSummary(route, pCont, px, py)
     local minDistToRoute = 1e9
 
     -- First check if player already transitioned onto a later leg (e.g., landed from flight/boat/tram!)
+    -- Use exact point-to-segment distance so walking parallel or backwards away from an old off-road start
+    -- is measured accurately and triggers clean live re-routing onto the current road!
+    local bestSegIdx = 1
     for li = #route.legs, 1, -1 do
         local lg = route.legs[li]
         if lg.kind == "WALK" and lg.map == pCont and lg.points then
-            for pi = 1, #lg.points do
-                local d = math.sqrt((px - lg.points[pi].x) ^ 2 + (py - lg.points[pi].y) ^ 2)
+            local pts = lg.points
+            if #pts == 1 then
+                local d = math.sqrt((px - pts[1].x) ^ 2 + (py - pts[1].y) ^ 2)
                 if d < minDistToRoute then
                     minDistToRoute = d
                     activeLegIdx = li
-                    bestWalkPtIdx = math.min(#lg.points, pi + 1)
+                    bestWalkPtIdx = 1
+                    bestSegIdx = 1
+                end
+            else
+                for pi = 1, #pts - 1 do
+                    local ax, ay = pts[pi].x, pts[pi].y
+                    local bx, by = pts[pi + 1].x, pts[pi + 1].y
+                    local vx, vy = bx - ax, by - ay
+                    local len2 = vx * vx + vy * vy
+                    local t = 0
+                    if len2 > 1e-4 then
+                        t = ((px - ax) * vx + (py - ay) * vy) / len2
+                        if t < 0 then t = 0 elseif t > 1 then t = 1 end
+                    end
+                    local cx = ax + vx * t
+                    local cy = ay + vy * t
+                    local d = math.sqrt((px - cx) ^ 2 + (py - cy) ^ 2)
+                    if d < minDistToRoute then
+                        minDistToRoute = d
+                        activeLegIdx = li
+                        bestSegIdx = pi
+                        bestWalkPtIdx = math.min(#pts, pi + 1)
+                    end
                 end
             end
         elseif (lg.kind == "FLIGHT" or lg.kind == "BOAT" or lg.kind == "ZEPPELIN" or lg.kind == "TRAM" or lg.kind == "PORTAL") then
@@ -1017,18 +1619,20 @@ local function BuildStepSummary(route, pCont, px, py)
     local curLeg = route.legs[activeLegIdx]
     local nextLeg = route.legs[activeLegIdx + 1]
     local totalLegs = #route.legs
-    local stepPrefix = (totalLegs > 1) and string.format("Step %d/%d: ", activeLegIdx, totalLegs) or ""
-    local modeTag = (route.mode == "SAFE") and "|cff00ff96GPS Safe|r" or "|cffffd100GPS Fast|r"
+    local accentHex = (route.mode == "SAFE") and "|cff00ff96" or "|cffffd100"
+    local stepPrefix = (totalLegs > 1) and string.format("%s%d/%d|r ", accentHex, activeLegIdx, totalLegs) or (accentHex .. "»|r ")
 
     local steerX, steerY, steerMap = route.goalX, route.goalY, route.goalMap
     local stepText = ""
+    local liveSpeed = EstimateWalkSpeed()
+    local remainingSec = 0
 
     if curLeg.kind == "WALK" then
-        -- Advance past any waypoint within 28 yards
+        -- Advance past any smoothed curve waypoint within 16 yards
         while bestWalkPtIdx < #curLeg.points do
             local pt = curLeg.points[bestWalkPtIdx]
             local d = math.sqrt((px - pt.x) ^ 2 + (py - pt.y) ^ 2)
-            if d < 28 then
+            if d < 16 then
                 bestWalkPtIdx = bestWalkPtIdx + 1
             else
                 break
@@ -1044,6 +1648,7 @@ local function BuildStepSummary(route, pCont, px, py)
             local b = curLeg.points[pi + 1]
             remYd = remYd + math.sqrt((b.x - a.x) ^ 2 + (b.y - a.y) ^ 2)
         end
+        remainingSec = remYd / liveSpeed
 
         local dir = BearingToCardinal(aimPt.x - px, aimPt.y - py)
         local turnHint = ComputeTurnHint(curLeg.points, bestWalkPtIdx, px, py)
@@ -1051,55 +1656,104 @@ local function BuildStepSummary(route, pCont, px, py)
         if nextLeg then
             local nextAction = ""
             if nextLeg.kind == "FLIGHT" then
-                nextAction = "Fly to " .. ShortPlaceName(nextLeg.toName)
+                nextAction = "Fly " .. ShortPlaceName(nextLeg.toName)
             elseif nextLeg.kind == "BOAT" then
-                nextAction = "Board Boat to " .. ShortPlaceName(nextLeg.toName)
+                nextAction = "Boat " .. ShortPlaceName(nextLeg.toName)
             elseif nextLeg.kind == "ZEPPELIN" then
-                nextAction = "Board Zeppelin to " .. ShortPlaceName(nextLeg.toName)
+                nextAction = "Zep " .. ShortPlaceName(nextLeg.toName)
             elseif nextLeg.kind == "TRAM" then
-                nextAction = "Ride " .. (nextLeg.name or "Deeprun Tram")
+                nextAction = "Ride Tram"
             elseif nextLeg.kind == "PORTAL" then
-                nextAction = "Take " .. (nextLeg.name or "Portal")
+                nextAction = "Take Portal"
             end
             if remYd < 45 then
-                stepText = string.format("%s |cff4fd1ff%s%s|r", modeTag, stepPrefix, nextAction)
+                stepText = string.format("%s|cff4fd1ff%s|r", stepPrefix, nextAction)
             else
-                stepText = string.format("%s |cff4fd1ff%sHead %s (%s) -> %s|r",
-                    modeTag, stepPrefix, dir, ns.FormatYards(remYd), nextAction)
+                stepText = string.format("%s|cff4fd1ff%s %s > %s|r",
+                    stepPrefix, dir, ns.FormatYards(remYd), nextAction)
             end
         else
             if turnHint then
-                stepText = string.format("%s |cff4fd1ff%sFollow road %s • %s|r", modeTag, stepPrefix, dir, turnHint)
+                stepText = string.format("%s|cff4fd1ffRoad %s • %s|r", stepPrefix, dir, turnHint)
             else
-                stepText = string.format("%s |cff4fd1ff%sFollow road %s (%s)|r", modeTag, stepPrefix, dir, ns.FormatYards(remYd))
+                stepText = string.format("%s|cff4fd1ffRoad %s (%s)|r", stepPrefix, dir, ns.FormatYards(remYd))
             end
         end
     elseif curLeg.kind == "FLIGHT" then
         steerX, steerY, steerMap = curLeg.fromX, curLeg.fromY, curLeg.map
-        local note = curLeg.unverified and " (unlock FP)" or ""
-        stepText = string.format("%s |cff66d9ff%sFly %s -> %s (%s)%s|r",
-            modeTag, stepPrefix, ShortPlaceName(curLeg.fromName), ShortPlaceName(curLeg.toName), FormatEta(curLeg.sec), note)
+        local onTaxi = (type(UnitOnTaxi) == "function") and ns.SafeBool(UnitOnTaxi("player"), false) or false
+        local legSec = curLeg.sec or 60
+        if onTaxi and curLeg.toX and curLeg.toY and curLeg.fromX and curLeg.fromY then
+            local totD = math.sqrt((curLeg.toX - curLeg.fromX) ^ 2 + (curLeg.toY - curLeg.fromY) ^ 2)
+            local remD = math.sqrt((curLeg.toX - px) ^ 2 + (curLeg.toY - py) ^ 2)
+            if totD > 10 then
+                legSec = legSec * ns.Clamp(remD / totD, 0.05, 1.0)
+            end
+        elseif curLeg.fromX and curLeg.fromY and curLeg.map == pCont then
+            local toFm = math.sqrt((curLeg.fromX - px) ^ 2 + (curLeg.fromY - py) ^ 2)
+            legSec = legSec + (toFm / liveSpeed)
+        end
+        remainingSec = legSec
+        local note = curLeg.unverified and " (FP)" or ""
+        stepText = string.format("%s|cff66d9ffFly %s > %s%s|r",
+            stepPrefix, ShortPlaceName(curLeg.fromName), ShortPlaceName(curLeg.toName), note)
     elseif curLeg.kind == "BOAT" then
         steerX, steerY, steerMap = curLeg.fromX, curLeg.fromY, curLeg.fromMap
-        stepText = string.format("%s |cff55ccff%sBoard Boat: %s -> %s (~%s)|r",
-            modeTag, stepPrefix, ShortPlaceName(curLeg.fromName), ShortPlaceName(curLeg.toName), FormatEta(curLeg.sec))
+        remainingSec = (curLeg.sec or 120)
+        if curLeg.fromX and curLeg.fromY and curLeg.fromMap == pCont then
+            remainingSec = remainingSec + math.sqrt((curLeg.fromX - px) ^ 2 + (curLeg.fromY - py) ^ 2) / liveSpeed
+        end
+        stepText = string.format("%s|cff55ccffBoat %s > %s|r",
+            stepPrefix, ShortPlaceName(curLeg.fromName), ShortPlaceName(curLeg.toName))
     elseif curLeg.kind == "ZEPPELIN" then
         steerX, steerY, steerMap = curLeg.fromX, curLeg.fromY, curLeg.fromMap
-        stepText = string.format("%s |cffff9966%sBoard Zeppelin: %s -> %s (~%s)|r",
-            modeTag, stepPrefix, ShortPlaceName(curLeg.fromName), ShortPlaceName(curLeg.toName), FormatEta(curLeg.sec))
+        remainingSec = (curLeg.sec or 120)
+        if curLeg.fromX and curLeg.fromY and curLeg.fromMap == pCont then
+            remainingSec = remainingSec + math.sqrt((curLeg.fromX - px) ^ 2 + (curLeg.fromY - py) ^ 2) / liveSpeed
+        end
+        stepText = string.format("%s|cffff9966Zep %s > %s|r",
+            stepPrefix, ShortPlaceName(curLeg.fromName), ShortPlaceName(curLeg.toName))
     elseif curLeg.kind == "TRAM" then
         steerX, steerY, steerMap = curLeg.fromX, curLeg.fromY, curLeg.fromMap
-        stepText = string.format("%s |cffd2a4ff%sRide %s (~%s)|r",
-            modeTag, stepPrefix, curLeg.name or "Deeprun Tram", FormatEta(curLeg.sec))
+        remainingSec = (curLeg.sec or 75)
+        stepText = string.format("%s|cffd2a4ffRide %s|r",
+            stepPrefix, curLeg.name or "Deeprun Tram")
     elseif curLeg.kind == "PORTAL" then
         steerX, steerY, steerMap = curLeg.fromX, curLeg.fromY, curLeg.fromMap
-        stepText = string.format("%s |cffd2a4ff%sTake %s|r",
-            modeTag, stepPrefix, curLeg.name or "Portal")
+        remainingSec = (curLeg.sec or 8)
+        stepText = string.format("%s|cffd2a4ffTake %s|r",
+            stepPrefix, curLeg.name or "Portal")
+    elseif curLeg.kind == "TELEPORT" then
+        steerX, steerY, steerMap = curLeg.toX, curLeg.toY, curLeg.toMap
+        remainingSec = (curLeg.sec or 16)
+        stepText = string.format("%s|cffd2a4ffCast %s|r",
+            stepPrefix, curLeg.name or "Teleport")
+    end
+
+    -- Add remaining estimated time for all upcoming legs to destination
+    for li = activeLegIdx + 1, #route.legs do
+        local flg = route.legs[li]
+        if flg.kind == "WALK" then
+            remainingSec = remainingSec + ((flg.yards or 0) / liveSpeed)
+        else
+            remainingSec = remainingSec + (flg.sec or 0)
+        end
     end
 
     route.activeLegIdx = activeLegIdx
     route.activeWalkPtIdx = bestWalkPtIdx
+    route.activeSegIdx = bestSegIdx
     route.minDistToRoute = minDistToRoute
+    route.remainingSec = remainingSec
+    route.etaText = "~" .. FormatEta(remainingSec)
+    -- Track how far player moved past/behind the initial start anchor (catches walking backwards away from destination!)
+    local firstLeg = route.legs[1]
+    if activeLegIdx == 1 and bestSegIdx == 1 and firstLeg and firstLeg.kind == "WALK" and firstLeg.points and firstLeg.points[1] then
+        local s0 = firstLeg.points[1]
+        route.distFromStartAnchor = math.sqrt((px - s0.x) ^ 2 + (py - s0.y) ^ 2)
+    else
+        route.distFromStartAnchor = 0
+    end
     route.steerMap = steerMap
     route.steerX = steerX
     route.steerY = steerY
@@ -1110,6 +1764,255 @@ end
 --------------------------------------------------------------------------------
 -- Public API for Compass & MapOverlay
 --------------------------------------------------------------------------------
+local function ResolveTargetLocKind(target)
+    if type(target) ~= "table" then return nil end
+    local loc = target.loc
+    if type(loc) == "table" then
+        if loc.isBattleground or loc.badgeType == "PVP" then return "PVP" end
+        if loc.isDungeon or loc.pinInsideDungeon or loc.badgeType == "DUNGEON" then return "DUNGEON" end
+        if loc.isCave or loc.badgeType == "CAVE" then return "CAVE" end
+    end
+    if target.uiMapId and target.x and target.y and ns.QuestData and ns.QuestData.CheckPointCave then
+        if ns.QuestData.CheckPointCave(target.uiMapId, target.x, target.y) then
+            return "CAVE"
+        end
+    end
+    return nil
+end
+
+-- Pre-annotate each walk vertex with smooth color-fade weights when entering/approaching a Cave, Dungeon, or PvP area
+local function AnnotateWalkLegLocations(route, destLocKind, destUiMapId)
+    if not route or not route.legs then return end
+    route.destLocKind = destLocKind
+    route.destUiMapId = destUiMapId
+    local checkCave = (destUiMapId and destUiMapId > 0 and ns.QuestData and ns.QuestData.CheckPointCave)
+        and ns.QuestData.CheckPointCave or nil
+
+    -- Find last walk leg (the approach to the destination)
+    local lastWalkIdx = 0
+    for li = #route.legs, 1, -1 do
+        if route.legs[li].kind == "WALK" then
+            lastWalkIdx = li
+            break
+        end
+    end
+
+    local gx, gy = route.goalX, route.goalY
+    local fadeStart = (destLocKind == "DUNGEON") and 165.0 or 150.0
+    local solidEnd  = (destLocKind == "DUNGEON") and 50.0 or 45.0
+
+    for li = 1, #route.legs do
+        local lg = route.legs[li]
+        if lg.kind == "WALK" and lg.points then
+            local isApproachLeg = (li == lastWalkIdx) and (destLocKind ~= nil) and (gx ~= nil) and (gy ~= nil)
+            for pi = 1, #lg.points do
+                local pt = lg.points[pi]
+                local lk, lb = nil, 0.0
+
+                -- 1) Direct cave footprint check (works for caves along or at the end of a route!)
+                if checkCave then
+                    local mx, my = NavRouter.WorldToMapPos(lg.map, pt.x, pt.y, destUiMapId)
+                    if mx and my and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then
+                        if checkCave(destUiMapId, mx, my) then
+                            lk = "CAVE"
+                            lb = 1.0
+                        end
+                    end
+                end
+
+                -- 2) Smooth color fade approaching a Cave / Dungeon / PvP destination
+                if isApproachLeg then
+                    local dGoal = math.sqrt((pt.x - gx) ^ 2 + (pt.y - gy) ^ 2)
+                    if dGoal <= fadeStart then
+                        local t
+                        if dGoal <= solidEnd then
+                            t = 1.0
+                        else
+                            local u = (fadeStart - dGoal) / (fadeStart - solidEnd)
+                            t = u * u * (3.0 - 2.0 * u) -- Smoothstep curve
+                        end
+                        if t >= lb then
+                            lk = destLocKind
+                            lb = t
+                        end
+                    end
+                end
+
+                pt.locKind = lk
+                pt.locBlend = lb
+            end
+        end
+    end
+end
+
+-- Evaluate personal / party-portal / Hearthstone / Astral Recall shortcuts as ALTERNATE suggestions
+-- (never replaces the normal party-safe route on the map or Compass arrow!)
+local function EvaluateAlternateShortcuts(route, pCont, px, py, gCont, gx, gy, mode)
+    if not route then return end
+    route.altSuggestion = nil
+    if ns.db and ns.db.gps and ns.db.gps.useClassTeleports == false then return end
+
+    local normalSec = route.remainingSec or route.totalSec or 0
+    if normalSec < 85 then return end -- Normal route is already short (< 1m 25s), no need to suggest teleports/hearth
+
+    local T = ns.NavTransit
+    if not T then return end
+    local playerFac = GetPlayerFaction()
+    local playerClass = GetPlayerClass()
+    local inGroup = (type(IsInGroup) == "function") and ns.SafeBool(IsInGroup(), false) or false
+
+    local candidates = {}
+
+    -- 1) Eligible Class Teleports & Party Portals (strictly checks level, IsSpellKnown, reagents & cooldown!)
+    if T.teleports and playerClass then
+        for i = 1, #T.teleports do
+            local tp = T.teleports[i]
+            local canPortal = inGroup and IsPartyPortalUsable(tp, playerFac, playerClass)
+            local canTp = (not canPortal) and IsTeleportSpellUsable(tp, playerFac, playerClass)
+            if canPortal or canTp then
+                local tooClose = (pCont == tp.map) and (((px - tp.x) ^ 2 + (py - tp.y) ^ 2) < 350 * 350)
+                if not tooClose then
+                    candidates[#candidates + 1] = {
+                        kind = canPortal and "PARTY_PORTAL" or "TELEPORT",
+                        label = canPortal and (tp.portalName .. " (Party)") or tp.name,
+                        shortLabel = canPortal and (tp.portalName .. " (Party)") or tp.name,
+                        map = tp.map, x = tp.x, y = tp.y,
+                        castSec = tp.sec or 16,
+                        minSave = 55,
+                        partyFriendly = canPortal,
+                    }
+                end
+            end
+        end
+    end
+
+    -- 2) Hearthstone / Shaman Astral Recall (using live GetBindLocation() home detection!)
+    local hm = GetReadyHearthMethod(playerClass)
+    if hm then
+        local tooClose = (pCont == hm.map) and (((px - hm.x) ^ 2 + (py - hm.y) ^ 2) < 350 * 350)
+        if not tooClose then
+            local shortBind = ShortPlaceName(hm.bindName or "Home")
+            local isAstral = (hm.kind == "ASTRAL")
+            candidates[#candidates + 1] = {
+                kind = hm.kind,
+                label = (isAstral and "Astral Recall" or "Hearthstone") .. " (" .. shortBind .. ")",
+                shortLabel = (isAstral and "Astral" or "Hearth") .. " (" .. shortBind .. ")",
+                map = hm.map, x = hm.x, y = hm.y,
+                castSec = hm.sec or 16,
+                minSave = hm.minSave or 75,
+                partyFriendly = false,
+            }
+        end
+    end
+
+    if #candidates == 0 then return end
+
+    local bestAlt = nil
+    local bestSaved = 0
+    for i = 1, #candidates do
+        local c = candidates[i]
+        -- Quick lower-bound check: if teleporting to opposite continent from goal, skip unless it actually helps
+        local subRoute = RunAStar(c.map, c.x, c.y, gCont, gx, gy, mode)
+        if subRoute and subRoute.totalSec then
+            local altTotal = c.castSec + subRoute.totalSec
+            local saved = normalSec - altTotal
+            if saved >= c.minSave and saved > bestSaved then
+                bestSaved = saved
+                local col = c.partyFriendly and "|cffb49bff" or ((c.kind == "HEARTH" or c.kind == "ASTRAL") and "|cffffd448" or "|cffd2a4ff")
+                local tag = c.partyFriendly and "Party shortcut" or "Solo shortcut"
+                bestAlt = {
+                    kind = c.kind,
+                    label = c.label,
+                    savedSec = saved,
+                    altTotalSec = altTotal,
+                    partyFriendly = c.partyFriendly,
+                    shortText = string.format("%sAlt: %s|r |cffc8d6e5~%s (-%s)|r",
+                        col, c.shortLabel, FormatEta(altTotal), FormatEta(saved)),
+                    tooltipText = string.format("%s%s|r — ~%s total (saves |cff00ff96%s|r, %s)",
+                        col, c.label, FormatEta(altTotal), FormatEta(saved), tag),
+                }
+            end
+        end
+    end
+
+    route.altSuggestion = bestAlt
+end
+
+-- Compute subtle secondary branch paths to alternate spawn camps/areas for multi-area kill/collect quests!
+-- Trims off the shared trunk with the primary route so branches fork cleanly right at the road split!
+local function BuildAlternateAreaBranches(route, pCont, px, py, gCont, gx, gy, target, mode)
+    if not route then return end
+    route.altBranches = nil
+    if not target or target.kind ~= "OBJECTIVE" or not target.questId or target.isWaypointPin then return end
+    if pCont ~= gCont then return end
+    if not (ns.QuestData and ns.QuestData.GetAlternateObjectiveAreas) then return end
+
+    local alts = ns.QuestData.GetAlternateObjectiveAreas(target.questId, gCont, gx, gy, px, py, 2)
+    if not alts or #alts == 0 then return end
+
+    -- Collect primary route walk points so we can trim off any overlapping shared road trunk
+    local primaryPts = {}
+    if route.legs then
+        for li = 1, #route.legs do
+            local lg = route.legs[li]
+            if lg.kind == "WALK" and lg.map == pCont and lg.points then
+                for pi = 1, #lg.points do
+                    primaryPts[#primaryPts + 1] = lg.points[pi]
+                end
+            end
+        end
+    end
+
+    local branches = {}
+    for ai = 1, #alts do
+        local alt = alts[ai]
+        -- Only build local/regional same-continent branches (within ~2200 yd of player so it stays relevant & fast)
+        if alt.map == pCont and (alt.distPlayer or 0) <= 2200 then
+            local sub = RunAStar(pCont, px, py, alt.map, alt.x, alt.y, mode)
+            if sub and sub.legs and #sub.legs == 1 and sub.legs[1].kind == "WALK" and sub.legs[1].points then
+                AnnotateWalkLegLocations(sub, alt.locKind, alt.uiMapId)
+                local bPts = sub.legs[1].points
+                -- Find the furthest point still riding along the primary route trunk (<= 34 yd)
+                local lastShared = 1
+                if #primaryPts > 0 then
+                    for bi = 1, #bPts - 1 do
+                        local bp = bPts[bi]
+                        local onTrunk = false
+                        for pi = 1, #primaryPts do
+                            local dx = bp.x - primaryPts[pi].x
+                            local dy = bp.y - primaryPts[pi].y
+                            if (dx * dx + dy * dy) <= 34 * 34 then
+                                onTrunk = true
+                                break
+                            end
+                        end
+                        if onTrunk then
+                            lastShared = bi
+                        else
+                            break
+                        end
+                    end
+                end
+                local trimmed = {}
+                for bi = lastShared, #bPts do
+                    trimmed[#trimmed + 1] = bPts[bi]
+                end
+                if #trimmed >= 2 then
+                    branches[#branches + 1] = {
+                        map = alt.map,
+                        points = trimmed,
+                        startsAtPlayer = (lastShared == 1),
+                    }
+                end
+            end
+        end
+    end
+
+    if #branches > 0 then
+        route.altBranches = branches
+    end
+end
+
 function NavRouter.GetActiveRoute(playerPos, target)
     if not NavRouter.IsEnabled() or not playerPos or not target then
         return nil
@@ -1125,23 +2028,41 @@ function NavRouter.GetActiveRoute(playerPos, target)
     end
 
     local mode = NavRouter.GetMode()
+    local destLocKind = ResolveTargetLocKind(target)
     local now = (type(GetTime) == "function") and GetTime() or 0
-    local destKey = string.format("%s:%d:%d:%d", mode, gCont, math.floor(gx / 8), math.floor(gy / 8))
+    local destKey = string.format("%s:%s:%d:%d:%d", mode, destLocKind or "OUT", gCont, math.floor(gx / 8), math.floor(gy / 8))
 
     local needRecalc = (not cachedRoute) or (cachedKey ~= destKey)
     if not needRecalc and cachedRoute then
         BuildStepSummary(cachedRoute, pCont, px, py)
-        if (cachedRoute.minDistToRoute or 0) > OFF_PATH_RECALC and (now - cachedAt) >= ROUTE_RECALC_SEC then
-            needRecalc = true
+        if (now - cachedAt) >= ROUTE_RECALC_SEC then
+            if (cachedRoute.minDistToRoute or 0) > OFF_PATH_RECALC
+                or (cachedRoute.distFromStartAnchor or 0) > 26.0 then
+                needRecalc = true
+            end
         end
     end
 
     if needRecalc then
+        -- Gentle one-time tip on long trips if this continent's Flight Masters haven't been synced yet
+        local onlyKnown = not (ns.db and ns.db.gps and ns.db.gps.onlyKnownFlights == false)
+        if onlyKnown and ns.charDb and not (ns.charDb.taxiSyncedContinents and ns.charDb.taxiSyncedContinents[pCont])
+            and not taxiTipShown[pCont] then
+            local tripDist = (pCont == gCont) and math.sqrt((gx - px) ^ 2 + (gy - py) ^ 2) or 9999
+            if tripDist >= 1100 then
+                taxiTipShown[pCont] = true
+                ns.Print("Tip: Talk to any Flight Master once on |cff4fd1ff" .. ContinentDisplayName(pCont) .. "|r so GPS knows your unlocked flight paths!")
+            end
+        end
         cachedRoute = RunAStar(pCont, px, py, gCont, gx, gy, mode)
         cachedKey = destKey
         cachedAt = now
+        routeRevision = routeRevision + 1
         if cachedRoute then
+            AnnotateWalkLegLocations(cachedRoute, destLocKind, target.uiMapId)
             BuildStepSummary(cachedRoute, pCont, px, py)
+            EvaluateAlternateShortcuts(cachedRoute, pCont, px, py, gCont, gx, gy, mode)
+            BuildAlternateAreaBranches(cachedRoute, pCont, px, py, gCont, gx, gy, target, mode)
         end
     end
 
@@ -1165,14 +2086,31 @@ function NavRouter.GetMinimapPolyline(playerPos)
     if not leg then return nil end
 
     local pts = {}
+    local playerIndoors = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
+    local destLocKind = cachedRoute.destLocKind
     if leg.kind == "WALK" and leg.map == pCont and leg.points then
-        pts[1] = { x = px, y = py }
         local startPt = cachedRoute.activeWalkPtIdx or 1
+        local firstNext = leg.points[startPt]
+        local pLocKind = firstNext and firstNext.locKind or nil
+        local pLocBlend = firstNext and firstNext.locBlend or 0.0
+        if playerIndoors then
+            if destLocKind == "CAVE" then
+                pLocKind = "CAVE"; pLocBlend = 1.0
+            elseif not destLocKind then
+                pLocKind = "INDOORS"; pLocBlend = 0.85
+            end
+        end
+        pts[1] = { x = px, y = py, locKind = pLocKind, locBlend = pLocBlend }
         for i = startPt, #leg.points do
-            pts[#pts + 1] = leg.points[i]
+            local lp = leg.points[i]
+            if playerIndoors and destLocKind == "CAVE" and (lp.locBlend or 0) < 1.0 then
+                pts[#pts + 1] = { x = lp.x, y = lp.y, locKind = "CAVE", locBlend = 1.0 }
+            else
+                pts[#pts + 1] = lp
+            end
             -- Only need points within ~650 yards for the minimap
-            local dx = leg.points[i].x - px
-            local dy = leg.points[i].y - py
+            local dx = lp.x - px
+            local dy = lp.y - py
             if (dx * dx + dy * dy) > 650 * 650 then
                 break
             end
@@ -1183,67 +2121,268 @@ function NavRouter.GetMinimapPolyline(playerPos)
     end
 
     if #pts < 2 then return nil end
-    return pts, pCont, px, py, cachedRoute.mode
+
+    -- Also gather any nearby alternate spawn-area branch polylines on this continent
+    local branchPolylines = nil
+    if cachedRoute.altBranches and #cachedRoute.altBranches > 0 then
+        for bi = 1, #cachedRoute.altBranches do
+            local br = cachedRoute.altBranches[bi]
+            if br.map == pCont and br.points and #br.points >= 2 then
+                local bpts = {}
+                if br.startsAtPlayer then
+                    bpts[1] = { x = px, y = py, locKind = br.points[1].locKind, locBlend = br.points[1].locBlend }
+                end
+                local startIdx = br.startsAtPlayer and 2 or 1
+                local anyNear = false
+                for pi = startIdx, #br.points do
+                    local lp = br.points[pi]
+                    local dx = lp.x - px
+                    local dy = lp.y - py
+                    if (dx * dx + dy * dy) <= 680 * 680 then
+                        anyNear = true
+                    end
+                    bpts[#bpts + 1] = lp
+                end
+                if anyNear and #bpts >= 2 then
+                    branchPolylines = branchPolylines or {}
+                    branchPolylines[#branchPolylines + 1] = bpts
+                end
+            end
+        end
+    end
+
+    return pts, pCont, px, py, cachedRoute.mode, branchPolylines
 end
 
--- Returns projected 0..100 segments for WorldMapFrame on viewUiMapId
-function NavRouter.GetWorldMapSegments(viewUiMapId)
-    if not NavRouter.IsEnabled() or not cachedRoute or not cachedRoute.legs or not viewUiMapId then
+-- Liang-Barsky clip of segment (x1,y1)->(x2,y2) to [minV, maxV] x [minV, maxV]
+local function ClipSegmentToUnitBox(x1, y1, x2, y2)
+    local minV, maxV = 0.002, 0.998
+    local dx = x2 - x1
+    local dy = y2 - y1
+    local t0, t1 = 0.0, 1.0
+    local p, q
+    for edge = 1, 4 do
+        if edge == 1 then p = -dx; q = x1 - minV
+        elseif edge == 2 then p = dx; q = maxV - x1
+        elseif edge == 3 then p = -dy; q = y1 - minV
+        else p = dy; q = maxV - y1 end
+        if p == 0 then
+            if q < 0 then return nil end
+        else
+            local r = q / p
+            if p < 0 then
+                if r > t1 then return nil end
+                if r > t0 then t0 = r end
+            else
+                if r < t0 then return nil end
+                if r < t1 then t1 = r end
+            end
+        end
+    end
+    local cx1 = x1 + t0 * dx
+    local cy1 = y1 + t0 * dy
+    local cx2 = x1 + t1 * dx
+    local cy2 = y1 + t1 * dy
+    if (cx2 - cx1) * (cx2 - cx1) + (cy2 - cy1) * (cy2 - cy1) < 1e-8 then
         return nil
     end
-    local segs = {}
-    local activeIdx = cachedRoute.activeLegIdx or 1
+    return cx1, cy1, cx2, cy2
+end
 
+-- Returns projected 0..1 segments + transit hub stops for WorldMapFrame on viewUiMapId
+function NavRouter.GetWorldMapSegments(viewUiMapId)
+    if not NavRouter.IsEnabled() or not viewUiMapId then
+        return nil
+    end
+    -- Lazy-compute route if World Map opens before Compass has ticked (or when Compass is hidden)
+    if not cachedRoute and ns.QuestData and ns.QuestData.GetPlayerPosition and ns.QuestData.GetCompassTarget then
+        local pPos = ns.QuestData.GetPlayerPosition()
+        local target = pPos and ns.QuestData.GetCompassTarget(pPos) or nil
+        if pPos and target then
+            NavRouter.GetActiveRoute(pPos, target)
+        end
+    end
+    if not cachedRoute or not cachedRoute.legs then
+        return nil
+    end
+
+    local segs = {}
+    local stops = {}
+    local activeIdx = cachedRoute.activeLegIdx or 1
+    local pCont, px, py = NavRouter.GetPlayerWorldPos()
+
+    local function PushClippedSeg(x1, y1, x2, y2, kind, locKind, locBlend, isBranch)
+        if not (x1 and y1 and x2 and y2) then return end
+        local cx1, cy1, cx2, cy2 = ClipSegmentToUnitBox(x1, y1, x2, y2)
+        if cx1 then
+            segs[#segs + 1] = {
+                x1 = cx1, y1 = cy1,
+                x2 = cx2, y2 = cy2,
+                kind = kind,
+                locKind = locKind,
+                locBlend = locBlend or 0.0,
+                isBranch = isBranch and true or false,
+            }
+        end
+    end
+
+    local function PushStop(mx, my, kind)
+        if mx and my and mx >= 0.005 and mx <= 0.995 and my >= 0.005 and my <= 0.995 then
+            stops[#stops + 1] = { x = mx, y = my, kind = kind }
+        end
+    end
+
+    local playerIndoors = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
+    local destLocKind = cachedRoute.destLocKind
+    local minStep2 = 0.000016 -- ~0.004 normalized map units (~3px) keeps continent/world lines ultra-crisp!
+
+    -- 1) Emit softer secondary branch paths FIRST so the bright primary route always renders crisply on top!
+    if cachedRoute.altBranches and #cachedRoute.altBranches > 0 then
+        for bi = 1, #cachedRoute.altBranches do
+            local br = cachedRoute.altBranches[bi]
+            if br.points and #br.points >= 2 then
+                local prevMx, prevMy = nil, nil
+                local prevLk, prevLb = nil, 0.0
+                local startIdx = 1
+                if br.startsAtPlayer and pCont == br.map and px and py then
+                    prevMx, prevMy = NavRouter.WorldToMapPos(br.map, px, py, viewUiMapId)
+                    prevLk = br.points[1].locKind
+                    prevLb = br.points[1].locBlend or 0.0
+                    startIdx = 2
+                end
+                local totalB = #br.points
+                for pi = startIdx, totalB do
+                    local pt = br.points[pi]
+                    local mx, my = NavRouter.WorldToMapPos(br.map, pt.x, pt.y, viewUiMapId)
+                    local curLk = pt.locKind
+                    local curLb = pt.locBlend or 0.0
+                    if mx and my then
+                        if prevMx and prevMy then
+                            local d2 = (mx - prevMx) * (mx - prevMx) + (my - prevMy) * (my - prevMy)
+                            if d2 >= minStep2 or pi == totalB or curLk ~= prevLk then
+                                PushClippedSeg(prevMx, prevMy, mx, my, "WALK", curLk or prevLk, (prevLb + curLb) * 0.5, true)
+                                prevMx, prevMy = mx, my
+                                prevLk, prevLb = curLk, curLb
+                            end
+                        else
+                            prevMx, prevMy = mx, my
+                            prevLk, prevLb = curLk, curLb
+                        end
+                    else
+                        prevMx, prevMy = nil, nil
+                        prevLk, prevLb = nil, 0.0
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2) Emit primary route legs (Roads, Flights, Boats, Zeppelins, Tram, Portals)
     for li = activeIdx, #cachedRoute.legs do
         local lg = cachedRoute.legs[li]
         if lg.kind == "WALK" and lg.points then
-            local startPt = (li == activeIdx) and math.max(1, (cachedRoute.activeWalkPtIdx or 2) - 1) or 1
             local prevMx, prevMy = nil, nil
-            for pi = startPt, #lg.points do
-                local pt = lg.points[pi]
-                local mx, my = NavRouter.WorldToMapPos(lg.map, pt.x, pt.y, viewUiMapId)
-                if mx and my then
-                    if prevMx and prevMy then
-                        -- Include segment if at least one endpoint is near the visible 0..1 map bounds
-                        if (prevMx >= -0.10 and prevMx <= 1.10 and prevMy >= -0.10 and prevMy <= 1.10)
-                            or (mx >= -0.10 and mx <= 1.10 and my >= -0.10 and my <= 1.10) then
-                            segs[#segs + 1] = {
-                                x1 = prevMx, y1 = prevMy,
-                                x2 = mx, y2 = my,
-                                kind = "WALK",
-                            }
+            local prevLk, prevLb = nil, 0.0
+            local startPt = 1
+            if li == activeIdx then
+                startPt = cachedRoute.activeWalkPtIdx or 1
+                if pCont == lg.map and px and py then
+                    prevMx, prevMy = NavRouter.WorldToMapPos(lg.map, px, py, viewUiMapId)
+                    local firstNext = lg.points[startPt]
+                    prevLk = firstNext and firstNext.locKind or nil
+                    prevLb = firstNext and firstNext.locBlend or 0.0
+                    if playerIndoors then
+                        if destLocKind == "CAVE" then
+                            prevLk = "CAVE"; prevLb = 1.0
+                        elseif not destLocKind then
+                            prevLk = "INDOORS"; prevLb = 0.85
                         end
                     end
-                    prevMx, prevMy = mx, my
+                end
+            end
+            local totalPts = #lg.points
+            for pi = startPt, totalPts do
+                local pt = lg.points[pi]
+                local mx, my = NavRouter.WorldToMapPos(lg.map, pt.x, pt.y, viewUiMapId)
+                local curLk = pt.locKind
+                local curLb = pt.locBlend or 0.0
+                if playerIndoors and destLocKind == "CAVE" and li == activeIdx then
+                    curLk = "CAVE"; curLb = 1.0
+                end
+                if mx and my then
+                    if prevMx and prevMy then
+                        local d2 = (mx - prevMx) * (mx - prevMx) + (my - prevMy) * (my - prevMy)
+                        if d2 >= minStep2 or pi == totalPts or curLk ~= prevLk then
+                            local segLk = curLk or prevLk
+                            local segLb = (prevLb + curLb) * 0.5
+                            PushClippedSeg(prevMx, prevMy, mx, my, "WALK", segLk, segLb)
+                            prevMx, prevMy = mx, my
+                            prevLk, prevLb = curLk, curLb
+                        end
+                    else
+                        prevMx, prevMy = mx, my
+                        prevLk, prevLb = curLk, curLb
+                    end
                 else
                     prevMx, prevMy = nil, nil
+                    prevLk, prevLb = nil, 0.0
                 end
             end
         elseif lg.kind == "FLIGHT" then
             local x1, y1 = NavRouter.WorldToMapPos(lg.map, lg.fromX, lg.fromY, viewUiMapId)
             local x2, y2 = NavRouter.WorldToMapPos(lg.map, lg.toX, lg.toY, viewUiMapId)
+            PushClippedSeg(x1, y1, x2, y2, "FLIGHT")
+            PushStop(x1, y1, "FLIGHT")
+            PushStop(x2, y2, "FLIGHT")
+        elseif lg.kind == "TRAM" or lg.kind == "PORTAL" or lg.kind == "BOAT" or lg.kind == "ZEPPELIN" then
+            local x1, y1 = NavRouter.WorldToMapPos(lg.fromMap, lg.fromX, lg.fromY, viewUiMapId)
+            local x2, y2 = NavRouter.WorldToMapPos(lg.toMap, lg.toX, lg.toY, viewUiMapId)
+            -- Draws both same-continent routes AND cross-ocean Boat/Zeppelin routes on Azeroth World Map (947)!
             if x1 and y1 and x2 and y2 then
-                segs[#segs + 1] = { x1 = x1, y1 = y1, x2 = x2, y2 = y2, kind = "FLIGHT" }
+                PushClippedSeg(x1, y1, x2, y2, lg.kind)
             end
-        elseif lg.kind == "TRAM" or lg.kind == "PORTAL" then
-            if lg.fromMap == lg.toMap then
-                local x1, y1 = NavRouter.WorldToMapPos(lg.fromMap, lg.fromX, lg.fromY, viewUiMapId)
-                local x2, y2 = NavRouter.WorldToMapPos(lg.toMap, lg.toX, lg.toY, viewUiMapId)
-                if x1 and y1 and x2 and y2 then
-                    segs[#segs + 1] = { x1 = x1, y1 = y1, x2 = x2, y2 = y2, kind = lg.kind }
-                end
-            end
-        elseif lg.kind == "BOAT" or lg.kind == "ZEPPELIN" then
-            if lg.fromMap == lg.toMap then
-                local x1, y1 = NavRouter.WorldToMapPos(lg.fromMap, lg.fromX, lg.fromY, viewUiMapId)
-                local x2, y2 = NavRouter.WorldToMapPos(lg.toMap, lg.toX, lg.toY, viewUiMapId)
-                if x1 and y1 and x2 and y2 then
-                    segs[#segs + 1] = { x1 = x1, y1 = y1, x2 = x2, y2 = y2, kind = lg.kind }
-                end
-            end
+            PushStop(x1, y1, lg.kind)
+            PushStop(x2, y2, lg.kind)
         end
     end
-    return segs, cachedRoute.mode
+    return segs, cachedRoute.mode, stops
+end
+
+function NavRouter.NormTaxiName(s)
+    return NormTaxiName(s)
+end
+
+-- Returns the recommended Flight Master destination when the player opens a Taxi Map (if GPS route uses a flight!)
+function NavRouter.GetRecommendedFlightDestination()
+    if not NavRouter.IsEnabled() then return nil end
+    -- Ensure route is freshly computed (especially right after TAXIMAP_OPENED syncs unlocked flight paths!)
+    if not cachedRoute and ns.QuestData and ns.QuestData.GetPlayerPosition and ns.QuestData.GetCompassTarget then
+        local pPos = ns.QuestData.GetPlayerPosition()
+        local target = pPos and ns.QuestData.GetCompassTarget(pPos) or nil
+        if pPos and target then
+            NavRouter.GetActiveRoute(pPos, target)
+        end
+    end
+    if not cachedRoute or not cachedRoute.legs then return nil end
+
+    local pCont = NavRouter.GetPlayerWorldPos()
+    local activeIdx = cachedRoute.activeLegIdx or 1
+    for offset = 0, 1 do
+        local lg = cachedRoute.legs[activeIdx + offset]
+        if lg and lg.kind == "FLIGHT" and (pCont == nil or lg.map == pCont) and lg.toName then
+            return {
+                toTaxi = lg.toTaxi,
+                toName = lg.toName,
+                normToName = NormTaxiName(lg.toName),
+                shortToName = ShortPlaceName(lg.toName),
+                fromName = lg.fromName,
+                sec = lg.sec or 60,
+                etaText = FormatEta(lg.sec or 60),
+                mode = cachedRoute.mode or "SAFE",
+            }
+        end
+    end
+    return nil
 end
 
 function NavRouter.GetKnownFlightCount()
@@ -1256,6 +2395,24 @@ end
 --------------------------------------------------------------------------------
 ns.RegisterEvent("TAXIMAP_OPENED", function()
     SyncKnownTaxiNodesFromMap()
+end)
+
+ns.RegisterEvent("UI_INFO_MESSAGE", function(_, msg)
+    local m = ns.SafeString(msg, "")
+    if m ~= "" and (m == ERR_NEWTAXIPATH or string.find(string.lower(m), "new flight path", 1, true)) then
+        DiscoverNearestFlightMaster()
+    end
+end)
+
+-- Auto-record exact world coordinates whenever the player sets their Hearthstone home at any Innkeeper!
+ns.RegisterEvent("CONFIRM_BINDER", function()
+    RecordCurrentBindLocation()
+    NavRouter.Invalidate()
+end)
+
+ns.RegisterEvent("BIND_LOCATION_CHANGED", function()
+    RecordCurrentBindLocation()
+    NavRouter.Invalidate()
 end)
 
 ns.RegisterCallback("PLAYER_LOGIN", function()

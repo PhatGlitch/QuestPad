@@ -2871,6 +2871,17 @@ function QuestData.GetLocationContext(opts)
     return result
 end
 
+function QuestData.CheckPointCave(uiMapId, x, y)
+    if type(uiMapId) ~= "number" or uiMapId <= 0 or type(x) ~= "number" or type(y) ~= "number" then
+        return nil
+    end
+    local mm = MatchMicroMapAtCoord(uiMapId, x, y)
+    if mm then
+        return (mm.name and mm.name ~= "") and mm.name or "Cave"
+    end
+    return MatchKnownOrDiscoveredCave(uiMapId, x, y)
+end
+
 function QuestData.FormatLocationTooltipLine(loc)
     if type(loc) ~= "table" or not loc.label then return nil end
     return "|cff8899aaLocation:|r " .. (loc.colorHex or "|cffffffff") .. loc.label .. "|r"
@@ -3317,6 +3328,167 @@ function QuestData.GetPinnedQuestId()
     return ns.charDb and ns.charDb.pinnedQuestId or nil
 end
 
+-- Gather up to `maxAreas` distinct alternate objective spawn clusters for multi-area quests
+-- (e.g. kill/collect mobs that spawn in 2-3 separate camps or mines!) so GPS can draw branch paths.
+function QuestData.GetAlternateObjectiveAreas(questId, primaryCont, primaryWx, primaryWy, playerWx, playerWy, maxAreas)
+    maxAreas = maxAreas or 2
+    if not questId or questId <= 0 or (primaryCont ~= 0 and primaryCont ~= 1) then return nil end
+    if not (QuestData.IsQuestieReady() and QuestieDB and type(QuestieDB.GetQuest) == "function") then return nil end
+    if not (ns.NavRouter and ns.NavRouter.MapPosToWorld) then return nil end
+
+    local q = activeById[questId]
+    if not q or q.isComplete then return nil end
+    local okQ, qObj = pcall(QuestieDB.GetQuest, questId)
+    if not okQ or type(qObj) ~= "table" or type(qObj.ObjectiveData) ~= "table" then return nil end
+
+    local rawPts = {}
+    local function PushSpawns(spawns)
+        if type(spawns) ~= "table" then return end
+        for areaId, coords in pairs(spawns) do
+            if type(coords) == "table" then
+                local uMap = AreaIdToUiMapId(areaId)
+                if uMap and uMap > 0 then
+                    -- Sample up to 24 points per zone/entity for speed while preserving full spread
+                    local step = math.max(1, math.floor(#coords / 24))
+                    for k = 1, #coords, step do
+                        local pair = coords[k]
+                        if type(pair) == "table" and pair[1] and pair[2] and pair[1] >= 0 and pair[2] >= 0 then
+                            local mx, my = pair[1] / 100.0, pair[2] / 100.0
+                            local c, wx, wy = ns.NavRouter.MapPosToWorld(uMap, mx, my)
+                            if c == primaryCont and wx and wy then
+                                rawPts[#rawPts + 1] = { map = c, x = wx, y = wy, uiMapId = uMap, mx = mx, my = my }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local function PushNpcIds(idList)
+        if type(idList) ~= "table" or type(QuestieDB.GetNPC) ~= "function" then return end
+        for i = 1, #idList do
+            local id = idList[i]
+            if type(id) == "number" and id > 0 then
+                local okN, npc = pcall(QuestieDB.GetNPC, QuestieDB, id)
+                if okN and npc and npc.spawns then PushSpawns(npc.spawns) end
+            end
+        end
+    end
+
+    local function PushObjIds(idList)
+        if type(idList) ~= "table" or type(QuestieDB.GetObject) ~= "function" then return end
+        for i = 1, #idList do
+            local id = idList[i]
+            if type(id) == "number" and id > 0 then
+                local okO, obj = pcall(QuestieDB.GetObject, QuestieDB, id)
+                if okO and obj and obj.spawns then PushSpawns(obj.spawns) end
+            end
+        end
+    end
+
+    local sameCount = (q.objectives and #q.objectives == #qObj.ObjectiveData)
+    for idx = 1, #qObj.ObjectiveData do
+        local skip = sameCount and q.objectives[idx] and q.objectives[idx].finished
+        if not skip then
+            local od = qObj.ObjectiveData[idx]
+            if od then
+                if od.Type == "monster" and od.Id then
+                    PushNpcIds({ od.Id })
+                elseif od.Type == "object" and od.Id then
+                    PushObjIds({ od.Id })
+                elseif od.Type == "killcredit" and type(od.IdList) == "table" then
+                    PushNpcIds(od.IdList)
+                elseif od.Type == "item" and od.Id and type(QuestieDB.GetItem) == "function" then
+                    local okI, item = pcall(QuestieDB.GetItem, QuestieDB, od.Id)
+                    if okI and item and type(item.Sources) == "table" then
+                        for s = 1, #item.Sources do
+                            local src = item.Sources[s]
+                            if src and src.Id then
+                                if src.Type == "monster" then PushNpcIds({ src.Id })
+                                elseif src.Type == "object" then PushObjIds({ src.Id }) end
+                            end
+                        end
+                    end
+                elseif od.Type == "event" and type(od.Coordinates) == "table" then
+                    PushSpawns(od.Coordinates)
+                end
+            end
+        end
+    end
+
+    if #rawPts < 2 then return nil end
+
+    -- Cluster spawn points in world space (~220 yd radius) so separate camps/mines form distinct areas
+    local clusters = {}
+    local r2 = 220 * 220
+    for i = 1, #rawPts do
+        local p = rawPts[i]
+        local assigned = nil
+        for ci = 1, #clusters do
+            local cl = clusters[ci]
+            local dx = p.x - cl.cx
+            local dy = p.y - cl.cy
+            if (dx * dx + dy * dy) <= r2 then
+                assigned = cl
+                break
+            end
+        end
+        if assigned then
+            local n = #assigned.pts + 1
+            assigned.pts[n] = p
+            assigned.sumX = assigned.sumX + p.x
+            assigned.sumY = assigned.sumY + p.y
+            assigned.cx = assigned.sumX / n
+            assigned.cy = assigned.sumY / n
+        else
+            clusters[#clusters + 1] = { cx = p.x, cy = p.y, sumX = p.x, sumY = p.y, pts = { p } }
+        end
+    end
+
+    if #clusters <= 1 then return nil end
+
+    -- Keep distinct clusters well separated from the primary target (>= 195 yd) and snap to a real spawn inside each cluster
+    local alts = {}
+    local minPrimarySep2 = 195 * 195
+    for ci = 1, #clusters do
+        local cl = clusters[ci]
+        -- Snap to real spawn nearest cluster center
+        local bestP = cl.pts[1]
+        local bestD2 = 1e18
+        for k = 1, #cl.pts do
+            local pt = cl.pts[k]
+            local d2 = (pt.x - cl.cx) ^ 2 + (pt.y - cl.cy) ^ 2
+            if d2 < bestD2 then
+                bestD2 = d2
+                bestP = pt
+            end
+        end
+        local sep2 = (bestP.x - primaryWx) ^ 2 + (bestP.y - primaryWy) ^ 2
+        if sep2 >= minPrimarySep2 then
+            local dPlayer = (playerWx and playerWy) and math.sqrt((bestP.x - playerWx) ^ 2 + (bestP.y - playerWy) ^ 2) or 0
+            local locKind = (QuestData.CheckPointCave and QuestData.CheckPointCave(bestP.uiMapId, bestP.mx, bestP.my)) and "CAVE" or nil
+            alts[#alts + 1] = {
+                map = bestP.map,
+                x = bestP.x,
+                y = bestP.y,
+                uiMapId = bestP.uiMapId,
+                mx = bestP.mx,
+                my = bestP.my,
+                locKind = locKind,
+                distPlayer = dPlayer,
+            }
+        end
+    end
+
+    if #alts == 0 then return nil end
+    table.sort(alts, function(a, b) return a.distPlayer < b.distPlayer end)
+    while #alts > maxAreas do
+        alts[#alts] = nil
+    end
+    return alts
+end
+
 function QuestData.GetPinnedWaypoint()
     return ns.charDb and ns.charDb.pinnedWaypoint or nil
 end
@@ -3352,6 +3524,7 @@ function QuestData.GetCompassTarget(playerPos)
                 bearing = bearing,
                 sameContinent = sameCont,
                 isPinned = true,
+                isWaypointPin = true,
                 isParty = wp.isParty and true or false,
                 isComplete = (wp.kind == "TURNIN"),
                 isEscort = (wp.questId and QuestData.IsEscortQuest(wp.questId)) and true or false,

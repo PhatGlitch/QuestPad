@@ -127,7 +127,7 @@ local function IsRevealEnabled()
 end
 
 local function GetFogRevealAlpha()
-    local a = (ns.db and ns.db.map and tonumber(ns.db.map.fogRevealAlpha)) or 0.62
+    local a = (ns.db and ns.db.map and tonumber(ns.db.map.fogRevealAlpha)) or 0.40
     if a < 0.25 then a = 0.25 end
     if a > 1.00 then a = 1.00 end
     return a

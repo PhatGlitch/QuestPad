@@ -11,6 +11,8 @@ local subFS = nil
 local tagFS = nil
 local accentBar = nil
 local gpsFS = nil
+local gpsEtaFS = nil
+local gpsAltFS = nil
 local gpsModeBtn = nil
 local gpsModeTxt = nil
 
@@ -128,11 +130,29 @@ local function UpdateCompassDisplay(target, playerPos)
     end
 
     if cachedRoute and cachedRoute.stepText and cachedRoute.stepText ~= "" and gpsFS and gpsModeBtn then
-        if frame:GetHeight() ~= 70 then
-            frame:SetHeight(70)
+        local hasAlt = (cachedRoute.altSuggestion and cachedRoute.altSuggestion.shortText and cachedRoute.altSuggestion.shortText ~= "")
+        local targetH = hasAlt and 86 or 72
+        if frame:GetHeight() ~= targetH then
+            frame:SetHeight(targetH)
         end
         gpsFS:SetText(cachedRoute.stepText)
         gpsFS:Show()
+        if gpsEtaFS then
+            if cachedRoute.etaText and cachedRoute.etaText ~= "" then
+                gpsEtaFS:SetText("|cffd9f2ff" .. cachedRoute.etaText .. "|r")
+                gpsEtaFS:Show()
+            else
+                gpsEtaFS:Hide()
+            end
+        end
+        if gpsAltFS then
+            if hasAlt then
+                gpsAltFS:SetText(cachedRoute.altSuggestion.shortText)
+                gpsAltFS:Show()
+            else
+                gpsAltFS:Hide()
+            end
+        end
         local isSafe = (cachedRoute.mode ~= "FAST")
         gpsModeTxt:SetText(isSafe and "|cff00ff96Safe|r" or "|cffffd100Fast|r")
         gpsModeBtn:Show()
@@ -141,6 +161,8 @@ local function UpdateCompassDisplay(target, playerPos)
             frame:SetHeight(54)
         end
         if gpsFS then gpsFS:Hide() end
+        if gpsEtaFS then gpsEtaFS:Hide() end
+        if gpsAltFS then gpsAltFS:Hide() end
         if gpsModeBtn then gpsModeBtn:Hide() end
     end
 
@@ -248,7 +270,7 @@ local function CreateCompassFrame()
     if frame then return frame end
 
     local f = CreateFrame("Frame", "QuestPadCompassFrame", UIParent, "BackdropTemplate")
-    f:SetSize(268, 54)
+    f:SetSize(324, 54)
     f:SetFrameStrata("MEDIUM")
     f:SetClampedToScreen(true)
     f:SetMovable(true)
@@ -306,7 +328,8 @@ local function CreateCompassFrame()
         if cachedRoute and cachedRoute.legs and #cachedRoute.legs > 0 then
             GameTooltip:AddLine(" ", 1, 1, 1)
             local mLbl = (cachedRoute.mode == "SAFE") and "|cff00ff96Safest / Common-Sense|r" or "|cffffd100Shortest / Fastest|r"
-            GameTooltip:AddLine("GPS Route (" .. mLbl .. "):", 0.31, 0.85, 1.0)
+            local etaSuffix = (cachedRoute.etaText and cachedRoute.etaText ~= "") and ("  |cffffffffETA " .. cachedRoute.etaText .. "|r") or ""
+            GameTooltip:AddLine("GPS Route (" .. mLbl .. ")" .. etaSuffix .. ":", 0.31, 0.85, 1.0)
             for li = 1, math.min(#cachedRoute.legs, 6) do
                 local lg = cachedRoute.legs[li]
                 local mark = (li == (cachedRoute.activeLegIdx or 1)) and "|cff00ff96> |r" or "  "
@@ -323,8 +346,13 @@ local function CreateCompassFrame()
                     txt = "Ride " .. tostring(lg.name or "Deeprun Tram")
                 elseif lg.kind == "PORTAL" then
                     txt = "Take " .. tostring(lg.name or "Portal")
+                elseif lg.kind == "TELEPORT" then
+                    txt = "Cast " .. tostring(lg.name or "Teleport")
                 end
                 GameTooltip:AddLine(string.format("%s%d. %s", mark, li, txt), 0.88, 0.93, 1.0, true)
+            end
+            if cachedRoute.altSuggestion and cachedRoute.altSuggestion.tooltipText then
+                GameTooltip:AddLine("Shortcut: " .. cachedRoute.altSuggestion.tooltipText, 1.0, 0.88, 0.45, true)
             end
         end
         GameTooltip:AddLine(" ", 1, 1, 1)
@@ -343,10 +371,10 @@ local function CreateCompassFrame()
     accentBar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0)
     accentBar:SetColorTexture(0.31, 0.82, 1.0, 0.9)
 
-    -- Arrow Slot
+    -- Arrow Slot (anchored cleanly to top quest section so bottom GPS bar has crisp separation!)
     local arrowBg = f:CreateTexture(nil, "BACKGROUND", nil, 1)
     arrowBg:SetSize(40, 40)
-    arrowBg:SetPoint("LEFT", f, "LEFT", 9, 0)
+    arrowBg:SetPoint("TOPLEFT", f, "TOPLEFT", 9, -7)
     arrowBg:SetColorTexture(0.03, 0.04, 0.06, 0.75)
 
     arrowTex = f:CreateTexture(nil, "OVERLAY")
@@ -357,21 +385,20 @@ local function CreateCompassFrame()
     -- Right-aligned distance badge (strictly bounded)
     distFS = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     distFS:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
-    distFS:SetWidth(54)
+    distFS:SetWidth(52)
     distFS:SetJustifyH("RIGHT")
     ns.ClampFontString(distFS, true)
 
-    -- Micro Tag ([PIN] / [AUTO] / [?])
+    -- Micro Tag ([PIN] / [AUTO] / [?]) — snug auto-width so there's no wasted gap before title!
     tagFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     tagFS:SetPoint("TOPLEFT", arrowBg, "TOPRIGHT", 8, -1)
-    tagFS:SetWidth(42)
     tagFS:SetJustifyH("LEFT")
     ns.ClampFontString(tagFS, true)
 
     -- Quest Title (strictly clamped between tag and distance!)
     titleFS = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    titleFS:SetPoint("LEFT", tagFS, "RIGHT", 2, 0)
-    titleFS:SetPoint("RIGHT", distFS, "LEFT", -4, 0)
+    titleFS:SetPoint("LEFT", tagFS, "RIGHT", 5, 0)
+    titleFS:SetPoint("RIGHT", distFS, "LEFT", -6, 0)
     titleFS:SetJustifyH("LEFT")
     ns.ClampFontString(titleFS, true)
 
@@ -383,10 +410,10 @@ local function CreateCompassFrame()
     subFS:SetTextColor(0.80, 0.86, 0.92, 1.0)
     ns.ClampFontString(subFS, true)
 
-    -- 1-Click Safe / Fast GPS Mode Toggle Pill (bottom-right)
+    -- 1-Click Safe / Fast GPS Mode Toggle Pill (anchored cleanly to Row 3 so optional Alt Shortcut fits below!)
     gpsModeBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
-    gpsModeBtn:SetSize(40, 15)
-    gpsModeBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -7, 5)
+    gpsModeBtn:SetSize(38, 15)
+    gpsModeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -7, -52)
     ns.ApplyBackdropStyle(gpsModeBtn, ns.BACKDROP_CLASSIC_CARD, 0.08, 0.13, 0.20, 0.95, 0.30, 0.65, 0.85, 0.85)
     gpsModeTxt = gpsModeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     gpsModeTxt:SetPoint("CENTER", 0, 0)
@@ -412,13 +439,29 @@ local function CreateCompassFrame()
     end)
     gpsModeBtn:Hide()
 
-    -- Turn-by-Turn GPS Instruction Strip (bottom row of Compass)
+    -- Live Estimated Time to Destination (ETA) Badge (sits neatly left of Safe/Fast pill)
+    gpsEtaFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    gpsEtaFS:SetPoint("RIGHT", gpsModeBtn, "LEFT", -6, 0)
+    gpsEtaFS:SetWidth(48)
+    gpsEtaFS:SetJustifyH("RIGHT")
+    ns.ClampFontString(gpsEtaFS, true)
+    gpsEtaFS:Hide()
+
+    -- Turn-by-Turn GPS Instruction Strip (Row 3 of Compass — always party-safe universal route!)
     gpsFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    gpsFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 6)
-    gpsFS:SetPoint("RIGHT", gpsModeBtn, "LEFT", -6, 0)
+    gpsFS:SetPoint("TOPLEFT", f, "TOPLEFT", 9, -54)
+    gpsFS:SetPoint("RIGHT", gpsEtaFS, "LEFT", -6, 0)
     gpsFS:SetJustifyH("LEFT")
     ns.ClampFontString(gpsFS, true)
     gpsFS:Hide()
+
+    -- Optional Alternate Shortcut Suggestion Strip (Row 4 — Hearthstone / Astral Recall / Class Teleports / Party Portals)
+    gpsAltFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    gpsAltFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 9, 5)
+    gpsAltFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 5)
+    gpsAltFS:SetJustifyH("LEFT")
+    ns.ClampFontString(gpsAltFS, true)
+    gpsAltFS:Hide()
 
     f:Hide()
     frame = f

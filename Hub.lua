@@ -1154,7 +1154,7 @@ end
 local function BuildSettingsTab(panel)
     local scrollOuter, content = CreateScrollArea(panel, 650, 422, 4)
     scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -4)
-    content:SetHeight(1030)
+    content:SetHeight(1062)
 
     local refreshers = {}
     local function AddRefresh(fn) table.insert(refreshers, fn) end
@@ -1429,7 +1429,7 @@ local function BuildSettingsTab(panel)
     fogAlphaHolder:SetSize(284, 24)
     fogAlphaHolder:SetPoint("TOPLEFT", c5, "TOPLEFT", 304, -178)
     AddRefresh(CreateSliderRow(fogAlphaHolder, 4, -2, "Fog See-Through", 25, 100, 5,
-        function() return math.floor((ns.db.map.fogRevealAlpha or 0.62) * 100 + 0.5) end,
+        function() return math.floor((ns.db.map.fogRevealAlpha or 0.40) * 100 + 0.5) end,
         function(v)
             ns.db.map.revealFog = true
             ns.db.map.fogRevealAlpha = ns.Clamp(v / 100.0, 0.25, 1.00)
@@ -1472,7 +1472,7 @@ local function BuildSettingsTab(panel)
     end)
 
     -- Card 6 (Full Width): GPS Turn-by-Turn Navigation (Roads, Gryphons, Boats, Zeppelins & Tram)
-    local c6 = CreateCard(content, 604, 128, "GPS Navigation (Roads, Gryphons, Boats, Zeppelins & Tram)")
+    local c6 = CreateCard(content, 604, 154, "GPS Navigation (Roads, Gryphons, Boats, Zeppelins & Tram)")
     c6:SetPoint("TOPLEFT", c5, "BOTTOMLEFT", 0, -8)
 
     local gpsLeftBoxes = {
@@ -1498,6 +1498,18 @@ local function BuildSettingsTab(panel)
         AddRefresh(function() cb:Refresh() end)
     end
 
+    local gpsAlphaHolder = CreateFrame("Frame", nil, c6)
+    gpsAlphaHolder:SetSize(284, 24)
+    gpsAlphaHolder:SetPoint("TOPLEFT", c6, "TOPLEFT", 2, -114)
+    AddRefresh(CreateSliderRow(gpsAlphaHolder, 4, -2, "Nav Line Opacity", 20, 100, 5,
+        function() return math.floor(((ns.db.gps and ns.db.gps.lineAlpha) or 0.70) * 100 + 0.5) end,
+        function(v)
+            if ns.db and ns.db.gps then
+                ns.db.gps.lineAlpha = ns.Clamp(v / 100.0, 0.20, 1.00)
+            end
+            if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end
+        end))
+
     local gpsModeToggle = CreateBtn(c6, 4, 276, 24, "")
     gpsModeToggle:SetPoint("TOPLEFT", c6, "TOPLEFT", 312, -28)
     gpsModeToggle:SetScript("OnClick", function()
@@ -1520,20 +1532,33 @@ local function BuildSettingsTab(panel)
             if ns.NavRouter and ns.NavRouter.Invalidate then ns.NavRouter.Invalidate() end
             if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
         end)
-    gpsKnownCb:SetPoint("TOPLEFT", c6, "TOPLEFT", 312, -58)
+    gpsKnownCb:SetPoint("TOPLEFT", c6, "TOPLEFT", 312, -56)
     AddRefresh(function() gpsKnownCb:Refresh() end)
 
+    local gpsTpCb = CreateCheckbox(c6, 4, "Suggest Teleport & Hearth Shortcuts", 270,
+        function() return not (ns.db.gps and ns.db.gps.useClassTeleports == false) end,
+        function(v)
+            ns.db.gps.useClassTeleports = v
+            if ns.NavRouter and ns.NavRouter.Invalidate then ns.NavRouter.Invalidate() end
+            if ns.Compass and ns.Compass.ForceRefresh then ns.Compass.ForceRefresh() end
+        end)
+    gpsTpCb:SetPoint("TOPLEFT", c6, "TOPLEFT", 312, -82)
+    AddRefresh(function() gpsTpCb:Refresh() end)
+
     local gpsHintFS = c6:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    gpsHintFS:SetPoint("TOPLEFT", c6, "TOPLEFT", 314, -86)
+    gpsHintFS:SetPoint("TOPLEFT", c6, "TOPLEFT", 314, -110)
     gpsHintFS:SetWidth(274)
     gpsHintFS:SetJustifyH("LEFT")
     gpsHintFS:SetTextColor(0.66, 0.76, 0.88)
     AddRefresh(function()
         local cnt = (ns.NavRouter and ns.NavRouter.GetKnownFlightCount) and ns.NavRouter.GetKnownFlightCount() or 0
+        local fac = (ns.NavRouter and ns.NavRouter.GetPlayerFaction) and ns.NavRouter.GetPlayerFaction() or nil
+        local facTag = (fac == "Horde") and "|cffff5555Horde|r (Zeppelins + Neutral Boats)"
+            or ((fac == "Alliance") and "|cff4fd1ffAlliance|r (Boats + Tram + Portals)" or "Detecting faction...")
         if cnt > 0 then
-            gpsHintFS:SetText(string.format("Synced |cff00ff96%d|r unlocked Flight Masters for this character.", cnt))
+            gpsHintFS:SetText(string.format("%s\nSynced |cff00ff96%d|r unlocked Flight Masters.", facTag, cnt))
         else
-            gpsHintFS:SetText("Visit any Flight Master once to auto-sync your unlocked flight paths.")
+            gpsHintFS:SetText(facTag .. "\nVisit any Flight Master once to auto-sync your flight paths.")
         end
     end)
 
