@@ -12,6 +12,9 @@ ignore:
   - .github
   - .gemini
   - .antigravity
+  - .agents
+  - GEMINI.md
+  - AGENTS.md
   - .vscode
   - .idea
   - scratch

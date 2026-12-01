@@ -1,6 +1,6 @@
 # QuestPad — Real-Time Azeroth GPS, Quest Companion & Dungeon Atlas
 
-[![Install on CurseForge](https://img.shields.io/badge/CurseForge-Install%20QuestPad-F16436?style=for-the-badge&logo=curseforge&logoColor=white)](https://www.curseforge.com/projects/1840923)
+[![Install on CurseForge](https://img.shields.io/badge/CurseForge-Install%20QuestPad-F16436?style=for-the-badge&logo=curseforge&logoColor=white)](https://www.curseforge.com/wow/addons/questpad)
 [![WoW: Forever 1.60.1](https://img.shields.io/badge/WoW%3A%20Forever-1.60.1-2B6CB0?style=for-the-badge)](https://github.com/PhatGlitch/QuestPad/releases/latest)
 
 > **Built for World of Warcraft: Forever (`1.60.1` / Interface `16001`)**  
@@ -16,7 +16,7 @@ Whether you're playing from the couch with a **DualSense / Xbox controller** or 
 
 ### Recommended: CurseForge App (1-Click Install & Auto-Updates)
 
-1. Open [**QuestPad on CurseForge**](https://www.curseforge.com/projects/1840923) and click **Install** (with the CurseForge App).
+1. Open [**QuestPad on CurseForge**](https://www.curseforge.com/wow/addons/questpad) and click **Install** (with the CurseForge App).
    - Automatically installs the required standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** database *(no full Questie addon needed!)* and keeps QuestPad updated automatically.
 2. Log in to **WoW: Forever** and **talk to any Flight Master once per continent** so QuestPad can sync your character's exact unlocked flight paths!
 

@@ -1,6 +1,9 @@
 # Antigravity / AI assistant & local scratch files
 .gemini/
 .antigravity/
+.agents/
+GEMINI.md
+AGENTS.md
 .claude/
 .cursor/
 .codex/
