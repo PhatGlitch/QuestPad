@@ -410,7 +410,7 @@ local function ShowRewardHighlight()
         ns.ApplyBackdropStyle(rewardBar, ns.BACKDROP_CLASSIC_CARD, 0.05, 0.07, 0.10, 0.96, 0.0, 1.0, 0.59, 0.95)
         rewardBar:ClearAllPoints()
         rewardBar:SetPoint("TOP", QuestFrame, "BOTTOM", 0, -6)
-        local pad = ns.GetPadIcons(12)
+        local pad = ns.GetPadIcons(16)
         rewardBar.hdr:SetText(rec.badgeText)
         rewardBar.sub:SetText(string.format("%s |cffffffff%s|r", pad.X, ns.Truncate(rec.itemName, 25)))
         if ns.IsGamepadActive() then

@@ -1114,7 +1114,12 @@ local function CreateRow(parent)
             if GameTooltip then
                 GameTooltip:SetOwner(self, "ANCHOR_LEFT")
                 GameTooltip:AddLine(expandedMembers[self.toggleMember] and "Collapse Party Quest List" or "Show All Quests for " .. self.toggleMember, 0.70, 0.60, 1.0)
-                GameTooltip:AddLine("Click to toggle, or use Mouse Wheel anywhere on this box to scroll!", 0.85, 0.85, 0.85, true)
+                if ns.IsGamepadActive() then
+                    local pad = ns.GetPadIcons(18)
+                    GameTooltip:AddLine(pad.A .. " Toggle list   " .. pad.UP .. pad.DOWN .. " Scroll (in Focus)", 0.85, 0.85, 0.85, true)
+                else
+                    GameTooltip:AddLine("Click to toggle, or use Mouse Wheel anywhere on this box to scroll!", 0.85, 0.85, 0.85, true)
+                end
                 GameTooltip:Show()
             end
             return
@@ -1179,12 +1184,29 @@ local function CreateRow(parent)
             GameTooltip:AddLine(ns.Truncate(q.description, 180), 0.78, 0.82, 0.88, true)
         end
         GameTooltip:AddLine(" ", 1, 1, 1)
+        local isPad = ns.IsGamepadActive()
+        local pad = isPad and ns.GetPadIcons(18) or nil
         if q.questId and ns.QuestData.GetQuestById(q.questId) then
             GameTooltip:AddLine("|cff00ff96Shared Quest — You also have this!|r", 0, 1, 0.6)
-            GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin / Unpin to Compass", 0.85, 0.85, 0.85)
-            GameTooltip:AddLine("|cffffd448Right-Click:|r Share with Party", 0.85, 0.85, 0.85)
+            if isPad then
+                GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin / Unpin to Compass|r", 0.85, 0.85, 0.85)
+                if PartyQuests.IsFocused() then
+                    GameTooltip:AddLine(pad.X .. " |cffffd448Share with Party|r   " .. pad.Y .. " |cff00ff96Party Hub|r", 0.85, 0.85, 0.85)
+                else
+                    local curBtns = ns.GetCursorClickIcons and ns.GetCursorClickIcons(18)
+                    local shareIcon = (curBtns and curBtns.hasCursorRight and curBtns.right) or pad.X
+                    GameTooltip:AddLine(shareIcon .. " |cffffd448Share with Party|r", 0.85, 0.85, 0.85)
+                end
+            else
+                GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin / Unpin to Compass", 0.85, 0.85, 0.85)
+                GameTooltip:AddLine("|cffffd448Right-Click:|r Share with Party", 0.85, 0.85, 0.85)
+            end
         elseif q.target and q.target.uiMapId then
-            GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin Party Member's Quest to Compass", 0.85, 0.85, 0.85)
+            if isPad then
+                GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin Party Member's Quest to Compass|r", 0.85, 0.85, 0.85)
+            else
+                GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin Party Member's Quest to Compass", 0.85, 0.85, 0.85)
+            end
         else
             GameTooltip:AddLine("|cff8899aaNot in your quest log|r", 0.7, 0.75, 0.8)
         end
@@ -1354,15 +1376,15 @@ local function CreatePartyFrame()
     -- Scrollable content viewport for smooth mouse-wheel scrolling!
     scrollFrame = CreateFrame("ScrollFrame", nil, f)
     scrollFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 4, -28)
-    scrollFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 14)
+    scrollFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 24)
 
     scrollChild = CreateFrame("Frame", nil, scrollFrame)
     scrollChild:SetSize(256, 20)
     scrollFrame:SetScrollChild(scrollChild)
 
     scrollHintFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    scrollHintFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 8, 2)
-    scrollHintFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 2)
+    scrollHintFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 4, 4)
+    scrollHintFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 4)
     scrollHintFS:SetJustifyH("CENTER")
     scrollHintFS:SetTextColor(0.62, 0.54, 0.90, 0.90)
     ns.ClampFontString(scrollHintFS, true)
@@ -1418,7 +1440,7 @@ local function CreatePartyFrame()
 
     local function UpdatePQFocusVisuals()
         RebuildSelectableRows()
-        if not pqFocused or #pqSelectable == 0 then
+        if not pqFocused then
             pqFocusHighlight:Hide()
             if hoverBorder and frame and not frame:IsMouseOver() then
                 hoverBorder:SetBackdropBorderColor(0.62, 0.48, 1.0, 0.85)
@@ -1426,12 +1448,16 @@ local function CreatePartyFrame()
             end
             return
         end
-        pqFocusIdx = ns.Clamp(pqFocusIdx, 1, #pqSelectable)
-        local targetRow = pqSelectable[pqFocusIdx]
         if hoverBorder then
             hoverBorder:SetBackdropBorderColor(0.0, 1.0, 0.59, 1.0)
             hoverBorder:Show()
         end
+        if #pqSelectable == 0 then
+            pqFocusHighlight:Hide()
+            return
+        end
+        pqFocusIdx = ns.Clamp(pqFocusIdx, 1, #pqSelectable)
+        local targetRow = pqSelectable[pqFocusIdx]
         pqFocusHighlight:ClearAllPoints()
         pqFocusHighlight:SetAllPoints(targetRow)
         pqFocusHighlight:Show()
@@ -1459,6 +1485,10 @@ local function CreatePartyFrame()
     f._canFocus = function()
         if not frame or not frame:IsShown() then return false end
         if ns.db and ns.db.party and ns.db.party.collapsed then return false end
+        RebuildSelectableRows()
+        return true
+    end
+    f._hasSelectable = function()
         RebuildSelectableRows()
         return #pqSelectable > 0
     end
@@ -1497,13 +1527,17 @@ local function CreatePartyFrame()
         RebuildSelectableRows()
         local handled = true
         if button == "PADDUP" then
-            pqFocusIdx = (pqFocusIdx > 1) and (pqFocusIdx - 1) or math.max(1, #pqSelectable)
-            ns.PlayClickSound(true)
-            UpdatePQFocusVisuals()
+            if #pqSelectable > 0 then
+                pqFocusIdx = (pqFocusIdx > 1) and (pqFocusIdx - 1) or #pqSelectable
+                ns.PlayClickSound(true)
+                UpdatePQFocusVisuals()
+            end
         elseif button == "PADDDOWN" then
-            pqFocusIdx = (pqFocusIdx < #pqSelectable) and (pqFocusIdx + 1) or 1
-            ns.PlayClickSound(true)
-            UpdatePQFocusVisuals()
+            if #pqSelectable > 0 then
+                pqFocusIdx = (pqFocusIdx < #pqSelectable) and (pqFocusIdx + 1) or 1
+                ns.PlayClickSound(true)
+                UpdatePQFocusVisuals()
+            end
         elseif button == "PAD1" then
             local targetRow = pqSelectable[pqFocusIdx]
             if targetRow then
@@ -1520,6 +1554,12 @@ local function CreatePartyFrame()
                 ns.PlayClickSound(true)
                 f._setFocus(false)
                 ns.Tracker.SetFocus(true)
+            end
+        elseif button == "PAD3" then
+            local targetRow = pqSelectable[pqFocusIdx]
+            if targetRow then
+                local onClick = targetRow:GetScript("OnClick")
+                if onClick then onClick(targetRow, "RightButton") end
             end
         elseif button == "PAD4" then
             ns.PlayClickSound(true)
@@ -1583,7 +1623,7 @@ local function CreatePartyFrame()
                         if GamepadHudMode and type(GamepadHudMode.IsShown) == "function" and GamepadHudMode:IsShown() and type(GamepadHudMode.Hide) == "function" then
                             pcall(GamepadHudMode.Hide, GamepadHudMode)
                         end
-                        PartyQuests.ToggleFocus()
+                        PartyQuests.ToggleFocus(true)
                     end
                 else
                     f._partyChordLocked = false
@@ -1597,7 +1637,8 @@ local function CreatePartyFrame()
     return f
 end
 
-local function GetPartyShortcutLabel()
+local function GetPartyShortcutLabel(iconSize)
+    local sz = iconSize or 18
     if type(GetBindingKey) == "function" then
         local ok, k1, k2 = pcall(GetBindingKey, "QUESTPAD_FOCUS_PARTY")
         if ok then
@@ -1608,12 +1649,12 @@ local function GetPartyShortcutLabel()
             end
             k = k or (type(k1) == "string" and k1 ~= "" and k1) or (type(k2) == "string" and k2 ~= "" and k2)
             if k and ns.FormatKeybind then
-                local fmt = ns.FormatKeybind(k, 11)
+                local fmt = ns.FormatKeybind(k, sz)
                 if fmt then return fmt end
             end
         end
     end
-    local pad = ns.GetPadIcons(11)
+    local pad = ns.GetPadIcons(sz)
     return pad.LB .. "+" .. pad.RB .. "+" .. pad.A
 end
 
@@ -1642,12 +1683,14 @@ function PartyQuests.ToggleFocus(fromShortcut)
     end
     if ns.db and ns.db.party and ns.db.party.collapsed then
         ns.db.party.collapsed = false
-        PartyQuests.Refresh()
     end
+    ScanNearbyUnitsForPartyQuests()
+    ProbeZonePartyQuests(true)
+    PartyQuests.Refresh()
     if PartyQuests.CanFocus() then
         PartyQuests.SetFocus(true)
     elseif fromShortcut then
-        ns.Print("|cffb49bffNo party quests to focus right now|r (join a party to track teammates' quests).")
+        ns.Print("|cffb49bffParty Quests:|r Join a party to focus teammates' quests.")
     elseif ns.Tracker and ns.Tracker.IsFocused and ns.Tracker.IsFocused() then
         ns.Tracker.SetFocus(false)
     end
@@ -1817,18 +1860,24 @@ function PartyQuests.Refresh()
 
     local pqIsFoc = frame and frame._isFocused and frame._isFocused() or false
     local showPadHint = ns.IsGamepadActive()
-    local needsScroll = contentH > (MAX_BOX_HEIGHT - 44)
-    local frameH = math.min(MAX_BOX_HEIGHT, contentH + ((needsScroll or pqIsFoc or showPadHint) and 44 or 34))
+    local footerPad = (pqIsFoc or showPadHint) and 52 or 44
+    local needsScroll = contentH > (MAX_BOX_HEIGHT - footerPad)
+    local frameH = math.min(MAX_BOX_HEIGHT, contentH + ((pqIsFoc or showPadHint) and 52 or (needsScroll and 46 or 34)))
     frame:SetHeight(frameH)
 
     if pqIsFoc then
-        local pad = ns.GetPadIcons(11)
-        scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 15)
-        scrollHintFS:SetText(string.format("%s%s Scroll  %s Pin  %s%s Quests  %s Exit", pad.UP, pad.DOWN, pad.A, pad.LB, pad.RB, pad.B))
+        local pad = ns.GetPadIcons(16)
+        local hasSel = frame and frame._hasSelectable and frame._hasSelectable() or false
+        scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 24)
+        if hasSel then
+            scrollHintFS:SetText(string.format("%s%s Scroll  %s Pin  %s%s Quests  %s Exit", pad.UP, pad.DOWN, pad.A, pad.LB, pad.RB, pad.B))
+        else
+            scrollHintFS:SetText(string.format("%s%s Quests  %s Party Hub  %s Exit", pad.LB, pad.RB, pad.Y, pad.B))
+        end
         scrollHintFS:Show()
     elseif showPadHint then
-        local sc = GetPartyShortcutLabel()
-        scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 15)
+        local sc = GetPartyShortcutLabel(18)
+        scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 24)
         if needsScroll then
             scrollHintFS:SetText(string.format("|cffb49bff%s|r Focus  |cff667788(more quests)|r", sc))
         else
@@ -1836,7 +1885,7 @@ function PartyQuests.Refresh()
         end
         scrollHintFS:Show()
     elseif needsScroll then
-        scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 15)
+        scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 18)
         scrollHintFS:SetText("Scroll Mouse Wheel for more")
         scrollHintFS:Show()
     else

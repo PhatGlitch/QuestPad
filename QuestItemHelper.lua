@@ -94,20 +94,20 @@ local function ExtractBindingFromButton(btn)
     end
     if cmd ~= "" then
         local k = PickBestBindingKey(cmd)
-        if k then return ns.FormatKeybind(k, 13) end
+        if k then return ns.FormatKeybind(k, 16) end
     end
     -- 2) Direct CLICK binding on button's global name (used by Blizzard Gamepad Action Bars & custom bars!)
     local bName = (type(btn.GetName) == "function") and ns.SafeString(btn:GetName(), "") or ""
     if bName ~= "" then
         local k = PickBestBindingKey("CLICK " .. bName .. ":LeftButton")
-        if k then return ns.FormatKeybind(k, 13) end
+        if k then return ns.FormatKeybind(k, 16) end
     end
     -- 3) Action slot -> standard binding command
     local slot = ns.SafeNumber(btn.action, 0)
     if slot > 0 then
         local slotCmd = ActionSlotToBindingCommand(slot)
         local k = slotCmd and PickBestBindingKey(slotCmd) or nil
-        if k then return ns.FormatKeybind(k, 13) end
+        if k then return ns.FormatKeybind(k, 16) end
     end
     -- 4) Visible HotKey FontString on button (fallback for custom bar addons / Forever Gamepad bars)
     if btn.HotKey and type(btn.HotKey.GetText) == "function" then
@@ -222,7 +222,7 @@ local function ResolveMacroBinding()
         local cmd = ActionSlotToBindingCommand(matchedSlot)
         local key = cmd and PickBestBindingKey(cmd) or nil
         if key then
-            return ns.FormatKeybind(key, 13), true
+            return ns.FormatKeybind(key, 16), true
         end
         return nil, true
     end
@@ -617,7 +617,9 @@ function QuestItemHelper.AutoMapPartyShortcut(verbose)
     local btns = {}
     CollectActionButtons(bar, btns, 0)
     if #btns == 0 then
-        if verbose then ns.Print("|cffffcc00Shortcuts Bar buttons have no action slots — L1+R1+Cross chord watcher is still active!|r") end
+        if verbose then
+            ns.Print("|cffffcc00Blizzard's L1+R1 Shortcuts Bar doesn't accept macros — no mapping needed! Just hold |cff00ff96L1+R1+Cross|r directly, or bind |cff4fd1ffFocus HUD Party Quests|r in Keybindings -> QuestPad (or |cff4fd1ff/qpad partymacro|r for a normal bar slot).|r")
+        end
         return false
     end
 
@@ -798,6 +800,9 @@ local function CreateItemHelperFrame()
         end
         if cachedMacroBindLabel then
             GameTooltip:AddLine("|cff4fd1ffPress:|r " .. cachedMacroBindLabel .. "  |cff8899aa(Macro: " .. MACRO_NAME .. ")|r", 0.85, 0.92, 1.0)
+        elseif ns.IsGamepadActive() then
+            local pad = ns.GetPadIcons(18)
+            GameTooltip:AddLine(pad.A .. " |cff4fd1ffUse Quest Item|r  |cff8899aa(or bind macro |cffffd448" .. MACRO_NAME .. "|r)|r", 0.85, 0.92, 1.0)
         else
             GameTooltip:AddLine("|cff4fd1ffClick:|r Use Quest Item (or bind macro |cffffd448" .. MACRO_NAME .. "|r)", 0.85, 0.92, 1.0)
         end

@@ -156,7 +156,7 @@ function NavRouter.MapPosToWorld(uiMapId, mx, my)
             local c = ns.SafeNumber(contId, -1)
             local wx = ns.SafeNumber(wp.x, nil)
             local wy = ns.SafeNumber(wp.y, nil)
-            if (c == 0 or c == 1) and wx and wy then
+            if (c == 0 or c == 1 or c == 2991) and wx and wy then
                 return c, wx, wy
             end
         end
@@ -295,7 +295,7 @@ function NavRouter.GetPlayerWorldPos(playerPos)
             local c = ns.SafeNumber(instId, -1)
             local wx = ns.SafeNumber(py, nil)
             local wy = ns.SafeNumber(px, nil)
-            if (c == 0 or c == 1) and wx and wy then
+            if (c == 0 or c == 1 or c == 2991) and wx and wy then
                 return c, wx, wy
             end
         end
@@ -343,6 +343,7 @@ end
 local function ContinentDisplayName(contId)
     if contId == 0 then return "Eastern Kingdoms" end
     if contId == 1 then return "Kalimdor" end
+    if contId == 2991 then return "Zephras Isle" end
     return "this continent"
 end
 
@@ -937,10 +938,10 @@ local function EnsureGraphBuilt()
         end
     end
 
-    -- 3) Add Boat & Zeppelin Docks + Routes
+    -- 3) Add Boat, Zeppelin & Airship Docks + Routes (Eastern Kingdoms, Kalimdor & Zephras Isle!)
     local dockGraphId = {}
     for did, dk in pairs(T.docks or {}) do
-        if dk.map == 0 or dk.map == 1 then
+        if dk.map == 0 or dk.map == 1 or dk.map == 2991 then
             local gid = AddNode(dk.map, dk.x, dk.y, "DOCK", did)
             dockGraphId[did] = gid
             local near = FindNearestRoadNodes(dk.map, dk.x, dk.y, 750, 2)
@@ -1016,6 +1017,29 @@ end
 --------------------------------------------------------------------------------
 -- Binary Min-Heap & Multimodal A* Search
 --------------------------------------------------------------------------------
+local function IsInsideCapitalCity(contId, wx, wy)
+    local T = ns.NavTransit
+    if not (T and type(T.zones) == "table") then return false end
+    for _, z in pairs(T.zones) do
+        if z.city and z.map == contId and wx >= z.minX and wx <= z.maxX and wy >= z.minY and wy <= z.maxY then
+            return true
+        end
+    end
+    return false
+end
+
+local function FilterCitySnapNodes(nearList)
+    if not nearList or #nearList <= 1 then return nearList end
+    local bestDist = nearList[1].dist or 0
+    -- Inside walled cities, never snap 30-60yd across a wall/building to another district when a real street is right here!
+    local maxAllowed = bestDist + 10.0
+    local out = { nearList[1] }
+    if nearList[2] and nearList[2].dist <= maxAllowed then
+        out[2] = nearList[2]
+    end
+    return out
+end
+
 local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     if not EnsureGraphBuilt() then return nil end
 
@@ -1025,11 +1049,14 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     local knownSet, knownCount = GetKnownTaxiSet()
     local isSafe = (mode == "SAFE")
     local T = ns.NavTransit
+    local startInCity = IsInsideCapitalCity(startMap, startX, startY)
+    local goalInCity = IsInsideCapitalCity(goalMap, goalX, goalY)
+    local inCity = startInCity or goalInCity
 
-    -- Quick direct-walk check if same continent & very close
+    -- Quick direct-walk check if same continent & very close (tight 22yd cutoff inside capital cities so we never cut through walls!)
     if startMap == goalMap then
         local directDist = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
-        local directCut = isSafe and DIRECT_CUT_SAFE or DIRECT_CUT_FAST
+        local directCut = inCity and 22 or (isSafe and DIRECT_CUT_SAFE or DIRECT_CUT_FAST)
         if directDist <= directCut then
             return {
                 mode = mode,
@@ -1049,6 +1076,8 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
 
     local startNear = FindNearestRoadNodes(startMap, startX, startY, 1600, 4)
     local goalNear = FindNearestRoadNodes(goalMap, goalX, goalY, 1600, 4)
+    if startInCity then startNear = FilterCitySnapNodes(startNear) end
+    if goalInCity then goalNear = FilterCitySnapNodes(goalNear) end
     if #startNear == 0 or #goalNear == 0 then
         -- Fallback: straight line if same continent
         if startMap == goalMap then
@@ -1146,8 +1175,8 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         HeapPush(nd, enterSec + Heuristic(nd))
     end
 
-    -- Also allow direct off-road walk if same continent & reasonable distance (so A* picks it if roads detour wildly)
-    if startMap == goalMap then
+    -- Also allow direct off-road walk if same continent & reasonable distance (disabled inside capital cities so we never cut through city walls!)
+    if startMap == goalMap and not inCity then
         local directDist = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
         if directDist <= 900 then
             local directPen = isSafe and 2.35 or 1.25
@@ -1160,7 +1189,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         end
     end
 
-    local maxExpansions = 8500
+    local maxExpansions = inCity and 14000 or 9500
     local expansions = 0
     local goalFound = false
 
@@ -1302,11 +1331,17 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     local curWalk = nil
     local totalSec = 0
 
-    -- Smooth polygonal road bends into organic curves via Chaikin corner-cutting (pins exact start & end)
+    -- Smooth polygonal road bends into organic curves via Chaikin corner-cutting (pins exact start & end).
+    -- Inside capital cities, keep street corners tight (1 gentle pass only on longer segments) so curves never clip building corners!
     local function SmoothWalkPolyline(rawPts)
         if not rawPts or #rawPts <= 2 then return rawPts end
         local pts = rawPts
-        local passes = (#pts <= 90) and 2 or 1
+        -- High-density wall-safe Chaikin curve subdivision:
+        -- More intermediate points so circular cities (Ironforge, Undercity, Stormwind) & winding roads
+        -- draw as fluid curves instead of jagged polygons, while clamping city corner pull <= 3.2 yd so
+        -- curves never clip into walls, canals, or lava!
+        local passes = (#pts <= 45) and 3 or ((#pts <= 140) and 2 or 1)
+        local minStep2 = inCity and 4.84 or 16.0 -- 2.2 yd in cities, 4.0 yd open world
         for _ = 1, passes do
             local out = { pts[1] }
             local n = #pts
@@ -1316,39 +1351,36 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                 local dx = b.x - a.x
                 local dy = b.y - a.y
                 local dist2 = dx * dx + dy * dy
-                if k == 1 then
-                    -- Keep exact start; place gentle curve control point toward first bend
-                    if dist2 > 225 then
-                        out[#out + 1] = { x = a.x + dx * 0.72, y = a.y + dy * 0.72 }
-                    end
-                elseif k == n - 1 then
-                    -- Approach exact end smoothly from last bend
-                    if dist2 > 225 then
-                        out[#out + 1] = { x = a.x + dx * 0.28, y = a.y + dy * 0.28 }
-                    end
-                else
-                    if dist2 > 144 then
-                        out[#out + 1] = { x = a.x + dx * 0.25, y = a.y + dy * 0.25 }
-                        out[#out + 1] = { x = a.x + dx * 0.75, y = a.y + dy * 0.75 }
+                if dist2 > 4.0 then
+                    local len = math.sqrt(dist2)
+                    local cut = inCity and math.min(0.24, 3.2 / len) or 0.25
+                    if k == 1 then
+                        out[#out + 1] = { x = a.x + dx * (1.0 - cut), y = a.y + dy * (1.0 - cut) }
+                    elseif k == n - 1 then
+                        out[#out + 1] = { x = a.x + dx * cut, y = a.y + dy * cut }
                     else
-                        out[#out + 1] = { x = (a.x + b.x) * 0.5, y = (a.y + b.y) * 0.5 }
+                        out[#out + 1] = { x = a.x + dx * cut, y = a.y + dy * cut }
+                        out[#out + 1] = { x = a.x + dx * (1.0 - cut), y = a.y + dy * (1.0 - cut) }
                     end
+                elseif k > 1 then
+                    out[#out + 1] = a
                 end
             end
             out[#out + 1] = pts[n]
-            -- Prune tiny collinear micro-steps (< 6 yd) to keep segment counts lean
+            -- Prune only tiny redundant micro-steps while keeping smooth dense curves
             local clean = { out[1] }
             for k = 2, #out - 1 do
                 local prev = clean[#clean]
                 local curP = out[k]
                 local dx = curP.x - prev.x
                 local dy = curP.y - prev.y
-                if (dx * dx + dy * dy) >= 36 then
+                if (dx * dx + dy * dy) >= minStep2 then
                     clean[#clean + 1] = curP
                 end
             end
             clean[#clean + 1] = out[#out]
             pts = clean
+            if #pts >= 220 then break end
         end
         return pts
     end
@@ -1644,11 +1676,12 @@ local function BuildStepSummary(route, pCont, px, py)
     local remainingSec = 0
 
     if curLeg.kind == "WALK" then
-        -- Advance past any smoothed curve waypoint within 16 yards
+        -- Tighter waypoint advance radius inside capital cities (8.5 yd) so compass hugs rings & doorways cleanly
+        local advanceYd = IsInsideCapitalCity(pCont, px, py) and 8.5 or 16.0
         while bestWalkPtIdx < #curLeg.points do
             local pt = curLeg.points[bestWalkPtIdx]
             local d = math.sqrt((px - pt.x) ^ 2 + (py - pt.y) ^ 2)
-            if d < 16 then
+            if d < advanceYd then
                 bestWalkPtIdx = bestWalkPtIdx + 1
             else
                 break
@@ -2168,6 +2201,195 @@ local function BuildEscortPathOverlay(route, target)
     end
 end
 
+--------------------------------------------------------------------------------
+-- Multi-Floor / Elevation Awareness (Old Ironforge <-> High Seat, Undercity <->
+-- Ruins of Lordaeron, & Sticky Dungeon-Exit Floor Memory)
+-- Note: WoW's Lua UnitPosition() returns 0 for Z; we detect floor changes from
+-- live subzone geometry, IsIndoors(), and instance-exit state so GPS routes
+-- cleanly up/down stairs & elevators and displays crisp Up/Down floor badges!
+--------------------------------------------------------------------------------
+local floorState = {
+    inOldIronforge = false,
+    lastInstanceId = 0,
+}
+
+-- Old Ironforge L-shaped staircase & spiderweb doorway waypoints (uiMapId = 1455)
+local OLD_IF_DOOR_X,  OLD_IF_DOOR_Y  = 0.435, 0.520 -- Spiderweb doorway left of King Magni (High Seat)
+local OLD_IF_MID_X,   OLD_IF_MID_Y   = 0.456, 0.514 -- Upper landing corner inside spiderweb passage
+local OLD_IF_BEND_X,  OLD_IF_BEND_Y  = 0.455, 0.473 -- North-east staircase bend down into Old Ironforge
+
+local function IsTargetInOldIronforge(uiMapId, x, y, questId)
+    if uiMapId ~= 1455 then return false end
+    -- Known Old Ironforge quest pickups/turn-ins (Thom Filch 96403, Afadra Dunwall 96394)
+    if questId == 96403 or questId == 96394 then
+        return true
+    end
+    if type(x) == "number" and type(y) == "number" then
+        local mx = (x <= 1.0) and (x * 100.0) or x
+        local my = (y <= 1.0) and (y * 100.0) or y
+        -- Lower Old Ironforge corridor & Hall of Thanes entrance pocket (25..36.5, 43..50.2)
+        if mx >= 25.0 and mx <= 36.5 and my >= 43.0 and my <= 50.2 then
+            return true
+        end
+    end
+    return false
+end
+
+local function UpdatePlayerFloorState(playerPos)
+    if not playerPos or playerPos.uiMapId ~= 1455 then
+        floorState.inOldIronforge = false
+        return
+    end
+    local sub = (type(GetSubZoneText) == "function") and string.lower(ns.SafeString(GetSubZoneText(), "")) or ""
+    local mx = (playerPos.x or 0) * 100.0
+    local my = (playerPos.y or 0) * 100.0
+
+    if sub == "old ironforge" then
+        floorState.inOldIronforge = true
+        return
+    end
+    -- On the main upper floor of Ironforge, north of y=50.5 is "The Great Forge" — NOT "The High Seat"!
+    -- Seeing "The High Seat" north of y=50.5 (e.g. 45.5, 47.3) uniquely identifies the Old Ironforge stair tunnel!
+    if sub == "the high seat" and my < 50.5 then
+        floorState.inOldIronforge = true
+        return
+    end
+    if sub == "the high seat" then
+        -- Stay in Old Ironforge mode while still inside the east stair pocket until exiting through the spiderweb door (~43.5, 52.0)
+        if floorState.inOldIronforge and mx >= 43.2 and my < 52.6 then
+            return
+        end
+        floorState.inOldIronforge = false
+        return
+    end
+    -- Any other main-floor Ironforge district clears Old Ironforge state
+    if sub ~= "" then
+        floorState.inOldIronforge = false
+    end
+end
+
+function NavRouter.GetTargetFloorRelation(playerPos, uiMapId, x, y, questId, kind)
+    if not playerPos or not playerPos.uiMapId or not uiMapId then return nil end
+    UpdatePlayerFloorState(playerPos)
+
+    local pMap = playerPos.uiMapId
+    -- 1) Ironforge (1455): Old Ironforge (Lower Vaults) <-> Main Floor (The High Seat / Great Forge)
+    if pMap == 1455 then
+        local targetLower = IsTargetInOldIronforge(uiMapId, x, y, questId)
+        if floorState.inOldIronforge and not targetLower then
+            local mx = (playerPos.x or 0) * 100.0
+            local my = (playerPos.y or 0) * 100.0
+            local wps = {}
+            if mx < 43.8 and my < 49.5 then
+                wps[#wps + 1] = { map = 1455, x = OLD_IF_BEND_X, y = OLD_IF_BEND_Y }
+            end
+            if my < 50.6 then
+                wps[#wps + 1] = { map = 1455, x = OLD_IF_MID_X, y = OLD_IF_MID_Y }
+            end
+            wps[#wps + 1] = { map = 1455, x = OLD_IF_DOOR_X, y = OLD_IF_DOOR_Y }
+            return {
+                dir = "UP",
+                short = "Upstairs",
+                hint = "Exit Old Ironforge stairs UP to The High Seat",
+                mode = "PREPEND",
+                waypoints = wps,
+                anchor = { map = 1455, x = OLD_IF_DOOR_X, y = OLD_IF_DOOR_Y },
+            }
+        elseif (not floorState.inOldIronforge) and targetLower then
+            return {
+                dir = "DOWN",
+                short = "Lower Floor",
+                hint = "Enter spiderweb passage left of King Magni down to Old Ironforge",
+                mode = "APPEND",
+                waypoints = {
+                    { map = 1455, x = OLD_IF_DOOR_X, y = OLD_IF_DOOR_Y },
+                    { map = 1455, x = OLD_IF_MID_X,  y = OLD_IF_MID_Y },
+                    { map = 1455, x = OLD_IF_BEND_X, y = OLD_IF_BEND_Y },
+                },
+                anchor = { map = 1455, x = OLD_IF_DOOR_X, y = OLD_IF_DOOR_Y },
+            }
+        end
+    end
+
+    -- 2) Undercity (1458): Underground City (IsIndoors) <-> Ruins of Lordaeron Surface (Outdoors / Tirisfal 1420)
+    if pMap == 1458 then
+        local indoors = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
+        local tx = (type(x) == "number" and x <= 1.0) and (x * 100.0) or (x or 0)
+        local ty = (type(y) == "number" and y <= 1.0) and (y * 100.0) or (y or 0)
+        local targetSurface = (uiMapId == 1420) or (uiMapId == 1458 and tx >= 58 and tx <= 76 and ty <= 24)
+        local targetUnderground = (uiMapId == 1458) and not targetSurface
+        if indoors and targetSurface then
+            return {
+                dir = "UP",
+                short = "Upstairs",
+                hint = "Take Undercity Elevator UP to Ruins of Lordaeron",
+            }
+        elseif (not indoors) and targetUnderground then
+            return {
+                dir = "DOWN",
+                short = "Downstairs",
+                hint = "Take Undercity Elevator DOWN into Undercity",
+            }
+        end
+    end
+
+    return nil
+end
+
+local function SpliceFloorWaypointsIntoRoute(route, floorRel, pCont, px, py, gCont, gx, gy)
+    if not route or not route.legs or not floorRel or not floorRel.waypoints then return end
+    local wpWorld = {}
+    for i = 1, #floorRel.waypoints do
+        local wp = floorRel.waypoints[i]
+        local c, wx, wy = NavRouter.MapPosToWorld(wp.map, wp.x, wp.y)
+        if c == pCont and wx and wy then
+            wpWorld[#wpWorld + 1] = { x = wx, y = wy }
+        end
+    end
+    if #wpWorld == 0 then return end
+
+    if floorRel.mode == "PREPEND" then
+        -- Replace/prepend onto first WALK leg on pCont: player -> staircase waypoints -> rest of route
+        local firstWalk = route.legs[1]
+        if firstWalk and firstWalk.kind == "WALK" and firstWalk.map == pCont and firstWalk.points then
+            local newPts = { { x = px, y = py } }
+            for i = 1, #wpWorld do newPts[#newPts + 1] = wpWorld[i] end
+            for i = 1, #firstWalk.points do
+                local lp = firstWalk.points[i]
+                local prev = newPts[#newPts]
+                if not prev or math.sqrt((lp.x - prev.x) ^ 2 + (lp.y - prev.y) ^ 2) > 4 then
+                    newPts[#newPts + 1] = lp
+                end
+            end
+            firstWalk.points = newPts
+        else
+            local newPts = { { x = px, y = py } }
+            for i = 1, #wpWorld do newPts[#newPts + 1] = wpWorld[i] end
+            table.insert(route.legs, 1, {
+                kind = "WALK",
+                map = pCont,
+                points = newPts,
+                yards = 60,
+                sec = 8,
+            })
+        end
+    elseif floorRel.mode == "APPEND" and pCont == gCont then
+        local lastWalk = route.legs[#route.legs]
+        if lastWalk and lastWalk.kind == "WALK" and lastWalk.map == gCont and lastWalk.points then
+            local newPts = {}
+            for i = 1, #lastWalk.points do newPts[#newPts + 1] = lastWalk.points[i] end
+            for i = 1, #wpWorld do
+                local prev = newPts[#newPts]
+                if not prev or math.sqrt((wpWorld[i].x - prev.x) ^ 2 + (wpWorld[i].y - prev.y) ^ 2) > 4 then
+                    newPts[#newPts + 1] = wpWorld[i]
+                end
+            end
+            newPts[#newPts + 1] = { x = gx, y = gy }
+            lastWalk.points = newPts
+        end
+    end
+end
+
 function NavRouter.GetActiveRoute(playerPos, target)
     if not NavRouter.IsEnabled() or not playerPos or not target then
         return nil
@@ -2193,11 +2415,15 @@ function NavRouter.GetActiveRoute(playerPos, target)
         end
     end
 
+    -- Multi-floor transition check (Old Ironforge <-> High Seat, Undercity <-> Surface)
+    local floorRel = NavRouter.GetTargetFloorRelation(playerPos, target.uiMapId, target.x, target.y, target.questId, target.kind)
+    local floorKey = floorRel and (floorRel.dir .. ":" .. tostring(floorRel.waypoints and #floorRel.waypoints or 0)) or "SAME"
+
     local mode = NavRouter.GetMode()
     local destLocKind = ResolveTargetLocKind(target)
     local now = (type(GetTime) == "function") and GetTime() or 0
-    local destKey = string.format("%s:%s:%d:%d:%d:%d:%d",
-        mode, destLocKind or "OUT", target.questId or 0, guideStepIdx, gCont, math.floor(gx / 8), math.floor(gy / 8))
+    local destKey = string.format("%s:%s:%s:%d:%d:%d:%d:%d",
+        mode, floorKey, destLocKind or "OUT", target.questId or 0, guideStepIdx, gCont, math.floor(gx / 8), math.floor(gy / 8))
 
     local needRecalc = (not cachedRoute) or (cachedKey ~= destKey)
     if not needRecalc and cachedRoute then
@@ -2221,7 +2447,58 @@ function NavRouter.GetActiveRoute(playerPos, target)
                 ns.Print("Tip: Talk to any Flight Master once on |cff4fd1ff" .. ContinentDisplayName(pCont) .. "|r so GPS knows your unlocked flight paths!")
             end
         end
-        cachedRoute = RunAStar(pCont, px, py, gCont, gx, gy, mode)
+        if floorRel and floorRel.anchor and floorRel.mode == "PREPEND" then
+            -- Two-stage floor exit (e.g. Old Ironforge -> High Seat doorway):
+            -- Route cleanly ONLY along the lower-floor staircase to the doorway so 2D projection never shortcuts through walls!
+            local pts = { { x = px, y = py } }
+            local totalYd = 0
+            local lastX, lastY = px, py
+            for wi = 1, #(floorRel.waypoints or {}) do
+                local wp = floorRel.waypoints[wi]
+                local wc, wx, wy = NavRouter.MapPosToWorld(wp.map, wp.x, wp.y)
+                if wc == pCont and wx and wy then
+                    local segD = math.sqrt((wx - lastX) ^ 2 + (wy - lastY) ^ 2)
+                    if segD > 3 then
+                        -- Insert gentle intermediate points for smooth ribbon curves along the stairs
+                        if segD > 12 then
+                            pts[#pts + 1] = { x = lastX + (wx - lastX) * 0.35, y = lastY + (wy - lastY) * 0.35 }
+                            pts[#pts + 1] = { x = lastX + (wx - lastX) * 0.70, y = lastY + (wy - lastY) * 0.70 }
+                        end
+                        pts[#pts + 1] = { x = wx, y = wy }
+                        totalYd = totalYd + segD
+                        lastX, lastY = wx, wy
+                    end
+                end
+            end
+            local walkSpd = EstimateWalkSpeed()
+            cachedRoute = {
+                mode = mode,
+                legs = {
+                    {
+                        kind = "WALK",
+                        map = pCont,
+                        points = pts,
+                        yards = totalYd,
+                        sec = totalYd / walkSpd,
+                    },
+                },
+                totalSec = totalYd / walkSpd,
+                goalMap = pCont,
+                goalX = lastX,
+                goalY = lastY,
+            }
+        elseif floorRel and floorRel.anchor and floorRel.mode == "APPEND" then
+            -- Two-stage floor descent (e.g. Main Ironforge -> Old Ironforge spiderweb doorway):
+            -- Route cleanly along upper streets ONLY to the stairs doorway (never drawing a straight laser across the lava to the lower floor)!
+            local ac, ax, ay = NavRouter.MapPosToWorld(floorRel.anchor.map, floorRel.anchor.x, floorRel.anchor.y)
+            if ac == pCont and ax and ay then
+                cachedRoute = RunAStar(pCont, px, py, ac, ax, ay, mode)
+            else
+                cachedRoute = RunAStar(pCont, px, py, gCont, gx, gy, mode)
+            end
+        else
+            cachedRoute = RunAStar(pCont, px, py, gCont, gx, gy, mode)
+        end
         cachedKey = destKey
         cachedAt = now
         routeRevision = routeRevision + 1
@@ -2261,6 +2538,21 @@ function NavRouter.GetActiveRoute(playerPos, target)
         end
     end
 
+    -- Apply live multi-floor elevation callout (Old Ironforge <-> High Seat, Undercity <-> Surface)
+    if cachedRoute then
+        if floorRel then
+            cachedRoute.floorDir = floorRel.dir
+            cachedRoute.floorShort = floorRel.short
+            cachedRoute.floorHint = floorRel.hint
+            local fBadge = (floorRel.dir == "UP") and "|cff00ff96▲ UP|r " or "|cffffb84d▼ DOWN|r "
+            cachedRoute.stepText = fBadge .. "|cffd9f2ff" .. floorRel.hint .. "|r"
+        else
+            cachedRoute.floorDir = nil
+            cachedRoute.floorShort = nil
+            cachedRoute.floorHint = nil
+        end
+    end
+
     return cachedRoute
 end
 
@@ -2283,9 +2575,36 @@ function NavRouter.GetMinimapPolyline(playerPos)
     local pts = {}
     local playerIndoors = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
     local destLocKind = cachedRoute.destLocKind
-    if leg.kind == "WALK" and leg.map == pCont and leg.points then
-        local startPt = cachedRoute.activeWalkPtIdx or 1
-        local firstNext = leg.points[startPt]
+    if leg.kind == "WALK" and leg.map == pCont and leg.points and #leg.points >= 2 then
+        local lpts = leg.points
+        local nPts = #lpts
+        local hintIdx = ns.Clamp(cachedRoute.activeWalkPtIdx or 1, 1, nPts)
+        -- Live closest-point projection on a tight window around hintIdx so the minimap ribbon
+        -- glides smoothly at 60fps with ZERO 0.22s snap-back or twitchy hook under the player arrow!
+        local winLo = math.max(1, hintIdx - 12)
+        local winHi = math.min(nPts - 1, hintIdx + 18)
+        local bestD2 = 1e18
+        local bestSeg = math.min(hintIdx, nPts - 1)
+        local projX, projY = lpts[bestSeg].x, lpts[bestSeg].y
+        for si = winLo, winHi do
+            local a, b = lpts[si], lpts[si + 1]
+            local vx, vy = b.x - a.x, b.y - a.y
+            local len2 = vx * vx + vy * vy
+            local t = 0
+            if len2 > 1e-4 then
+                t = ((px - a.x) * vx + (py - a.y) * vy) / len2
+                if t < 0 then t = 0 elseif t > 1 then t = 1 end
+            end
+            local cx, cy = a.x + vx * t, a.y + vy * t
+            local d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy)
+            if d2 < bestD2 then
+                bestD2 = d2
+                bestSeg = si
+                projX, projY = cx, cy
+            end
+        end
+
+        local firstNext = lpts[bestSeg + 1] or lpts[nPts]
         local pLocKind = firstNext and firstNext.locKind or nil
         local pLocBlend = firstNext and firstNext.locBlend or 0.0
         local pDanger = firstNext and firstNext.danger or 0
@@ -2296,19 +2615,37 @@ function NavRouter.GetMinimapPolyline(playerPos)
                 pLocKind = "INDOORS"; pLocBlend = 0.85
             end
         end
-        pts[1] = { x = px, y = py, locKind = pLocKind, locBlend = pLocBlend, danger = pDanger }
-        for i = startPt, #leg.points do
-            local lp = leg.points[i]
-            if playerIndoors and destLocKind == "CAVE" and (lp.locBlend or 0) < 1.0 then
-                pts[#pts + 1] = { x = lp.x, y = lp.y, locKind = "CAVE", locBlend = 1.0, danger = lp.danger or 0 }
-            else
-                pts[#pts + 1] = lp
+
+        -- When on/near the road (<= 10 yd), anchor smoothly at the exact projected road point so the
+        -- ribbon stays rock-steady under the player arrow; when off-road, connect cleanly to (projX, projY).
+        local anchorX, anchorY = projX, projY
+        if bestD2 > 100.0 then
+            pts[#pts + 1] = { x = px, y = py, locKind = pLocKind, locBlend = pLocBlend, danger = pDanger }
+        end
+        pts[#pts + 1] = { x = anchorX, y = anchorY, locKind = pLocKind, locBlend = pLocBlend, danger = pDanger }
+
+        local startPt = bestSeg + 1
+        for i = startPt, nPts do
+            local lp = lpts[i]
+            -- Skip ultra-close initial vertex right on top of the anchor (< 2.2 yd) to prevent micro-hooks
+            if i == startPt and i < nPts then
+                local dx0, dy0 = lp.x - anchorX, lp.y - anchorY
+                if (dx0 * dx0 + dy0 * dy0) < 4.84 then
+                    lp = nil
+                end
             end
-            -- Only need points within ~650 yards for the minimap
-            local dx = lp.x - px
-            local dy = lp.y - py
-            if (dx * dx + dy * dy) > 650 * 650 then
-                break
+            if lp then
+                if playerIndoors and destLocKind == "CAVE" and (lp.locBlend or 0) < 1.0 then
+                    pts[#pts + 1] = { x = lp.x, y = lp.y, locKind = "CAVE", locBlend = 1.0, danger = lp.danger or 0 }
+                else
+                    pts[#pts + 1] = lp
+                end
+                -- Only need points within ~650 yards for the minimap
+                local dx = lp.x - px
+                local dy = lp.y - py
+                if (dx * dx + dy * dy) > 650 * 650 then
+                    break
+                end
             end
         end
     elseif (leg.fromMap or leg.map) == pCont and leg.fromX and leg.fromY then
@@ -2711,6 +3048,36 @@ end)
 ns.RegisterEvent("BIND_LOCATION_CHANGED", function()
     RecordCurrentBindLocation()
     NavRouter.Invalidate()
+end)
+
+local function CheckInstanceExitFloorState()
+    if type(GetInstanceInfo) ~= "function" then return end
+    local ok, _, _, _, _, _, _, _, instId = pcall(GetInstanceInfo)
+    instId = (ok and ns.SafeNumber(instId, 0)) or 0
+    if floorState.lastInstanceId == 3065 and instId == 0 then
+        -- Just exited The Hall of Thanes directly into Old Ironforge!
+        floorState.inOldIronforge = true
+        NavRouter.Invalidate()
+    end
+    floorState.lastInstanceId = instId
+end
+
+ns.RegisterEvent("PLAYER_ENTERING_WORLD", function()
+    CheckInstanceExitFloorState()
+end)
+
+ns.RegisterEvent("ZONE_CHANGED_NEW_AREA", function()
+    CheckInstanceExitFloorState()
+end)
+
+ns.RegisterEvent("ZONE_CHANGED", function()
+    if ns.QuestData and ns.QuestData.GetPlayerPosition then
+        local prev = floorState.inOldIronforge
+        UpdatePlayerFloorState(ns.QuestData.GetPlayerPosition())
+        if prev ~= floorState.inOldIronforge then
+            NavRouter.Invalidate()
+        end
+    end
 end)
 
 ns.RegisterCallback("PIN_CHANGED", function()

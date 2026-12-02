@@ -89,6 +89,9 @@ T.zones = {
 	[1457] = { city = "Alliance", zone = 1438, map = 1, minX = 9533, minY = 1880, maxX = 10238, maxY = 2938 },
 	[1458] = { city = "Horde", zone = 1420, map = 0, minX = 1238, minY = -86, maxX = 1878, maxY = 873 }, -- Undercity
 	[2548] = { low = 36, high = 44, map = 0, minX = -9700, minY = -6742, maxX = -6467, maxY = -1892 }, -- Riverglades
+	[2482] = { low = 55, high = 60, map = 1, minX = 3990, minY = -4396, maxX = 6304, maxY = -923 }, -- Mount Hyjal (Forever)
+	[2652] = { low = 38, high = 44, map = 1, minX = -3267, minY = -25, maxX = -1900, maxY = 2025 }, -- Shen'dralas (Forever)
+	[2521] = { low = 1, high = 12, map = 2991, minX = 1248, minY = -1331, maxX = 4956, maxY = 4231 }, -- Zephras Isle (Forever Skyborne)
 }
 
 -- Flight Masters (Gryphons / Wind Riders / Hippogryphs / Bats)

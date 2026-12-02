@@ -104,8 +104,25 @@ local function UpdateCompassDisplay(target, playerPos)
     local targetIsDungeon = (target.loc and target.loc.isDungeon) and true or false
     local needEnterCave = targetIsCave and (not playerIndoors) and target.sameContinent and (target.dist or 999999) <= 90
     local needGoOutside = playerIndoors and (not targetIsCave) and (not targetIsDungeon) and target.sameContinent and (target.dist or 0) >= 40
+    local floorRel = (ns.NavRouter and ns.NavRouter.GetTargetFloorRelation and playerPos)
+        and ns.NavRouter.GetTargetFloorRelation(playerPos, target.uiMapId, target.x, target.y, target.questId, target.kind) or nil
 
-    if isArrived then
+    -- Live Multimodal GPS Turn-by-Turn Integration (Road / Gryphon / Boat / Zeppelin / Tram / Multi-Floor Stairs)
+    cachedRoute = nil
+    if (not isArrived or floorRel) and ns.NavRouter and ns.NavRouter.IsEnabled and ns.NavRouter.IsEnabled() then
+        cachedRoute = ns.NavRouter.GetActiveRoute(playerPos, target)
+    end
+
+    if floorRel then
+        local fArrow = (floorRel.dir == "UP") and "|cff00ff96▲|r " or "|cffffb84d▼|r "
+        if isArrived then
+            distFS:SetText((floorRel.dir == "UP") and "|cff00ff96▲ UP!|r" or "|cffffb84d▼ DN!|r")
+        elseif not target.sameContinent then
+            distFS:SetText("|cff8899aaFar|r")
+        else
+            distFS:SetText(fArrow .. "|cffffffff" .. ns.FormatYards(target.dist) .. "|r")
+        end
+    elseif isArrived then
         if needEnterCave then
             distFS:SetText("|cffffbe44Below!|r")
         else
@@ -124,10 +141,15 @@ local function UpdateCompassDisplay(target, playerPos)
     if target.isEscort then
         sub = (sub ~= "" and ("|cffffa834[Escort]|r " .. sub)) or "|cffffa834[Escort]|r"
     end
-    if needEnterCave then
+    if floorRel then
+        local fTag = (floorRel.dir == "UP") and "|cff00ff96▲ Upstairs|r" or "|cffffb84d▼ Lower Floor|r"
+        sub = (sub ~= "" and (fTag .. " • " .. sub)) or fTag
+    elseif needEnterCave then
         sub = "|cffffbe44Enter Cave / Below|r • " .. sub
     elseif needGoOutside then
         sub = "|cff4fd1ffExit Outside|r • " .. sub
+    elseif isArrived and playerIndoors then
+        sub = (sub ~= "" and (sub .. " • |cff8899aaCheck above/below|r")) or "|cff8899aaCheck above/below|r"
     elseif target.loc and ns.QuestData and ns.QuestData.FormatLocationTag then
         local locTag = ns.QuestData.FormatLocationTag(target.loc)
         if locTag ~= "" then
@@ -135,12 +157,6 @@ local function UpdateCompassDisplay(target, playerPos)
         end
     end
     subFS:SetText(sub)
-
-    -- Live Multimodal GPS Turn-by-Turn Integration (Road / Gryphon / Boat / Zeppelin / Tram)
-    cachedRoute = nil
-    if not isArrived and ns.NavRouter and ns.NavRouter.IsEnabled and ns.NavRouter.IsEnabled() then
-        cachedRoute = ns.NavRouter.GetActiveRoute(playerPos, target)
-    end
 
     if cachedRoute and cachedRoute.stepText and cachedRoute.stepText ~= "" and gpsFS and gpsModeBtn then
         local hasAlt = (cachedRoute.altSuggestion and cachedRoute.altSuggestion.shortText and cachedRoute.altSuggestion.shortText ~= "")
@@ -391,8 +407,15 @@ local function CreateCompassFrame()
             end
         end
         GameTooltip:AddLine(" ", 1, 1, 1)
-        GameTooltip:AddLine("|cff4fd1ffLeft-Drag:|r Move Compass", 0.85, 0.85, 0.85)
-        GameTooltip:AddLine("|cff00ff96Right-Click:|r Open QuestPad Hub (/qpad)", 0.85, 0.85, 0.85)
+        if ns.IsGamepadActive() then
+            local pad = ns.GetPadIcons(18)
+            local curBtns = ns.GetCursorClickIcons and ns.GetCursorClickIcons(18)
+            local rIcon = (curBtns and curBtns.right) or pad.X
+            GameTooltip:AddLine(rIcon .. " |cff00ff96Open QuestPad Hub (/qpad)|r", 0.85, 0.85, 0.85)
+        else
+            GameTooltip:AddLine("|cff4fd1ffLeft-Drag:|r Move Compass", 0.85, 0.85, 0.85)
+            GameTooltip:AddLine("|cff00ff96Right-Click:|r Open QuestPad Hub (/qpad)", 0.85, 0.85, 0.85)
+        end
         GameTooltip:Show()
     end)
     f:SetScript("OnLeave", function()
@@ -466,7 +489,12 @@ local function CreateCompassFrame()
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:ClearLines()
         GameTooltip:AddLine("|cff4fd1ffToggle GPS Mode|r", 1, 1, 1)
-        GameTooltip:AddLine("Click to switch between |cff00ff96Safest / Common-Sense|r (roads, avoids high-level zones & enemy towns) and |cffffd100Shortest / Fastest|r.", 0.85, 0.92, 1.0, true)
+        if ns.IsGamepadActive() then
+            local pad = ns.GetPadIcons(18)
+            GameTooltip:AddLine(pad.A .. " Switch between |cff00ff96Safest / Common-Sense|r (roads, avoids high-level zones & enemy towns) and |cffffd100Shortest / Fastest|r.", 0.85, 0.92, 1.0, true)
+        else
+            GameTooltip:AddLine("Click to switch between |cff00ff96Safest / Common-Sense|r (roads, avoids high-level zones & enemy towns) and |cffffd100Shortest / Fastest|r.", 0.85, 0.92, 1.0, true)
+        end
         GameTooltip:Show()
     end)
     gpsModeBtn:SetScript("OnLeave", function()

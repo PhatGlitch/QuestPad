@@ -37,6 +37,109 @@ local DUNGEONS = {
         },
     },
     {
+        id = 3065, name = "The Hall of Thanes", short = "HoT", minLv = 13, maxLv = 20,
+        zone = "Ironforge", areaIds = { 16919 },
+        entrance = { uiMapId = 1455, x = 27.6, y = 47.8 },
+        summary = "Old Ironforge beneath the High Seat (take the spiderweb passage left of King Magni). Clear Faldrim's room before pulling, kill Magmatus's summoner first, and clear Durgen's vault before his Fear!",
+        floors = {
+            {
+                name = "The Hall of Thanes",
+                -- Native WoW: Forever (1.60.1) WMOMinimapTexture FileDataIDs (WMOID 20708, sorted by elevation)
+                pieces = {
+                    { 8113282, 0.2145, 0.0080, 0.1142, 0.1713, true },
+                    { 8113286, 0.2145, 0.1793, 0.1142, 0.1713, true },
+                    { 8113292, 0.2145, 0.3506, 0.1142, 0.1713, true },
+                    { 8113297, 0.2145, 0.5220, 0.1142, 0.1713, true },
+                    { 8113303, 0.2145, 0.6933, 0.1142, 0.1713, true },
+                    { 8113309, 0.3287, 0.0080, 0.1142, 0.1713, true },
+                    { 8113314, 0.3287, 0.1793, 0.1142, 0.1713, true },
+                    { 8113321, 0.3287, 0.3506, 0.1142, 0.1713, true },
+                    { 8113327, 0.3287, 0.5220, 0.1142, 0.1713, true },
+                    { 8113333, 0.3287, 0.6933, 0.1142, 0.1713, true },
+                    { 8113340, 0.4429, 0.0080, 0.1142, 0.1713, true },
+                    { 8113346, 0.4429, 0.1793, 0.1142, 0.1713, true },
+                    { 8113353, 0.4429, 0.3506, 0.1142, 0.1713, true },
+                    { 8113359, 0.4429, 0.5220, 0.1142, 0.1713, true },
+                    { 8113364, 0.4429, 0.6933, 0.1142, 0.1713, true },
+                    { 8113370, 0.5571, 0.0080, 0.1142, 0.1713, true },
+                    { 8113376, 0.5571, 0.1793, 0.1142, 0.1713, true },
+                    { 8113380, 0.5571, 0.3506, 0.1142, 0.1713, true },
+                    { 8113384, 0.5571, 0.5220, 0.1142, 0.1713, true },
+                    { 8113390, 0.5571, 0.6933, 0.1142, 0.1713, true },
+                    { 8113397, 0.6713, 0.0080, 0.1142, 0.1713, true },
+                    { 8113403, 0.6713, 0.1793, 0.1142, 0.1713, true },
+                    { 8113409, 0.6713, 0.3506, 0.1142, 0.1713, true },
+                    { 8113414, 0.6713, 0.5220, 0.1142, 0.1713, true },
+                    { 8113419, 0.6713, 0.6933, 0.1142, 0.1713, true },
+                    { 8113448, 0.5425, 0.5378, 0.1142, 0.1713, true },
+                    { 8113455, 0.5425, 0.7091, 0.1142, 0.1713, true },
+                    { 8113430, 0.4762, 0.5898, 0.1142, 0.0857, true },
+                    { 8113229, 0.5154, 0.6992, 0.1142, 0.1713, true },
+                    { 8113241, 0.2591, 0.6991, 0.1142, 0.1713, true },
+                    { 8113442, 0.3880, 0.8428, 0.0571, 0.0214, true },
+                    { 8113436, 0.4534, 0.8428, 0.0571, 0.0214, true },
+                    { 8113219, 0.3583, 0.7049, 0.0286, 0.1713, true },
+                    { 8113251, 0.3844, 0.7186, 0.0286, 0.0214, true },
+                    { 8113247, 0.3844, 0.7926, 0.0286, 0.0214, true },
+                    { 8113207, 0.4727, 0.7926, 0.0286, 0.0214, true },
+                    { 8113263, 0.4893, 0.7048, 0.0286, 0.1713, true },
+                    { 8113223, 0.4727, 0.7186, 0.0286, 0.0214, true },
+                    { 8113235, 0.3659, 0.8177, 0.0286, 0.0428, true },
+                    { 8113257, 0.4857, 0.8177, 0.0286, 0.0428, true },
+                    { 8113269, 0.3992, 0.5831, 0.1142, 0.1713, true },
+                    { 8113201, 0.4082, 0.8207, 0.1142, 0.1713, true },
+                    { 8113275, 0.3981, 0.3056, 0.1142, 0.1713, true },
+                    { 8113213, 0.3991, 0.7019, 0.1142, 0.1713, true },
+                    { 8113424, 0.4244, 0.4140, 0.0286, 0.0857, true },
+                },
+            },
+        },
+        bosses = {
+            { name = "Faldrim Anvilmar", npcId = 261306, level = 15, floor = 1, x = 0.31, y = 0.76, hint = "Royal Crypts (west wing). Clear patrolling ghosts first; interrupt Mind Blast and decurse Anvilmar's Curse (-20% speed)." },
+            { name = "Magmatus", npcId = 261316, level = 15, floor = 1, x = 0.57, y = 0.75, hint = "Magma chamber (east wing). Focus down the Dark Iron Summoner first to stop extra fire elementals, then tank Magmatus against a wall." },
+            { name = "Plunder", npcId = 261311, level = 15, floor = 1, x = 0.59, y = 0.61, hint = "East digging halls. Heavy golem with Knock Away — tank with your back to a wall and cleave adds." },
+            { name = "Durgen Dirgehammer", npcId = 261319, level = 16, floor = 1, x = 0.44, y = 0.36, hint = "Final boss in the northern reliquary vaults! Clear the entire room BEFORE pulling so his Fear doesn't scatter players into trash. Drops Durgen Dirgehammer's Head ([Old Ironforge Incursion])." },
+        },
+        pois = {
+            { name = "Ghostly Attendant (Quest)", kind = "QUEST", npcId = 265002, floor = 1, x = 0.44, y = 0.77, keywords = { "grudge", "ghostly", "attendant", "anvilmar" }, hint = "Inside the entrance chamber — offers [An Ancient Grudge] to defeat Faldrim Anvilmar." },
+            { name = "Dwarven Heirlooms & Crypt Spirits", kind = "OBJECT", floor = 1, x = 0.44, y = 0.64, keywords = { "heirloom", "apparition", "tormented", "restless", "treaty" }, hint = "Collect Dwarven Heirlooms from alcoves and vaults throughout the dungeon ([Important Heirlooms] from Thom Filch in Ironforge)." },
+        },
+    },
+    {
+        id = 2999, name = "Ruins of Lordaeron", short = "RoL", minLv = 15, maxLv = 22,
+        zone = "Undercity", areaIds = { 16611 },
+        entrance = { uiMapId = 1458, x = 72.5, y = 11.4 },
+        summary = "WoW: Forever dungeon beneath the Ruins of Lordaeron & Undercity courtyard. Clear Witherfang for [The New Plague] and push deeper to Rath'mael and the Baron.",
+        floors = {
+            {
+                name = "Ruins of Lordaeron",
+                -- Native WoW: Forever (1.60.1) ADT terrain minimap FileDataIDs (3x3 grid centered on 3:2 canvas)
+                pieces = {
+                    { 7255712, 0.1667, 0.0000, 0.2222, 0.3333 },
+                    { 7255718, 0.3889, 0.0000, 0.2222, 0.3333 },
+                    { 7255724, 0.6111, 0.0000, 0.2222, 0.3333 },
+                    { 7255730, 0.1667, 0.3333, 0.2222, 0.3333 },
+                    { 7255736, 0.3889, 0.3333, 0.2222, 0.3333 },
+                    { 7255742, 0.6111, 0.3333, 0.2222, 0.3333 },
+                    { 7255748, 0.1667, 0.6667, 0.2222, 0.3333 },
+                    { 7255754, 0.3889, 0.6667, 0.2222, 0.3333 },
+                    { 7255760, 0.6111, 0.6667, 0.2222, 0.3333 },
+                },
+            },
+        },
+        bosses = {
+            { name = "Witherfang", npcId = 250483, level = 18, floor = 1, x = 0.42, y = 0.42, hint = "Drops Highly Toxic Strain for [The New Plague]." },
+            { name = "The Abandoned", npcId = 250631, level = 19, floor = 1, x = 0.56, y = 0.44, hint = "Watch for nearby undead patrols in the courtyard." },
+            { name = "Rath'mael", npcId = 250657, level = 20, floor = 1, x = 0.50, y = 0.58, hint = "Target for [The Wrath of Rath'mael]. Interrupt shadow casts." },
+            { name = "Lordaeron Captain", npcId = 255699, level = 20, floor = 1, x = 0.38, y = 0.56, hint = "Armored guard captain — clear surrounding soldiers first." },
+            { name = "Viktor the Vile", npcId = 256035, level = 21, floor = 1, x = 0.60, y = 0.58, hint = "Plague alchemist boss; dispel/avoid poison pools." },
+            { name = "Bjork", npcId = 256097, level = 21, floor = 1, x = 0.50, y = 0.72, hint = "Heavy bruiser encounter inside the lower halls." },
+        },
+        pois = {
+            { name = "Intact Limbs & Lordaeron Relics", kind = "OBJECT", floor = 1, x = 0.50, y = 0.48, keywords = { "limb", "baron", "crest", "insignia", "heartweaver" }, hint = "Undead throughout the ruins drop Intact Limbs ([Light's Justice]) and Bloodied Insignias." },
+        },
+    },
+    {
         id = 36, name = "The Deadmines", short = "DM", minLv = 17, maxLv = 26,
         zone = "Westfall", areaIds = { 1581 },
         entrance = { uiMapId = 1436, x = 42.5, y = 71.7 },
@@ -156,6 +259,72 @@ local DUNGEONS = {
         },
     },
     {
+        id = 2998, name = "Excavation Site: Wetlands", short = "ESW", minLv = 26, maxLv = 33,
+        zone = "Wetlands", areaIds = { 16732 },
+        entrance = { uiMapId = 1437, x = 47.8, y = 56.2 },
+        summary = "WoW: Forever outdoor dungeon in central Wetlands (Whelgar's Excavation Site). Clear Dragonmaw raiders and raptors for [Highland Hides], [Changing Tastes], and [Horrors in the Highland].",
+        floors = {
+            {
+                name = "Excavation Site: Wetlands",
+                -- Native WoW: Forever (1.60.1) ADT terrain minimap FileDataIDs (core 3x3 grid)
+                pieces = {
+                    { 7287260, 0.1667, 0.0000, 0.2222, 0.3333 },
+                    { 7287262, 0.3889, 0.0000, 0.2222, 0.3333 },
+                    { 7287264, 0.6111, 0.0000, 0.2222, 0.3333 },
+                    { 7287266, 0.1667, 0.3333, 0.2222, 0.3333 },
+                    { 7287268, 0.3889, 0.3333, 0.2222, 0.3333 },
+                    { 7287270, 0.6111, 0.3333, 0.2222, 0.3333 },
+                    { 7287272, 0.1667, 0.6667, 0.2222, 0.3333 },
+                    { 7287274, 0.3889, 0.6667, 0.2222, 0.3333 },
+                    { 7287276, 0.6111, 0.6667, 0.2222, 0.3333 },
+                },
+            },
+        },
+        bosses = {
+            { name = "Saltspine", npcId = 260322, level = 28, floor = 1, x = 0.42, y = 0.42, hint = "Waterways/fen predator inside the excavation site." },
+            { name = "Shadetooth", npcId = 260325, level = 29, floor = 1, x = 0.56, y = 0.44, hint = "Alpha raptor boss — watch for nearby Thicket Raptor packs." },
+            { name = "Highland Horror", npcId = 260808, level = 30, floor = 1, x = 0.46, y = 0.58, hint = "Bog monster boss — drops the Root Core for [Horrors in the Highland]." },
+            { name = "Relic Guardian", npcId = 260326, level = 31, floor = 1, x = 0.54, y = 0.68, hint = "Final titan construct guarding the inner dig site. Drops the Titan Relic quest starter!" },
+        },
+        pois = {
+            { name = "Thicket Raptors & Dragonmaw Camp", kind = "OBJECT", floor = 1, x = 0.50, y = 0.50, keywords = { "raptor", "hide", "meat", "dragonmaw", "relic", "daewyn", "ardin" }, hint = "Thicket Raptors drop Hides ([Highland Hides]) and Meat ([Changing Tastes]). Search for Daewyn Songblade & Ardin Grassman inside!" },
+        },
+    },
+    {
+        id = 2959, name = "City of Dalaran", short = "Dal", minLv = 28, maxLv = 35,
+        zone = "Alterac Mountains", areaIds = { 16544 },
+        entrance = { uiMapId = 1416, x = 8.5, y = 59.3 },
+        summary = "WoW: Forever dungeon inside the arcane ruins of Dalaran (western Alterac Mountains). Clear arcane constructs and undead remnants up to Atrexis the Grave Knight.",
+        floors = {
+            {
+                name = "City of Dalaran",
+                -- Native WoW: Forever (1.60.1) ADT terrain minimap FileDataIDs (core 3x3 grid)
+                pieces = {
+                    { 6982326, 0.1667, 0.0000, 0.2222, 0.3333 },
+                    { 6982322, 0.3889, 0.0000, 0.2222, 0.3333 },
+                    { 6982391, 0.6111, 0.0000, 0.2222, 0.3333 },
+                    { 6982332, 0.1667, 0.3333, 0.2222, 0.3333 },
+                    { 6982328, 0.3889, 0.3333, 0.2222, 0.3333 },
+                    { 6982395, 0.6111, 0.3333, 0.2222, 0.3333 },
+                    { 6982439, 0.1667, 0.6667, 0.2222, 0.3333 },
+                    { 6982441, 0.3889, 0.6667, 0.2222, 0.3333 },
+                    { 6982489, 0.6111, 0.6667, 0.2222, 0.3333 },
+                },
+            },
+        },
+        bosses = {
+            { name = "Arcane Anomaly", npcId = 245999, level = 30, floor = 1, x = 0.42, y = 0.40, hint = "Arcane elemental patrolling the outer plaza — interrupt arcane bolts." },
+            { name = "Fel Ancient", npcId = 246003, level = 31, floor = 1, x = 0.58, y = 0.40, hint = "Corrupted treant; drops Fel Infused Blossom for [A Green Sample]." },
+            { name = "Mana Devourer", npcId = 246008, level = 31, floor = 1, x = 0.44, y = 0.54, hint = "Drains mana — healers watch positioning and dispel." },
+            { name = "Unstable Sentinel", npcId = 246017, level = 32, floor = 1, x = 0.56, y = 0.54, hint = "Arcane guardian; drops Cracked Sentry Cores ([Source of Power])." },
+            { name = "Shade of the Archmage", npcId = 246020, level = 33, floor = 1, x = 0.48, y = 0.64, hint = "Interrupt heavy spell casts inside the spire courtyard." },
+            { name = "Atrexis the Grave Knight", npcId = 247126, level = 34, floor = 1, x = 0.54, y = 0.74, hint = "Final boss — target for [The Grave Knight]." },
+        },
+        pois = {
+            { name = "Arcane Mote & Founding of Dalaran", kind = "OBJECT", floor = 1, x = 0.50, y = 0.48, keywords = { "mote", "disruption", "founding", "remnant", "sentry", "blossom" }, hint = "Check the central plaza and library for the Arcane Mote ([Heart of Disruption]) and [Opportunistic Education]." },
+        },
+    },
+    {
         id = 90, name = "Gnomeregan", short = "Gnomer", minLv = 29, maxLv = 38,
         zone = "Dun Morogh", areaIds = { 721 },
         entrance = { uiMapId = 1426, x = 24.0, y = 39.8 },
@@ -223,6 +392,78 @@ local DUNGEONS = {
         pois = {
             { name = "Vorrel Sengutz (Prisoner)", kind = "QUEST", npcId = 3981, floor = 1, x = 0.31, y = 0.62, keywords = { "vorrel", "revenge", "ring" }, hint = "In the torture cell near Vishas — gives [Vorrel's Revenge]." },
             { name = "Doan's Strongbox (Scarlet Key)", kind = "OBJECT", floor = 2, x = 0.76, y = 0.25, keywords = { "scarlet key", "mythology", "compendium", "codex" }, hint = "Chest behind Arcanist Doan containing The Scarlet Key (opens Armory & Cathedral)!" },
+        },
+    },
+    {
+        id = 2970, name = "The Drowned City", short = "TDC", minLv = 35, maxLv = 42,
+        zone = "Stranglethorn Vale", areaIds = { 16550 },
+        entrance = { uiMapId = 1434, x = 21.3, y = 27.8 },
+        summary = "WoW: Forever sunken naga & pirate dungeon off northwest Stranglethorn Vale. Clear Brinescale forces through the flooded plazas up to Captain Dreadrise and Min'loth the Serpent.",
+        floors = {
+            {
+                name = "The Drowned City",
+                -- Native WoW: Forever (1.60.1) ADT terrain minimap FileDataIDs (4x3 core grid)
+                pieces = {
+                    { 7557511, 0.0556, 0.0000, 0.2222, 0.3333 },
+                    { 7557513, 0.2778, 0.0000, 0.2222, 0.3333 },
+                    { 7557515, 0.5000, 0.0000, 0.2222, 0.3333 },
+                    { 7557583, 0.7222, 0.0000, 0.2222, 0.3333 },
+                    { 7557517, 0.0556, 0.3333, 0.2222, 0.3333 },
+                    { 7557519, 0.2778, 0.3333, 0.2222, 0.3333 },
+                    { 7557521, 0.5000, 0.3333, 0.2222, 0.3333 },
+                    { 7557587, 0.7222, 0.3333, 0.2222, 0.3333 },
+                    { 7557523, 0.0556, 0.6667, 0.2222, 0.3333 },
+                    { 7557525, 0.2778, 0.6667, 0.2222, 0.3333 },
+                    { 7557527, 0.5000, 0.6667, 0.2222, 0.3333 },
+                    { 7557591, 0.7222, 0.6667, 0.2222, 0.3333 },
+                },
+            },
+        },
+        bosses = {
+            { name = "Zul'Alai", npcId = 258905, level = 38, floor = 1, x = 0.34, y = 0.36, hint = "Watch for troll/naga caster adds around the sunken terrace." },
+            { name = "Var'Taka", npcId = 258924, level = 39, floor = 1, x = 0.52, y = 0.34, hint = "Clear surrounding Brinescale guards before pulling." },
+            { name = "Captain Dreadrise", npcId = 260042, level = 40, floor = 1, x = 0.66, y = 0.48, hint = "Undead pirate captain — cleave adds and watch for heavy melee bursts." },
+            { name = "Primeval Elemental", npcId = 263886, level = 40, floor = 1, x = 0.38, y = 0.60, hint = "Water/tidal elemental boss in the flooded basin." },
+            { name = "Min'loth the Serpent", npcId = 260243, level = 42, floor = 1, x = 0.54, y = 0.70, hint = "Final serpent boss — face away from party for breath/cleave mechanics." },
+        },
+        pois = {
+            { name = "Brinescale Ruins & Relics", kind = "OBJECT", floor = 1, x = 0.48, y = 0.50, keywords = { "brinescale", "drowned", "water", "serpent" }, hint = "Check flooded courtyards for quest drops and Brinescale forces." },
+        },
+    },
+    {
+        id = 3039, name = "Krol'dok Stronghold", short = "KDS", minLv = 40, maxLv = 47,
+        zone = "Riverglades", areaIds = { 16842 },
+        entrance = { uiMapId = 2548, x = 37.5, y = 37.3 },
+        summary = "WoW: Forever ogre & Twilight's Hammer fortress in Riverglades. Fight through Slavecrusher Grox, Twilight Commander Zarmok, and Nar'gurk to Overseer Mugg.",
+        floors = {
+            {
+                name = "Krol'dok Stronghold",
+                -- Native WoW: Forever (1.60.1) ADT terrain minimap FileDataIDs (full 4x3 grid)
+                pieces = {
+                    { 7540085, 0.0556, 0.0000, 0.2222, 0.3333 },
+                    { 7540087, 0.2778, 0.0000, 0.2222, 0.3333 },
+                    { 7540089, 0.5000, 0.0000, 0.2222, 0.3333 },
+                    { 7540091, 0.7222, 0.0000, 0.2222, 0.3333 },
+                    { 7540093, 0.0556, 0.3333, 0.2222, 0.3333 },
+                    { 7540095, 0.2778, 0.3333, 0.2222, 0.3333 },
+                    { 7540097, 0.5000, 0.3333, 0.2222, 0.3333 },
+                    { 7540099, 0.7222, 0.3333, 0.2222, 0.3333 },
+                    { 7540101, 0.0556, 0.6667, 0.2222, 0.3333 },
+                    { 7540103, 0.2778, 0.6667, 0.2222, 0.3333 },
+                    { 7540105, 0.5000, 0.6667, 0.2222, 0.3333 },
+                    { 7540107, 0.7222, 0.6667, 0.2222, 0.3333 },
+                },
+            },
+        },
+        bosses = {
+            { name = "Slavecrusher Grox", npcId = 258966, level = 43, floor = 1, x = 0.36, y = 0.38, hint = "Heavy ogre bruiser — tank away from party for cleaves and knockbacks." },
+            { name = "Twilight Commander Zarmok", npcId = 258972, level = 44, floor = 1, x = 0.56, y = 0.38, hint = "Twilight's Hammer leader — interrupt dark casts and clear cultist adds." },
+            { name = "Handler Ashka", npcId = 0, level = 44, floor = 1, x = 0.42, y = 0.54, hint = "Beast handler boss — focus down summoned pets quickly." },
+            { name = "Nar'gurk", npcId = 258964, level = 45, floor = 1, x = 0.60, y = 0.58, hint = "Stronghold warlord — watch for enrage bursts." },
+            { name = "Overseer Mugg", npcId = 0, level = 46, floor = 1, x = 0.50, y = 0.72, hint = "Final boss! Drops the Eye of Mugg ([Eye of Mugg])." },
+        },
+        pois = {
+            { name = "Tome of Twilight & Stronghold Vault", kind = "OBJECT", floor = 1, x = 0.48, y = 0.48, keywords = { "twilight", "mugg", "krol'dok", "tome" }, hint = "Watch for the Tome of Twilight and Twilight's Hammer forces throughout the stronghold." },
         },
     },
     {
@@ -307,6 +548,31 @@ local DUNGEONS = {
             { name = "Princess Theradras", npcId = 12201, level = 51, floor = 2, x = 0.258, y = 0.789, hint = "Final boss! Dust Field knocks everyone back and resets aggro — ranged stay at max distance, melee dodge Repulsive Gaze." },
         },
         pois = {},
+    },
+    {
+        id = 2994, name = "Alcaz Prison", short = "AP", minLv = 48, maxLv = 55,
+        zone = "Dustwallow Marsh", areaIds = { 16620 },
+        entrance = { uiMapId = 1445, x = 75.3, y = 14.1 },
+        summary = "WoW: Forever island fortress dungeon on Alcaz Island (northeast Dustwallow Marsh). Clear naga, jailers, and Overseer Wrex up to Blazeroar.",
+        floors = {
+            {
+                name = "Alcaz Prison",
+                -- Native WoW: Forever (1.60.1) ADT terrain minimap FileDataID
+                pieces = {
+                    { 7250238, 0.1667, 0.0000, 0.6667, 1.0000 },
+                },
+            },
+        },
+        bosses = {
+            { name = "Overseer Wrex", npcId = 255391, level = 51, floor = 1, x = 0.42, y = 0.38, hint = "Prison warden overseeing the outer cellblocks." },
+            { name = "Tidemistress Ca'zass", npcId = 255997, level = 52, floor = 1, x = 0.58, y = 0.40, hint = "Naga caster boss — interrupt Frost/Lightning casts." },
+            { name = "Katerina the Cleaner", npcId = 257016, level = 52, floor = 1, x = 0.40, y = 0.56, hint = "Deadly assassin encounter — keep heals ready on target swaps." },
+            { name = "The Questioner", npcId = 256236, level = 53, floor = 1, x = 0.58, y = 0.58, hint = "Interrogation chamber boss — dispel debuffs and watch for fear/CC." },
+            { name = "Blazeroar", npcId = 255702, level = 54, floor = 1, x = 0.50, y = 0.72, hint = "Final fiery beast boss — face away from party for fire breath!" },
+        },
+        pois = {
+            { name = "Prison Cellblocks & Captives", kind = "OBJECT", floor = 1, x = 0.50, y = 0.48, keywords = { "prison", "captive", "orc", "secret", "alcaz" }, hint = "Check the prison cells for captives and quest items ([The Secret Prison] / [No Orc Left Behind])." },
+        },
     },
     {
         id = 109, name = "Sunken Temple", short = "ST", minLv = 50, maxLv = 56,
@@ -419,6 +685,79 @@ local DUNGEONS = {
             { name = "Alzzin the Wildshaper", npcId = 11492, level = 58, floor = 6, x = 0.567, y = 0.289, hint = "DM East final boss! Opens the secret Rich Thorium tunnel behind him at 50% HP." },
         },
         pois = {},
+    },
+    {
+        id = 2974, name = "Blackmaw Hold", short = "BMH", minLv = 55, maxLv = 60,
+        zone = "Azshara", areaIds = { 16554 },
+        entrance = { uiMapId = 1447, x = 38.6, y = 33.2 },
+        summary = "WoW: Forever level 60 furbolg & corrupted grove dungeon in northern Azshara. Battle through Withermaw, Elder Shaman Bloodmane, and Varrox Bleakhoof to Blackmaw Behemoth.",
+        floors = {
+            {
+                name = "Blackmaw Hold",
+                -- Native WoW: Forever (1.60.1) ADT terrain minimap FileDataIDs (core 3x3 grid)
+                pieces = {
+                    { 7011763, 0.1667, 0.0000, 0.2222, 0.3333 },
+                    { 7011769, 0.3889, 0.0000, 0.2222, 0.3333 },
+                    { 7011775, 0.6111, 0.0000, 0.2222, 0.3333 },
+                    { 7011793, 0.1667, 0.3333, 0.2222, 0.3333 },
+                    { 7011799, 0.3889, 0.3333, 0.2222, 0.3333 },
+                    { 7011805, 0.6111, 0.3333, 0.2222, 0.3333 },
+                    { 7011823, 0.1667, 0.6667, 0.2222, 0.3333 },
+                    { 7011829, 0.3889, 0.6667, 0.2222, 0.3333 },
+                    { 7011835, 0.6111, 0.6667, 0.2222, 0.3333 },
+                },
+            },
+        },
+        bosses = {
+            { name = "Withermaw", npcId = 247195, level = 57, floor = 1, x = 0.38, y = 0.34, hint = "Corrupted furbolg guardian near the outer grove." },
+            { name = "Impaan the Imprisoner", npcId = 247206, level = 58, floor = 1, x = 0.58, y = 0.34, hint = "Interrupt shadow/imprisonment casts and break CC quickly." },
+            { name = "Elder Shaman Bloodmane", npcId = 247209, level = 58, floor = 1, x = 0.36, y = 0.50, hint = "Destroy totems immediately and interrupt Healing Wave / Chain Lightning." },
+            { name = "Bonesnout the Unbroken", npcId = 247198, level = 59, floor = 1, x = 0.54, y = 0.50, hint = "Armored furbolg brute — heavy physical hits and cleave." },
+            { name = "Varrox Bleakhoof", npcId = 247234, level = 59, floor = 1, x = 0.64, y = 0.62, hint = "Demonic lieutenant in the lower depths." },
+            { name = "Blackmaw Behemoth", npcId = 247207, level = 60, floor = 1, x = 0.46, y = 0.68, hint = "Massive furbolg/corruption boss — watch positioning and tank cooldowns!" },
+            { name = "Unbound Spirit", npcId = 247231, level = 60, floor = 1, x = 0.56, y = 0.76, hint = "Arcane/spirit encounter in the forbidden magic depths." },
+        },
+        pois = {
+            { name = "Blackmaw Shrines & Twin Bears", kind = "OBJECT", floor = 1, x = 0.50, y = 0.44, keywords = { "blackmaw", "reclamation", "bear", "feeding", "furbolg" }, hint = "Check the corrupted burrows for [Blackmaw Reclamation] and [The Twin Bears] objectives." },
+        },
+    },
+    {
+        id = 3001, name = "The Shaper's Terrace", short = "TST", minLv = 58, maxLv = 60,
+        zone = "Un'Goro Crater", areaIds = { 16985 },
+        entrance = { uiMapId = 1449, x = 48.1, y = 6.1 },
+        summary = "WoW: Forever level 60 primal titan-shaper terrace in northern Un'Goro Crater. Confront apex prehistoric beasts including Titanosaur, Direhorn Matriarch, King Op, and Nanaya.",
+        floors = {
+            {
+                name = "The Shaper's Terrace",
+                -- Native WoW: Forever (1.60.1) ADT terrain minimap FileDataIDs (core 3x3 grid)
+                pieces = {
+                    { 7352814, 0.1667, 0.0000, 0.2222, 0.3333 },
+                    { 7352816, 0.3889, 0.0000, 0.2222, 0.3333 },
+                    { 7352818, 0.6111, 0.0000, 0.2222, 0.3333 },
+                    { 7352820, 0.1667, 0.3333, 0.2222, 0.3333 },
+                    { 7352822, 0.3889, 0.3333, 0.2222, 0.3333 },
+                    { 7352824, 0.6111, 0.3333, 0.2222, 0.3333 },
+                    { 7352826, 0.1667, 0.6667, 0.2222, 0.3333 },
+                    { 7352828, 0.3889, 0.6667, 0.2222, 0.3333 },
+                    { 7352830, 0.6111, 0.6667, 0.2222, 0.3333 },
+                },
+            },
+        },
+        bosses = {
+            { name = "Titanosaur", npcId = 253201, level = 60, floor = 1, x = 0.36, y = 0.32, hint = "Colossal terrace beast — watch for stomps and ground slams." },
+            { name = "Thunderhoof", npcId = 261812, level = 60, floor = 1, x = 0.56, y = 0.32, hint = "Stampede/charge mechanics — spread out slightly." },
+            { name = "Venomridge", npcId = 261813, level = 60, floor = 1, x = 0.34, y = 0.48, hint = "Poison spit & venom debuffs — cleanse poison quickly." },
+            { name = "Direhorn Matriarch", npcId = 262127, level = 60, floor = 1, x = 0.52, y = 0.46, hint = "Reflective shell/charge — stop casting during reflect if active." },
+            { name = "Cinder", npcId = 261974, level = 60, floor = 1, x = 0.64, y = 0.48, hint = "Fiery elemental/beast — dodge fire zones." },
+            { name = "King Op", npcId = 261993, level = 60, floor = 1, x = 0.38, y = 0.64, hint = "Apex primal rare boss." },
+            { name = "Snowtalon", npcId = 262297, level = 60, floor = 1, x = 0.50, y = 0.64, hint = "Swift raptor predator — watch aggro and bleeds." },
+            { name = "Bolt", npcId = 262081, level = 60, floor = 1, x = 0.62, y = 0.64, hint = "Lightning/storm beast encounter." },
+            { name = "Vitrix", npcId = 272561, level = 60, floor = 1, x = 0.44, y = 0.76, hint = "Crystalline guardian inside the Prismatic Talus." },
+            { name = "Nanaya", npcId = 261809, level = 60, floor = 1, x = 0.58, y = 0.76, hint = "Final boss of The Shaper's Terrace!" },
+        },
+        pois = {
+            { name = "Shaper's Digsite & Research", kind = "OBJECT", floor = 1, x = 0.50, y = 0.40, keywords = { "digsite", "research", "mapping", "shaper", "terrace" }, hint = "Objectives for [Digestible Research], [Panic at the Digsite], and [Mapping the Way Forward]." },
+        },
     },
     {
         id = 289, name = "Scholomance", short = "Scholo", minLv = 58, maxLv = 60,
@@ -677,18 +1016,33 @@ function DungeonData.FindByName(query)
 end
 
 function DungeonData.GetCurrentInstanceDungeon()
-    if type(GetInstanceInfo) ~= "function" then return nil end
-    local ok, name, instType, _, _, _, _, _, instMapId = pcall(GetInstanceInfo)
-    if not ok then return nil end
-    local iType = ns.SafeString(instType, "")
-    if iType ~= "party" and iType ~= "raid" then return nil end
-    local mapId = ns.SafeNumber(instMapId, 0)
-    if mapId > 0 and byInstanceId[mapId] then
-        return byInstanceId[mapId]
+    if type(GetInstanceInfo) == "function" then
+        local ok, name, instType, _, _, _, _, _, instMapId = pcall(GetInstanceInfo)
+        if ok then
+            -- 1) Direct instanceMapID match FIRST (works for all Classic + WoW: Forever instances regardless of instType!)
+            local mapId = ns.SafeNumber(instMapId, 0)
+            if mapId > 0 and byInstanceId[mapId] then
+                return byInstanceId[mapId]
+            end
+            local iType = ns.SafeString(instType, "")
+            if iType == "party" or iType == "raid" or iType == "scenario" then
+                local cleanName = ns.SafeString(name, "")
+                if cleanName ~= "" then
+                    local found = DungeonData.FindByName(cleanName)
+                    if found then return found end
+                end
+            end
+        end
     end
-    local cleanName = ns.SafeString(name, "")
-    if cleanName ~= "" then
-        return DungeonData.FindByName(cleanName)
+    -- 2) Fallback: check real zone text when inside an instance
+    if type(IsInInstance) == "function" then
+        local okI, inInst = pcall(IsInInstance)
+        if okI and ns.SafeBool(inInst, false) and type(GetRealZoneText) == "function" then
+            local zn = ns.SafeString(GetRealZoneText(), "")
+            if zn ~= "" then
+                return DungeonData.FindByName(zn)
+            end
+        end
     end
     return nil
 end
@@ -732,10 +1086,16 @@ local function BuildDungeonAvailableIndex()
 
     -- Scan LibQuestieDB / QuestieDB quest IDs once and bucket dungeon quests by instanceId
     local rawIds = nil
-    local lib = _G.LibStub and _G.LibStub("LibQuestieDB-1.0", true)
+    local lib = _G.LibQuestieDB or (_G.LibStub and _G.LibStub("LibQuestieDB-1.0", true))
     if lib and lib.Quest and type(lib.Quest.GetAllIds) == "function" then
         local ok, ids = pcall(lib.Quest.GetAllIds)
         if ok and type(ids) == "table" then rawIds = ids end
+    end
+    if not rawIds and type(db.QuestPointers) == "table" then
+        rawIds = {}
+        for qid in pairs(db.QuestPointers) do
+            rawIds[#rawIds + 1] = qid
+        end
     end
     if not rawIds and type(db.QueryQuestSingle) == "function" and type(db.questData) == "table" then
         rawIds = {}
@@ -1053,22 +1413,29 @@ function DungeonData.BuildDungeonSnapshot(dungeon)
     end
 
     if type(candIds) == "table" and db then
-        local lib = _G.LibStub and _G.LibStub("LibQuestieDB-1.0", true)
+        local lib = _G.LibQuestieDB or (_G.LibStub and _G.LibStub("LibQuestieDB-1.0", true))
+        local isDoable = db.IsDoable
         for i = 1, #candIds do
             local qid = candIds[i]
             if not activeSet[qid] and not IsQuestCompletedSafe(qid) then
                 local okQ, q = pcall(db.GetQuest, db, qid)
                 if okQ and q and q.name then
                     local okAvail = true
+                    if type(isDoable) == "function" then
+                        local okD, res = pcall(isDoable, qid, { allowAheadLevels = 6 })
+                        if okD and res == false then
+                            okAvail = false
+                        end
+                    end
                     local reqLv = ns.SafeNumber(q.requiredLevel, 0)
-                    if reqLv > playerLv + 6 then
+                    if okAvail and reqLv > playerLv + 6 then
                         okAvail = false
                     end
                     -- Check class requirement if available in LibQuestieDB
                     if okAvail and playerClassMask and lib and lib.Quest and type(lib.Quest.Get) == "function" then
                         local reqClasses = lib.Quest.Get(qid, "requiredClasses")
                         if type(reqClasses) == "number" and reqClasses > 0 then
-                            if bit and bit.band and bit.band(reqClasses, playerClassMask) == 0 then
+                            if math.floor(reqClasses / playerClassMask) % 2 == 0 then
                                 okAvail = false
                             end
                         end

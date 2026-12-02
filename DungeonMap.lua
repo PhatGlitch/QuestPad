@@ -15,11 +15,18 @@ local TEX_RING          = ICON_BASE .. "map_pinned.tga"
 local TEX_SKULL         = "Interface\\TargetingFrame\\UI-TargetingFrame-Skull"
 local TEX_DOT           = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 
-local FRAME_W   = 964
-local FRAME_H   = 566
-local MAP_W     = 612   -- Exact 1002:668 (3:2) aspect ratio
-local MAP_H     = 408
-local SIDEBAR_W = 318
+local FRAME_W         = 964
+local FRAME_H         = 566
+local MAP_W           = 612   -- Exact 1002:668 (3:2) aspect ratio
+local MAP_H           = 408
+local COMPACT_FRAME_W = 476
+local COMPACT_FRAME_H = 382
+local COMPACT_MAP_W   = 456   -- Exact 3:2 aspect ratio for floating overlay HUD
+local COMPACT_MAP_H   = 304
+local SIDEBAR_W       = 318
+
+local curMapW = MAP_W
+local curMapH = MAP_H
 
 local mainFrame = nil
 local worldMapBtn = nil
@@ -33,9 +40,40 @@ local selectedRowIdx = 1
 local sidebarRows = {}
 local floorTabs = {}
 local mapTiles = {}
+local pieceTiles = {}
 local pinPool = {}
 local pinUsed = 0
 local autoOpenedForMap = false
+local lastAutoOpenedInst = 0
+
+local function IsCompactOverlay()
+    return (ns.db and ns.db.map and ns.db.map.dungeonMapCompact == true) and true or false
+end
+
+local function GetSavedAlpha()
+    local a = (ns.db and ns.db.map and tonumber(ns.db.map.dungeonMapAlpha)) or 0.95
+    return ns.Clamp(a, 0.25, 1.0)
+end
+
+local function ApplyDungeonMapAlpha()
+    if not mainFrame then return end
+    local a = GetSavedAlpha()
+    mainFrame:SetAlpha(a)
+    if mainFrame.alphaLbl then
+        mainFrame.alphaLbl:SetText(string.format("%d%%", math.floor(a * 100 + 0.5)))
+    end
+end
+
+local function RestoreSavedPosition(f)
+    if not f then return end
+    f:ClearAllPoints()
+    local m = ns.db and ns.db.map
+    if m and m.dungeonMapPoint and type(m.dungeonMapX) == "number" and type(m.dungeonMapY) == "number" then
+        f:SetPoint(m.dungeonMapPoint, UIParent, m.dungeonMapPoint, m.dungeonMapX, m.dungeonMapY)
+    else
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 12)
+    end
+end
 
 --------------------------------------------------------------------------------
 -- Helpers
@@ -48,11 +86,39 @@ local function PickBestDefaultDungeon()
     local DD = ns.DungeonData
     if not DD then return nil end
 
-    -- 1) If physically inside a supported Classic dungeon/raid, always open that one!
+    -- 1) If physically inside a supported Classic / WoW: Forever dungeon/raid, always open that one!
     local cur = DD.GetCurrentInstanceDungeon()
     if cur then return cur end
 
-    -- 2) If player has active quests in any Classic dungeon, pick the one with the most active quests
+    -- 2) If currently pinned Compass target belongs to a dungeon, open that dungeon!
+    if ns.QuestData and ns.QuestData.GetPlayerPosition and ns.QuestData.GetCompassTarget then
+        local pPos = ns.QuestData.GetPlayerPosition()
+        local target = pPos and ns.QuestData.GetCompassTarget(pPos) or nil
+        if target and target.questId and target.questId > 0 then
+            local d = DD.GetDungeonForQuest(target.questId)
+            if d then return d end
+        end
+        -- 3) If standing right outside a dungeon entrance (e.g. Old Ironforge -> Hall of Thanes!), open that dungeon!
+        if pPos and pPos.uiMapId and pPos.x and pPos.y then
+            local list = DD.GetAll()
+            local bestNear, bestD2 = nil, 0.015 -- ~12% map distance
+            for i = 1, #list do
+                local d = list[i]
+                if d.entrance and d.entrance.uiMapId == pPos.uiMapId and d.entrance.x and d.entrance.y then
+                    local dx = pPos.x - (d.entrance.x / 100.0)
+                    local dy = pPos.y - (d.entrance.y / 100.0)
+                    local d2 = dx * dx + dy * dy
+                    if d2 < bestD2 then
+                        bestD2 = d2
+                        bestNear = d
+                    end
+                end
+            end
+            if bestNear then return bestNear end
+        end
+    end
+
+    -- 4) If player has active quests in any dungeon, pick the one with the most active quests
     local list = DD.GetAll()
     local bestD, bestCount = nil, 0
     for i = 1, #list do
@@ -94,45 +160,83 @@ local function SetDungeonAndFloor(dungeon, floorIdx, pulseBossIdx)
 end
 
 --------------------------------------------------------------------------------
--- Tile Renderer (Blizzard 4x3 = 1024x768 cropped cleanly to 1002x668)
+-- Tile Renderer (Blizzard 4x3 = 1024x768 cropped to 1002x668, OR native
+-- Forever WMOMinimapTexture / ADT minimap FileDataID pieces!)
 --------------------------------------------------------------------------------
 local function RenderFloorTiles(mapCanvas, floorData)
-    if not floorData or type(floorData.tiles) ~= "table" then
+    if not floorData then
         for i = 1, #mapTiles do mapTiles[i]:Hide() end
+        for i = 1, #pieceTiles do pieceTiles[i]:Hide() end
         return
     end
-    local sx = MAP_W / 1002
-    local sy = MAP_H / 668
-    local idx = 0
-    for row = 1, 3 do
-        local ph = (row < 3) and 256 or 156
-        local tcV = ph / 256
-        local yOff = (row - 1) * 256 * sy
-        local drawH = ph * sy
-        for col = 1, 4 do
-            idx = idx + 1
-            local pw = (col < 4) and 256 or 234
-            local tcU = pw / 256
-            local xOff = (col - 1) * 256 * sx
-            local drawW = pw * sx
 
-            local tex = mapTiles[idx]
-            if not tex then
-                tex = mapCanvas:CreateTexture(nil, "ARTWORK", nil, 0)
-                mapTiles[idx] = tex
-            end
-            local fid = floorData.tiles[idx]
-            if fid then
-                tex:SetTexture(fid)
-                tex:SetTexCoord(0, tcU, 0, tcV)
-                tex:ClearAllPoints()
-                tex:SetSize(drawW + 0.5, drawH + 0.5)
-                tex:SetPoint("TOPLEFT", mapCanvas, "TOPLEFT", xOff, -yOff)
-                tex:Show()
-            else
-                tex:Hide()
+    -- Mode A: Standard Blizzard 4x3 (12-tile) dungeon map artwork
+    if type(floorData.tiles) == "table" and #floorData.tiles > 0 then
+        for i = 1, #pieceTiles do pieceTiles[i]:Hide() end
+        local sx = curMapW / 1002
+        local sy = curMapH / 668
+        local idx = 0
+        for row = 1, 3 do
+            local ph = (row < 3) and 256 or 156
+            local tcV = ph / 256
+            local yOff = (row - 1) * 256 * sy
+            local drawH = ph * sy
+            for col = 1, 4 do
+                idx = idx + 1
+                local pw = (col < 4) and 256 or 234
+                local tcU = pw / 256
+                local xOff = (col - 1) * 256 * sx
+                local drawW = pw * sx
+
+                local tex = mapTiles[idx]
+                if not tex then
+                    tex = mapCanvas:CreateTexture(nil, "ARTWORK", nil, 0)
+                    mapTiles[idx] = tex
+                end
+                local fid = floorData.tiles[idx]
+                if fid then
+                    tex:SetTexture(fid)
+                    tex:SetTexCoord(0, tcU, 0, tcV)
+                    tex:ClearAllPoints()
+                    tex:SetSize(drawW + 0.5, drawH + 0.5)
+                    tex:SetPoint("TOPLEFT", mapCanvas, "TOPLEFT", xOff, -yOff)
+                    tex:Show()
+                else
+                    tex:Hide()
+                end
             end
         end
+        return
+    end
+
+    -- Mode B: Native Blizzard WMOMinimapTexture / ADT Minimap FileDataID pieces (WoW: Forever dungeons!)
+    for i = 1, #mapTiles do mapTiles[i]:Hide() end
+    local pieces = floorData.pieces
+    if type(pieces) == "table" and #pieces > 0 then
+        for i = 1, #pieces do
+            local p = pieces[i]
+            local tex = pieceTiles[i]
+            if not tex then
+                tex = mapCanvas:CreateTexture(nil, "ARTWORK", nil, 0)
+                pieceTiles[i] = tex
+            end
+            tex:SetTexture(p[1])
+            if p[6] then
+                -- Exact 90-degree clockwise WMO minimap orientation (yaw = 0)
+                tex:SetTexCoord(0, 1, 1, 1, 0, 0, 1, 0)
+            else
+                tex:SetTexCoord(0, 1, 0, 1)
+            end
+            tex:ClearAllPoints()
+            tex:SetSize((p[4] or 0.1) * curMapW + 0.6, (p[5] or 0.1) * curMapH + 0.6)
+            tex:SetPoint("TOPLEFT", mapCanvas, "TOPLEFT", (p[2] or 0) * curMapW, -(p[3] or 0) * curMapH)
+            tex:Show()
+        end
+        for i = #pieces + 1, #pieceTiles do
+            pieceTiles[i]:Hide()
+        end
+    else
+        for i = 1, #pieceTiles do pieceTiles[i]:Hide() end
     end
 end
 
@@ -246,7 +350,7 @@ local function RenderFloorPins(mapCanvas, snap)
 
             pin:SetSize(sz, sz)
             pin:ClearAllPoints()
-            pin:SetPoint("CENTER", mapCanvas, "TOPLEFT", (b.x or 0.5) * MAP_W, -(b.y or 0.5) * MAP_H)
+            pin:SetPoint("CENTER", mapCanvas, "TOPLEFT", (b.x or 0.5) * curMapW, -(b.y or 0.5) * curMapH)
 
             pin.bg:SetSize(sz, sz)
             if hasQuest or isHighlighted then
@@ -296,7 +400,7 @@ local function RenderFloorPins(mapCanvas, snap)
 
             pin:SetSize(sz, sz)
             pin:ClearAllPoints()
-            pin:SetPoint("CENTER", mapCanvas, "TOPLEFT", (poi.x or 0.5) * MAP_W, -(poi.y or 0.5) * MAP_H)
+            pin:SetPoint("CENTER", mapCanvas, "TOPLEFT", (poi.x or 0.5) * curMapW, -(poi.y or 0.5) * curMapH)
 
             pin.bg:SetSize(sz, sz)
             pin.bg:SetVertexColor(0.05, 0.08, 0.14, 0.92)
@@ -512,15 +616,23 @@ local function EnsureMainFrame()
 
     local f = CreateFrame("Frame", "QuestPadDungeonMapFrame", UIParent, "BackdropTemplate")
     f:SetSize(FRAME_W, FRAME_H)
-    f:SetPoint("CENTER", UIParent, "CENTER", 0, 12)
-    f:SetFrameStrata("HIGH")
-    f:SetFrameLevel(80)
+    RestoreSavedPosition(f)
+    f:SetFrameStrata("DIALOG")
+    f:SetFrameLevel(100)
     f:SetMovable(true)
     f:EnableMouse(true)
     f:SetClampedToScreen(true)
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local pt, _, _, x, y = self:GetPoint()
+        if ns.db and ns.db.map then
+            ns.db.map.dungeonMapPoint = pt or "CENTER"
+            ns.db.map.dungeonMapX = math.floor((x or 0) + 0.5)
+            ns.db.map.dungeonMapY = math.floor((y or 0) + 0.5)
+        end
+    end)
     ns.ApplyBackdropStyle(f, ns.BACKDROP_CLASSIC_FRAME, 0.04, 0.06, 0.10, 0.96, 0.45, 0.35, 0.78, 0.90)
     f:Hide()
 
@@ -546,10 +658,11 @@ local function EnsureMainFrame()
     badge:SetTexture(TEX_BADGE_DUNGEON)
     badge:SetSize(22, 22)
     badge:SetPoint("LEFT", hdr, "LEFT", 10, 0)
+    f.badge = badge
 
     local prevBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
-    prevBtn:SetSize(26, 24)
-    prevBtn:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+    prevBtn:SetSize(24, 24)
+    prevBtn:SetPoint("LEFT", badge, "RIGHT", 6, 0)
     ns.ApplyBackdropStyle(prevBtn, ns.BACKDROP_CLASSIC_CARD, 0.12, 0.15, 0.24, 0.95, 0.45, 0.55, 0.75, 0.8)
     local prevTxt = prevBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     prevTxt:SetPoint("CENTER", 0, 0)
@@ -562,9 +675,13 @@ local function EnsureMainFrame()
         ns.PlayClickSound(true)
         SetDungeonAndFloor(list[idx], 1)
     end)
+    f.prevBtn = prevBtn
 
     local titleFS = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     titleFS:SetPoint("LEFT", prevBtn, "RIGHT", 8, 5)
+    titleFS:SetWidth(240)
+    titleFS:SetJustifyH("LEFT")
+    ns.ClampFontString(titleFS, true)
     titleFS:SetText("Dungeon Atlas")
     f.titleFS = titleFS
 
@@ -574,8 +691,8 @@ local function EnsureMainFrame()
     f.subFS = subFS
 
     local nextBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
-    nextBtn:SetSize(26, 24)
-    nextBtn:SetPoint("LEFT", prevBtn, "RIGHT", 275, 0)
+    nextBtn:SetSize(24, 24)
+    nextBtn:SetPoint("LEFT", prevBtn, "RIGHT", 254, 0)
     ns.ApplyBackdropStyle(nextBtn, ns.BACKDROP_CLASSIC_CARD, 0.12, 0.15, 0.24, 0.95, 0.45, 0.55, 0.75, 0.8)
     local nextTxt = nextBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     nextTxt:SetPoint("CENTER", 0, 0)
@@ -588,19 +705,21 @@ local function EnsureMainFrame()
         ns.PlayClickSound(true)
         SetDungeonAndFloor(list[idx], 1)
     end)
+    f.nextBtn = nextBtn
 
     local closeBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
-    closeBtn:SetSize(26, 24)
+    closeBtn:SetSize(24, 24)
     closeBtn:SetPoint("RIGHT", hdr, "RIGHT", -8, 0)
     ns.ApplyBackdropStyle(closeBtn, ns.BACKDROP_CLASSIC_CARD, 0.24, 0.08, 0.10, 0.95, 0.65, 0.25, 0.28, 0.9)
     local closeTxt = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     closeTxt:SetPoint("CENTER", 0, 0)
     closeTxt:SetText("X")
     closeBtn:SetScript("OnClick", function() DungeonMap.Hide() end)
+    f.closeBtn = closeBtn
 
     local pinEntBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
-    pinEntBtn:SetSize(112, 24)
-    pinEntBtn:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
+    pinEntBtn:SetSize(96, 24)
+    pinEntBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
     ns.ApplyBackdropStyle(pinEntBtn, ns.BACKDROP_CLASSIC_CARD, 0.10, 0.22, 0.30, 0.95, 0.30, 0.78, 0.95, 0.9)
     local pinEntTxt = pinEntBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     pinEntTxt:SetPoint("CENTER", 0, 0)
@@ -621,12 +740,12 @@ local function EnsureMainFrame()
     f.pinEntBtn = pinEntBtn
 
     local activeChipBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
-    activeChipBtn:SetSize(124, 24)
-    activeChipBtn:SetPoint("RIGHT", pinEntBtn, "LEFT", -8, 0)
+    activeChipBtn:SetSize(104, 24)
+    activeChipBtn:SetPoint("RIGHT", pinEntBtn, "LEFT", -6, 0)
     ns.ApplyBackdropStyle(activeChipBtn, ns.BACKDROP_CLASSIC_CARD, 0.16, 0.11, 0.26, 0.95, 0.68, 0.45, 0.95, 0.9)
     local activeChipTxt = activeChipBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     activeChipTxt:SetPoint("CENTER", 0, 0)
-    activeChipTxt:SetText("My Quest Dungeons")
+    activeChipTxt:SetText("My Quests")
     activeChipBtn:SetScript("OnClick", function()
         local list = ns.DungeonData and ns.DungeonData.GetAll() or {}
         if #list == 0 then return end
@@ -641,9 +760,68 @@ local function EnsureMainFrame()
                 return
             end
         end
-        ns.Print("No other Classic dungeons currently have active quests in your log.")
+        ns.Print("No other dungeons currently have active quests in your log.")
     end)
+    f.activeChipBtn = activeChipBtn
     f.activeChipTxt = activeChipTxt
+
+    -- Live Opacity Stepper ([-] 95% [+]) + Compact Floating Overlay Toggle (works separate from World Map!)
+    local alphaPlusBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
+    alphaPlusBtn:SetSize(20, 24)
+    alphaPlusBtn:SetPoint("RIGHT", activeChipBtn, "LEFT", -6, 0)
+    ns.ApplyBackdropStyle(alphaPlusBtn, ns.BACKDROP_CLASSIC_CARD, 0.10, 0.14, 0.22, 0.95, 0.35, 0.55, 0.78, 0.85)
+    local alphaPlusTxt = alphaPlusBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    alphaPlusTxt:SetPoint("CENTER", 0, 0)
+    alphaPlusTxt:SetText("+")
+    alphaPlusBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        DungeonMap.SetAlpha(GetSavedAlpha() + 0.10)
+    end)
+    f.alphaPlusBtn = alphaPlusBtn
+
+    local alphaLbl = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    alphaLbl:SetPoint("RIGHT", alphaPlusBtn, "LEFT", -2, 0)
+    alphaLbl:SetWidth(34)
+    alphaLbl:SetJustifyH("CENTER")
+    alphaLbl:SetTextColor(0.75, 0.88, 1.0)
+    alphaLbl:SetText("95%")
+    f.alphaLbl = alphaLbl
+
+    local alphaMinusBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
+    alphaMinusBtn:SetSize(20, 24)
+    alphaMinusBtn:SetPoint("RIGHT", alphaLbl, "LEFT", -2, 0)
+    ns.ApplyBackdropStyle(alphaMinusBtn, ns.BACKDROP_CLASSIC_CARD, 0.10, 0.14, 0.22, 0.95, 0.35, 0.55, 0.78, 0.85)
+    local alphaMinusTxt = alphaMinusBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    alphaMinusTxt:SetPoint("CENTER", 0, 0)
+    alphaMinusTxt:SetText("-")
+    alphaMinusBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        DungeonMap.SetAlpha(GetSavedAlpha() - 0.10)
+    end)
+    f.alphaMinusBtn = alphaMinusBtn
+
+    local overlayBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
+    overlayBtn:SetSize(64, 24)
+    overlayBtn:SetPoint("RIGHT", alphaMinusBtn, "LEFT", -6, 0)
+    ns.ApplyBackdropStyle(overlayBtn, ns.BACKDROP_CLASSIC_CARD, 0.11, 0.19, 0.24, 0.95, 0.30, 0.78, 0.72, 0.90)
+    local overlayTxt = overlayBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    overlayTxt:SetPoint("CENTER", 0, 0)
+    overlayTxt:SetText("|cff00ff96Overlay|r")
+    overlayBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        DungeonMap.ToggleCompact()
+    end)
+    overlayBtn:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("|cff00ff96Compact Floating Overlay Mode|r", 1, 1, 1)
+        GameTooltip:AddLine("Shrinks to a standalone transparent map you can keep open while moving and fighting in a dungeon.", 0.85, 0.92, 1.0, true)
+        GameTooltip:Show()
+    end)
+    overlayBtn:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    f.overlayBtn = overlayBtn
+    f.overlayTxt = overlayTxt
 
     -- Floor Tab Strip (above the map canvas)
     local tabBar = CreateFrame("Frame", nil, f)
@@ -671,6 +849,7 @@ local function EnsureMainFrame()
     hintFS:SetJustifyH("LEFT")
     hintFS:SetJustifyV("TOP")
     hintFS:SetWordWrap(true)
+    f.hintBox = hintBox
     f.hintFS = hintFS
 
     -- Right Quests & Hints Sidebar (Scrollable)
@@ -682,7 +861,7 @@ local function EnsureMainFrame()
 
     local scroll = CreateFrame("ScrollFrame", "QuestPadDungeonSidebarScroll", sideFrame, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 6, -6)
-    scroll:SetPoint("BOTTOMRIGHT", sideFrame, "BOTTOMRIGHT", -24, 24)
+    scroll:SetPoint("BOTTOMRIGHT", sideFrame, "BOTTOMRIGHT", -24, 28)
     local content = CreateFrame("Frame", nil, scroll)
     content:SetSize(SIDEBAR_W - 34, 400)
     scroll:SetScrollChild(content)
@@ -690,8 +869,8 @@ local function EnsureMainFrame()
     f.content = content
 
     local padFooter = sideFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    padFooter:SetPoint("BOTTOMLEFT", sideFrame, "BOTTOMLEFT", 8, 6)
-    padFooter:SetPoint("BOTTOMRIGHT", sideFrame, "BOTTOMRIGHT", -8, 6)
+    padFooter:SetPoint("BOTTOMLEFT", sideFrame, "BOTTOMLEFT", 6, 5)
+    padFooter:SetPoint("BOTTOMRIGHT", sideFrame, "BOTTOMRIGHT", -6, 5)
     padFooter:SetJustifyH("CENTER")
     padFooter:SetTextColor(0.62, 0.75, 0.88)
     f.padFooter = padFooter
@@ -712,8 +891,23 @@ local function EnsureMainFrame()
     f:SetScript("OnGamePadButtonDown", function(self, btn)
         if not self:IsShown() or ns.InCombat() then return end
         local list = ns.DungeonData and ns.DungeonData.GetAll() or {}
-        if btn == "PAD2" then
+        if btn == "PAD2" or btn == "PADRSTICK" then
+            ns.PlayClickSound(false)
             DungeonMap.Hide()
+        elseif btn == "PADLTRIGGER" or btn == "PADDLEFT" then
+            if #list > 0 then
+                local idx = (currentDungeon and currentDungeon.index or 1) - 1
+                if idx < 1 then idx = #list end
+                ns.PlayClickSound(true)
+                SetDungeonAndFloor(list[idx], 1)
+            end
+        elseif btn == "PADRTRIGGER" or btn == "PADDRIGHT" then
+            if #list > 0 then
+                local idx = (currentDungeon and currentDungeon.index or 1) + 1
+                if idx > #list then idx = 1 end
+                ns.PlayClickSound(true)
+                SetDungeonAndFloor(list[idx], 1)
+            end
         elseif btn == "PADLSHOULDER" then
             if currentDungeon and #(currentDungeon.floors or {}) > 1 then
                 local nf = currentFloor - 1
@@ -762,12 +956,24 @@ local function EnsureMainFrame()
             if f.pinEntBtn and f.pinEntBtn:GetScript("OnClick") then
                 f.pinEntBtn:GetScript("OnClick")(f.pinEntBtn)
             end
+        elseif btn == "PAD4" then
+            if f.activeChipBtn and f.activeChipBtn:GetScript("OnClick") then
+                f.activeChipBtn:GetScript("OnClick")(f.activeChipBtn)
+            end
+        elseif btn == "PADLSTICK" then
+            -- L3 cycles quick opacity presets (100% -> 80% -> 60% -> 40% -> 100%)
+            local cur = GetSavedAlpha()
+            local nextA = (cur > 0.88 and 0.80) or (cur > 0.68 and 0.60) or (cur > 0.48 and 0.40) or 1.00
+            ns.PlayClickSound(true)
+            DungeonMap.SetAlpha(nextA)
         end
     end)
     ns.RegisterGamepadCaptureFrame(f)
 
     f:SetScript("OnShow", function(self)
-        ns.SetGamepadCapture(self, ns.IsGamepadActive() and not ns.InCombat())
+        ApplyDungeonMapAlpha()
+        -- In Compact Floating Overlay mode, leave gamepad buttons free so player can walk & fight normally!
+        ns.SetGamepadCapture(self, (not IsCompactOverlay()) and ns.IsGamepadActive() and not ns.InCombat())
     end)
     f:SetScript("OnHide", function(self)
         ns.SetGamepadCapture(self, false)
@@ -802,7 +1008,7 @@ local function RebuildFloorTabs(f, snap)
 
     local count = #floors
     if count <= 0 then return end
-    local tabW = math.min(180, math.floor((MAP_W - (count - 1) * 4) / count))
+    local tabW = math.min(180, math.floor((curMapW - (count - 1) * 4) / count))
     for i = 1, count do
         local tab = floorTabs[i]
         if not tab then
@@ -890,7 +1096,12 @@ local function RebuildSidebar(f, snap)
                     if it.raw.hint then
                         GameTooltip:AddLine(it.raw.hint, 0.88, 0.94, 1.0, true)
                     end
-                    GameTooltip:AddLine("Click to highlight on map", 0.30, 0.82, 1.0)
+                    if ns.IsGamepadActive() then
+                        local pad = ns.GetPadIcons(18)
+                        GameTooltip:AddLine(pad.A .. " |cff4fd1ffHighlight on map|r", 0.30, 0.82, 1.0)
+                    else
+                        GameTooltip:AddLine("Click to highlight on map", 0.30, 0.82, 1.0)
+                    end
                     GameTooltip:Show()
                     if ns.PreviewCard and ns.PreviewCard.ShowForSpawn and it.npcId then
                         ns.PreviewCard.ShowForSpawn(GameTooltip, {
@@ -914,10 +1125,20 @@ local function RebuildSidebar(f, snap)
                     end
                     if it.pinTarget then
                         GameTooltip:AddLine(" ")
-                        GameTooltip:AddLine("|cff4fd1ffClick to Pin to Compass|r", 0.3, 0.85, 1.0)
+                        if ns.IsGamepadActive() then
+                            local pad = ns.GetPadIcons(18)
+                            GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin to Compass|r", 0.3, 0.85, 1.0)
+                        else
+                            GameTooltip:AddLine("|cff4fd1ffClick to Pin to Compass|r", 0.3, 0.85, 1.0)
+                        end
                     elseif it.jumpFloor then
                         GameTooltip:AddLine(" ")
-                        GameTooltip:AddLine("|cff4fd1ffClick to Jump to Floor & Pin Quest|r", 0.3, 0.85, 1.0)
+                        if ns.IsGamepadActive() then
+                            local pad = ns.GetPadIcons(18)
+                            GameTooltip:AddLine(pad.A .. " |cff4fd1ffJump to Floor & Pin Quest|r", 0.3, 0.85, 1.0)
+                        else
+                            GameTooltip:AddLine("|cff4fd1ffClick to Jump to Floor & Pin Quest|r", 0.3, 0.85, 1.0)
+                        end
                     end
                     GameTooltip:Show()
                     if ns.PreviewCard and ns.PreviewCard.ShowForQuest then
@@ -982,8 +1203,110 @@ local function RebuildSidebar(f, snap)
     DungeonMap.UpdateRowSelection()
 end
 
+function DungeonMap.SetAlpha(alpha)
+    local a = ns.Clamp(tonumber(alpha) or 0.95, 0.25, 1.0)
+    if ns.db and ns.db.map then
+        ns.db.map.dungeonMapAlpha = a
+    end
+    ApplyDungeonMapAlpha()
+    if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+end
+
+function DungeonMap.ApplyLayoutMode()
+    if not mainFrame then return end
+    local f = mainFrame
+    local compact = IsCompactOverlay()
+    if compact then
+        curMapW = COMPACT_MAP_W
+        curMapH = COMPACT_MAP_H
+        f:SetSize(COMPACT_FRAME_W, COMPACT_FRAME_H)
+        f:SetFrameStrata("MEDIUM")
+        f:SetFrameLevel(40)
+        f.hdr:SetHeight(34)
+        f.badge:SetSize(18, 18)
+        f.prevBtn:SetSize(22, 22)
+        f.nextBtn:SetSize(22, 22)
+        f.nextBtn:ClearAllPoints()
+        f.nextBtn:SetPoint("LEFT", f.prevBtn, "RIGHT", 162, 0)
+        f.titleFS:ClearAllPoints()
+        f.titleFS:SetPoint("LEFT", f.prevBtn, "RIGHT", 6, 0)
+        f.titleFS:SetWidth(152)
+        f.subFS:Hide()
+        f.pinEntBtn:Hide()
+        f.activeChipBtn:Hide()
+        f.closeBtn:SetSize(22, 22)
+        f.alphaPlusBtn:ClearAllPoints()
+        f.alphaPlusBtn:SetSize(20, 22)
+        f.alphaPlusBtn:SetPoint("RIGHT", f.closeBtn, "LEFT", -4, 0)
+        f.alphaLbl:SetWidth(32)
+        f.alphaMinusBtn:SetSize(20, 22)
+        f.overlayBtn:SetSize(48, 22)
+        f.overlayTxt:SetText("|cff4fd1ffFull|r")
+        f.tabBar:SetSize(curMapW, 22)
+        f.mapFrame:SetSize(curMapW, curMapH)
+        f.hintBox:Hide()
+        f.sideFrame:Hide()
+        ns.SetGamepadCapture(f, false)
+    else
+        curMapW = MAP_W
+        curMapH = MAP_H
+        f:SetSize(FRAME_W, FRAME_H)
+        f:SetFrameStrata("DIALOG")
+        f:SetFrameLevel(100)
+        f.hdr:SetHeight(40)
+        f.badge:SetSize(22, 22)
+        f.prevBtn:SetSize(24, 24)
+        f.nextBtn:SetSize(24, 24)
+        f.nextBtn:ClearAllPoints()
+        f.nextBtn:SetPoint("LEFT", f.prevBtn, "RIGHT", 254, 0)
+        f.titleFS:ClearAllPoints()
+        f.titleFS:SetPoint("LEFT", f.prevBtn, "RIGHT", 8, 5)
+        f.titleFS:SetWidth(240)
+        f.subFS:Show()
+        f.pinEntBtn:Show()
+        f.activeChipBtn:Show()
+        f.closeBtn:SetSize(24, 24)
+        f.alphaPlusBtn:ClearAllPoints()
+        f.alphaPlusBtn:SetSize(20, 24)
+        f.alphaPlusBtn:SetPoint("RIGHT", f.activeChipBtn, "LEFT", -6, 0)
+        f.alphaLbl:SetWidth(34)
+        f.alphaMinusBtn:SetSize(20, 24)
+        f.overlayBtn:SetSize(64, 24)
+        f.overlayTxt:SetText("|cff00ff96Overlay|r")
+        f.tabBar:SetSize(curMapW, 24)
+        f.mapFrame:SetSize(curMapW, curMapH)
+        f.hintBox:Show()
+        f.sideFrame:Show()
+        if f:IsShown() then
+            ns.SetGamepadCapture(f, ns.IsGamepadActive() and not ns.InCombat())
+        end
+    end
+    ApplyDungeonMapAlpha()
+    if f:IsShown() then
+        DungeonMap.Refresh()
+    end
+end
+
+function DungeonMap.ToggleCompact()
+    if not (ns.db and ns.db.map) then return end
+    ns.db.map.dungeonMapCompact = not (ns.db.map.dungeonMapCompact == true)
+    if not mainFrame then
+        DungeonMap.Open()
+    else
+        DungeonMap.ApplyLayoutMode()
+    end
+    if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+end
+
+function DungeonMap.ResetPosition()
+    if mainFrame then
+        RestoreSavedPosition(mainFrame)
+    end
+end
+
 function DungeonMap.Refresh()
     local f = EnsureMainFrame()
+    ApplyDungeonMapAlpha()
     if not currentDungeon then
         currentDungeon = PickBestDefaultDungeon()
     end
@@ -995,7 +1318,11 @@ function DungeonMap.Refresh()
     if currentFloor > #floors then currentFloor = 1 end
 
     local typeTag = d.isRaid and "|cffff8844[Raid]|r" or "|cffd2a4ff[Dungeon]|r"
-    f.titleFS:SetText(string.format("%s %s", typeTag, d.name))
+    if IsCompactOverlay() then
+        f.titleFS:SetText(ns.Truncate(d.name, 22))
+    else
+        f.titleFS:SetText(string.format("%s %s", typeTag, d.name))
+    end
     f.subFS:SetText(string.format("Levels %d–%d  •  %s  •  %d Active  •  %d Missing Pickups",
         d.minLv or 1, d.maxLv or 60, d.zone or "Azeroth",
         #(currentSnap.active or {}) + #(currentSnap.turnins or {}),
@@ -1004,17 +1331,19 @@ function DungeonMap.Refresh()
     f.hintFS:SetText("|cff4fd1ffDungeon Tip:|r " .. (d.summary or "Explore boss pins and click missing quests on the right to pin their pickup NPC to your Compass."))
 
     if ns.IsGamepadActive() then
-        local pad = ns.GetPadIcons(13)
-        f.padFooter:SetText(string.format("%s/%s Floor  %s Pin/Jump  %s Entrance  %s Close",
-            pad.LB or "L1", pad.RB or "R1", pad.A or "X", pad.X or "Sq", pad.B or "O"))
+        local pad = ns.GetPadIcons(16)
+        f.padFooter:SetText(string.format("%s/%s Map  %s/%s Floor  %s Alpha  %s Pin  %s Close",
+            pad.LT or "L2", pad.RT or "R2", pad.LB or "L1", pad.RB or "R1", pad.LS or "L3", pad.A or "X", pad.B or "O"))
     else
-        f.padFooter:SetText("Hover pins for 3D Boss Preview • Click quests to Pin or Jump")
+        f.padFooter:SetText("Hover pins for 3D Preview • [-] [+] Opacity • Overlay for HUD")
     end
 
     RebuildFloorTabs(f, currentSnap)
     RenderFloorTiles(f.mapFrame, floors[currentFloor])
     RenderFloorPins(f.mapFrame, currentSnap)
-    RebuildSidebar(f, currentSnap)
+    if not IsCompactOverlay() then
+        RebuildSidebar(f, currentSnap)
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -1041,6 +1370,7 @@ function DungeonMap.Open(queryOrDungeon)
     currentDungeon = target
     currentFloor = 1
     highlightBossIdx = nil
+    DungeonMap.ApplyLayoutMode()
     f:Show()
     DungeonMap.Refresh()
 end
@@ -1078,10 +1408,53 @@ end
 --------------------------------------------------------------------------------
 -- WorldMapFrame Quick Button & Auto-Open Inside Classic Dungeons (Zero Taint)
 --------------------------------------------------------------------------------
+local function ResolveContextDungeonForWorldMap()
+    if not ns.DungeonData then return nil end
+    -- 1) Currently inside a Classic dungeon
+    local cur = ns.DungeonData.GetCurrentInstanceDungeon()
+    if cur then return cur end
+    -- 2) Currently viewing Quest Details for a dungeon quest on WorldMapFrame
+    if QuestMapFrame and QuestMapFrame.DetailsFrame and QuestMapFrame.DetailsFrame:IsShown() then
+        local qid = ns.SafeNumber(QuestMapFrame.DetailsFrame.questID or QuestMapFrame.DetailsFrame.questId, 0)
+        if qid > 0 then
+            local d = ns.DungeonData.GetDungeonForQuest(qid)
+            if d then return d end
+        end
+    end
+    -- 3) Currently hovered/selected quest in WorldMap Quest Log (SmartNavigation / GameTooltip owner)
+    if GameTooltip and GameTooltip:IsShown() and type(GameTooltip.GetOwner) == "function" then
+        local owner = GameTooltip:GetOwner()
+        if type(owner) == "table" and not ns.IsSecret(owner) then
+            local qid = ns.SafeNumber(owner.questID or owner.questId, 0)
+            if qid <= 0 and type(owner.GetQuestID) == "function" then
+                local okQ, got = pcall(owner.GetQuestID, owner)
+                if okQ then qid = ns.SafeNumber(got, 0) end
+            end
+            if qid > 0 then
+                local d = ns.DungeonData.GetDungeonForQuest(qid)
+                if d then return d end
+            end
+        end
+    end
+    return nil
+end
+
+local function UpdateWorldMapButtonLabel()
+    if not worldMapBtn or not worldMapBtn._lbl then return end
+    if ns.IsGamepadActive() then
+        local pad = ns.GetPadIcons(16)
+        worldMapBtn:SetWidth(134)
+        worldMapBtn._lbl:SetText(string.format("%s |cffd2a4ffDungeon Map|r", pad.RS or "R3"))
+    else
+        worldMapBtn:SetWidth(118)
+        worldMapBtn._lbl:SetText("|cffd2a4ffDungeon Map|r")
+    end
+end
+
 local function EnsureWorldMapButton()
     if worldMapBtn or not WorldMapFrame then return end
     local btn = CreateFrame("Button", "QuestPadWorldMapDungeonBtn", WorldMapFrame, "BackdropTemplate")
-    btn:SetSize(118, 22)
+    btn:SetSize(134, 22)
     btn:SetPoint("TOPRIGHT", WorldMapFrame, "TOPRIGHT", -66, -3)
     btn:SetFrameStrata("HIGH")
     btn:SetFrameLevel(2060)
@@ -1094,46 +1467,146 @@ local function EnsureWorldMapButton()
 
     local lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     lbl:SetPoint("LEFT", ic, "RIGHT", 4, 0)
-    lbl:SetText("|cffd2a4ffDungeon Map|r")
+    lbl:SetPoint("RIGHT", btn, "RIGHT", -4, 0)
+    lbl:SetJustifyH("LEFT")
+    ns.ClampFontString(lbl, true)
+    btn._lbl = lbl
 
     btn:SetScript("OnClick", function()
         ns.PlayClickSound(true)
-        DungeonMap.Toggle()
+        if mainFrame and mainFrame:IsShown() then
+            DungeonMap.Hide()
+        else
+            DungeonMap.Open(ResolveContextDungeonForWorldMap())
+        end
     end)
     btn:SetScript("OnEnter", function(self)
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine("|cffd2a4ffQuestPad Dungeon Maps|r", 1, 1, 1)
-        GameTooltip:AddLine("Open Classic dungeon floor maps with boss locations, active quest markers, missing pickups, and tactical hints.", 0.85, 0.92, 1.0, true)
+        GameTooltip:AddLine("|cffd2a4ffQuestPad Standalone Dungeon Map|r", 1, 1, 1)
+        GameTooltip:AddLine("Opens a separate, movable dungeon floor map with opacity control, compact HUD overlay mode, auto-dungeon detection, and boss/quest pins.", 0.85, 0.92, 1.0, true)
+        if ns.IsGamepadActive() then
+            local pad = ns.GetPadIcons(18)
+            GameTooltip:AddLine(" ", 1, 1, 1)
+            GameTooltip:AddLine(pad.RS .. " |cff00ff96Open Dungeon Map (from World Map)|r", 0.85, 0.95, 1.0)
+            GameTooltip:AddLine(pad.LB .. "+" .. pad.RB .. "+" .. pad.RS .. " |cff4fd1ffToggle Standalone Anytime|r", 0.85, 0.95, 1.0)
+        end
         GameTooltip:Show()
     end)
     btn:SetScript("OnLeave", function()
         if GameTooltip then GameTooltip:Hide() end
     end)
+
+    -- Zero-taint R3 / RS watcher while WorldMapFrame is open (1-tap controller shortcut to open Dungeon Maps!)
+    local r3Latched = false
+    btn:SetScript("OnUpdate", function()
+        if ns.InCombat() or not ns.IsGamepadActive() or not ns.IsControllerButtonDown then
+            r3Latched = false
+            return
+        end
+        if mainFrame and mainFrame:IsShown() then
+            -- DungeonMap handles its own R3/B close when open
+            r3Latched = ns.IsControllerButtonDown("PADRSTICK")
+            return
+        end
+        local down = ns.IsControllerButtonDown("PADRSTICK")
+        if down then
+            if not r3Latched then
+                r3Latched = true
+                ns.PlayClickSound(true)
+                DungeonMap.Open(ResolveContextDungeonForWorldMap())
+            end
+        else
+            r3Latched = false
+        end
+    end)
+
     worldMapBtn = btn
+    UpdateWorldMapButtonLabel()
+end
+
+local function SyncCurrentInstanceDungeon(allowAutoOpen)
+    if not ns.DungeonData then return end
+    local cur = ns.DungeonData.GetCurrentInstanceDungeon()
+    if cur then
+        if mainFrame and mainFrame:IsShown() then
+            if not currentDungeon or currentDungeon.id ~= cur.id then
+                SetDungeonAndFloor(cur, 1)
+            end
+        elseif allowAutoOpen and IsAutoDungeonEnabled() and lastAutoOpenedInst ~= cur.id then
+            lastAutoOpenedInst = cur.id
+            autoOpenedForMap = false
+            DungeonMap.Open(cur)
+        end
+    else
+        lastAutoOpenedInst = 0
+    end
+end
+
+-- Zero-taint standalone L1 + R1 + R3 controller chord watcher (opens/closes Dungeon Map
+-- completely separate from the main World Map window from anywhere in the game!)
+local chordWatcher = nil
+local function EnsureStandaloneChordWatcher()
+    if chordWatcher then return end
+    local w = CreateFrame("Frame", "QuestPadDungeonChordWatcher", UIParent)
+    local latched = false
+    local elapsedAcc = 0
+    w:SetScript("OnUpdate", function(_, elapsed)
+        elapsedAcc = elapsedAcc + (elapsed or 0)
+        if elapsedAcc < 0.05 then return end
+        elapsedAcc = 0
+        if ns.InCombat() or not ns.IsGamepadActive() or not ns.IsControllerButtonDown then
+            latched = false
+            return
+        end
+        if WorldMapFrame and WorldMapFrame:IsShown() then
+            latched = false
+            return
+        end
+        local l1 = ns.IsControllerButtonDown("PADLSHOULDER")
+        local r1 = ns.IsControllerButtonDown("PADRSHOULDER")
+        local r3 = ns.IsControllerButtonDown("PADRSTICK")
+        if l1 and r1 and r3 then
+            if not latched then
+                latched = true
+                ns.PlayClickSound(true)
+                autoOpenedForMap = false
+                DungeonMap.Toggle()
+            end
+        else
+            latched = false
+        end
+    end)
+    chordWatcher = w
 end
 
 function DungeonMap.Initialize()
     if worldMapHooked then return end
     worldMapHooked = true
 
+    EnsureStandaloneChordWatcher()
+
     if WorldMapFrame then
         EnsureWorldMapButton()
         WorldMapFrame:HookScript("OnShow", function()
             EnsureWorldMapButton()
+            UpdateWorldMapButtonLabel()
             if IsAutoDungeonEnabled() and ns.DungeonData then
                 local cur = ns.DungeonData.GetCurrentInstanceDungeon()
-                if cur then
+                if cur and not (mainFrame and mainFrame:IsShown()) then
                     autoOpenedForMap = true
                     DungeonMap.Open(cur)
                 end
             end
         end)
         WorldMapFrame:HookScript("OnHide", function()
-            if autoOpenedForMap then
+            -- Keep Dungeon Map open when in Compact Floating Overlay mode or opened standalone!
+            if autoOpenedForMap and not IsCompactOverlay() then
                 autoOpenedForMap = false
                 DungeonMap.Hide()
+            else
+                autoOpenedForMap = false
             end
         end)
     end
@@ -1144,12 +1617,12 @@ function DungeonMap.Initialize()
         end
     end)
     ns.RegisterEvent("ZONE_CHANGED_NEW_AREA", function()
-        if mainFrame and mainFrame:IsShown() and ns.DungeonData then
-            local cur = ns.DungeonData.GetCurrentInstanceDungeon()
-            if cur then
-                SetDungeonAndFloor(cur, 1)
-            end
-        end
+        SyncCurrentInstanceDungeon(true)
+    end)
+    ns.RegisterEvent("PLAYER_ENTERING_WORLD", function()
+        C_Timer.After(0.6, function()
+            SyncCurrentInstanceDungeon(true)
+        end)
     end)
 end
 

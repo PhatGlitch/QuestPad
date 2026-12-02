@@ -41,9 +41,6 @@ local function BuildStandaloneLibQuestieDBAdapter()
         return nil, nil
     end
 
-    local faction = UnitFactionGroup and UnitFactionGroup("player") or "Alliance"
-    local factionChar = (faction == "Horde") and "H" or "A"
-
     local qCache, nCache, iCache, oCache = {}, {}, {}, {}
 
     local adapterDB = {
@@ -54,14 +51,278 @@ local function BuildStandaloneLibQuestieDBAdapter()
         QueryObjectSingle = LibQuestieDB.Object.Get,
     }
 
-    local playerRaceId = (type(UnitRace) == "function") and ns.SafeNumber(select(3, UnitRace("player")), 0) or 0
-    local playerClassId = (type(UnitClass) == "function") and ns.SafeNumber(select(3, UnitClass("player")), 0) or 0
-    local playerClassMask = (playerClassId > 0 and bit and bit.lshift) and bit.lshift(1, playerClassId - 1) or nil
-    local playerRaceMask = nil
-    if playerRaceId > 0 and LibQuestieDB.Enum and type(LibQuestieDB.Enum.raceMaskById) == "table" then
-        playerRaceMask = LibQuestieDB.Enum.raceMaskById[playerRaceId]
+    -- 53-bit-safe single-bit test (avoids 32-bit bit.band truncation on Forever's Skyborne bits 32/33!)
+    local function HasSingleBit(mask, singleBit)
+        if type(mask) ~= "number" or type(singleBit) ~= "number" or singleBit <= 0 then
+            return false
+        end
+        return math.floor(mask / singleBit) % 2 == 1
     end
-    local factionMask = (LibQuestieDB.Enum and LibQuestieDB.Enum.factionRaceMasks) and LibQuestieDB.Enum.factionRaceMasks[faction] or nil
+
+    local RACE_MASK_BY_ID = {
+        [1] = 1, [2] = 2, [3] = 4, [4] = 8, [5] = 16, [6] = 32, [7] = 64, [8] = 128,
+        [9] = 256, [10] = 512, [11] = 1024, [22] = 2097152, [24] = 8388608,
+        [25] = 16777216, [26] = 33554432, [95] = 4294967296, [96] = 8589934592,
+    }
+    local RACE_MASK_BY_FILE = {
+        HUMAN = 1, ORC = 2, DWARF = 4, NIGHTELF = 8, SCOURGE = 16, UNDEAD = 16,
+        TAUREN = 32, GNOME = 64, TROLL = 128, GOBLIN = 256, BLOODELF = 512,
+        DRAENEI = 1024, WORGEN = 2097152, PANDAREN = 8388608,
+        SKYBORNEALLIANCE = 4294967296, SKYBORNEHORDE = 8589934592,
+    }
+    local CLASS_MASK_BY_FILE = {
+        WARRIOR = 1, PALADIN = 2, HUNTER = 4, ROGUE = 8, PRIEST = 16,
+        DEATHKNIGHT = 32, SHAMAN = 64, MAGE = 128, WARLOCK = 256, MONK = 512, DRUID = 1024,
+    }
+
+    -- Lazily resolved player identity (NEVER frozen to nil/0 if called before PLAYER_LOGIN!)
+    local cachedFaction, cachedFactionChar, cachedRaceMask, cachedClassMask = nil, nil, nil, nil
+    local function GetPlayerIdentity()
+        if not cachedFaction and type(UnitFactionGroup) == "function" then
+            local okF, f = pcall(UnitFactionGroup, "player")
+            if okF and type(f) == "string" and not ns.IsSecret(f) and (f == "Alliance" or f == "Horde") then
+                cachedFaction = f
+                cachedFactionChar = (f == "Horde") and "H" or "A"
+            end
+        end
+        if not cachedRaceMask and type(UnitRace) == "function" then
+            local okR, _, raceFile, raceId = pcall(UnitRace, "player")
+            if okR then
+                raceId = ns.SafeNumber(raceId, 0)
+                if raceId > 0 then
+                    local enumMap = LibQuestieDB.Enum and LibQuestieDB.Enum.raceMaskById
+                    cachedRaceMask = (type(enumMap) == "table" and enumMap[raceId]) or RACE_MASK_BY_ID[raceId]
+                end
+                if not cachedRaceMask and type(raceFile) == "string" and not ns.IsSecret(raceFile) and raceFile ~= "" then
+                    local rf = string.upper(string.gsub(raceFile, "[%s_%-]", ""))
+                    cachedRaceMask = RACE_MASK_BY_FILE[rf]
+                end
+            end
+        end
+        if not cachedClassMask and type(UnitClass) == "function" then
+            local okC, _, classFile, classId = pcall(UnitClass, "player")
+            if okC then
+                classId = ns.SafeNumber(classId, 0)
+                if classId > 0 then
+                    cachedClassMask = 2 ^ (classId - 1)
+                elseif type(classFile) == "string" and not ns.IsSecret(classFile) and classFile ~= "" then
+                    cachedClassMask = CLASS_MASK_BY_FILE[string.upper(classFile)]
+                end
+            end
+        end
+        return cachedFaction or "Alliance", cachedFactionChar or "A", cachedRaceMask, cachedClassMask
+    end
+
+    -- Inactive / One-Time World Events & Seasonal Realms (never active as permanent Classic/Forever pickups)
+    local ALWAYS_INACTIVE_SORTS = {
+        [-365] = true,  -- Ahn'Qiraj War Effort
+        [-367] = true,  -- AQ War Effort Commendation Signets
+        [-368] = true,  -- Scourge Invasion
+        [-241] = true,  -- Argent Tournament
+        [-641] = true,  -- Nightmare Incursions (SoD)
+        [-644] = true,  -- Blackrock Eruption (SoD)
+        [-662] = true,  -- Titan Reforged Realm
+        [-1000] = true, -- SpecialTemp
+    }
+
+    -- Recurring Holiday sorts -> lowercase match pattern against live C_Calendar holiday titles
+    local HOLIDAY_SORT_KEYWORDS = {
+        [-404] = "winter veil",
+        [-402] = "harvest festival",
+        [-378] = "children's week",
+        [-376] = "love is in the air",
+        [-375] = "pilgrim's bounty",
+        [-374] = "noblegarden",
+        [-370] = "brewfest",
+        [-369] = "midsummer",
+        [-366] = "lunar festival",
+        [-364] = "darkmoon faire",
+        [-41]  = "day of the dead",
+        [-21]  = "hallow's end",
+    }
+
+    -- Children's Week quests tagged under sort -284 (SPECIAL)
+    local CHILDRENS_WEEK_IDS = {
+        [171] = true, [172] = true, [558] = true, [910] = true, [911] = true,
+        [915] = true, [925] = true, [1468] = true, [1479] = true, [1558] = true,
+        [1687] = true, [1800] = true, [4822] = true, [5502] = true,
+    }
+
+    -- General -22 (Seasonal) quest name -> holiday keyword mapping (so only the currently active holiday shows)
+    local SEASONAL_NAME_KEYWORDS = {
+        { pat = "winter",      kw = "winter veil" },
+        { pat = "smokywood",   kw = "winter veil" },
+        { pat = "metzen",      kw = "winter veil" },
+        { pat = "greench",     kw = "winter veil" },
+        { pat = "gingerbread", kw = "winter veil" },
+        { pat = "feast",       kw = "winter veil" },
+        { pat = "wickerman",   kw = "hallow's end" },
+        { pat = "southshore",  kw = "hallow's end" },
+        { pat = "hallow",      kw = "hallow's end" },
+        { pat = "orphan",      kw = "hallow's end" },
+        { pat = "candy",       kw = "hallow's end" },
+        { pat = "fire",        kw = "midsummer" },
+        { pat = "flame",       kw = "midsummer" },
+        { pat = "bonfire",     kw = "midsummer" },
+        { pat = "midsummer",   kw = "midsummer" },
+        { pat = "torch",       kw = "midsummer" },
+        { pat = "lunar",       kw = "lunar festival" },
+        { pat = "elder",       kw = "lunar festival" },
+        { pat = "omen",        kw = "lunar festival" },
+        { pat = "love",        kw = "love is in the air" },
+        { pat = "cologne",     kw = "love is in the air" },
+        { pat = "perfume",     kw = "love is in the air" },
+        { pat = "harvest",     kw = "harvest festival" },
+        { pat = "brewfest",    kw = "brewfest" },
+        { pat = "noblegarden", kw = "noblegarden" },
+        { pat = "egg",         kw = "noblegarden" },
+    }
+
+    local activeHolidaysCache = nil
+    local activeHolidaysCheckedAt = 0
+    local function GetActiveHolidays()
+        local now = (type(GetTime) == "function") and GetTime() or 0
+        if activeHolidaysCache and (now - activeHolidaysCheckedAt) < 300 then
+            return activeHolidaysCache
+        end
+        local found = {}
+        if C_Calendar and type(C_Calendar.GetNumDayEvents) == "function" and type(C_Calendar.GetDayEvent) == "function"
+            and C_DateAndTime and type(C_DateAndTime.GetCurrentCalendarTime) == "function" then
+            local okT, cur = pcall(C_DateAndTime.GetCurrentCalendarTime)
+            if okT and type(cur) == "table" and not ns.IsSecret(cur) and cur.monthDay then
+                local monthDay = ns.SafeNumber(cur.monthDay, 0)
+                if monthDay > 0 then
+                    local okN, num = pcall(C_Calendar.GetNumDayEvents, 0, monthDay)
+                    num = okN and ns.SafeNumber(num, 0) or 0
+                    for i = 1, num do
+                        local okE, ev = pcall(C_Calendar.GetDayEvent, 0, monthDay, i)
+                        if okE and type(ev) == "table" and not ns.IsSecret(ev) then
+                            local calType = ns.SafeString(ev.calendarType, "")
+                            local title = string.lower(ns.SafeString(ev.title, ""))
+                            if calType == "HOLIDAY" and title ~= "" then
+                                for _, kw in pairs(HOLIDAY_SORT_KEYWORDS) do
+                                    if string.find(title, kw, 1, true) then
+                                        found[kw] = true
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        activeHolidaysCache = found
+        activeHolidaysCheckedAt = now
+        return found
+    end
+
+    -- Profession skill lookup cache (refreshed every 15s or on SKILL_LINES_CHANGED)
+    local SKILL_NAME_TO_ID = {
+        blacksmithing = 164, leatherworking = 165, alchemy = 171, tailoring = 197,
+        engineering = 202, enchanting = 333, jewelcrafting = 755, inscription = 773,
+        herbalism = 182, mining = 186, skinning = 393,
+        ["first aid"] = 129, cooking = 185, fishing = 356, archaeology = 794, riding = 762,
+    }
+    local skillCache = nil
+    local skillCacheAt = 0
+    local skillApiWorked = false
+    local function GetPlayerSkills()
+        local now = (type(GetTime) == "function") and GetTime() or 0
+        if skillCache and (now - skillCacheAt) < 15 then
+            return skillCache, skillApiWorked
+        end
+        local skills = {}
+        local worked = false
+        if type(GetProfessions) == "function" and type(GetProfessionInfo) == "function" then
+            local ok, p1, p2, p3, p4, p5 = pcall(GetProfessions)
+            if ok then
+                worked = true
+                local slots = { p1, p2, p3, p4, p5 }
+                for i = 1, 5 do
+                    local idx = slots[i]
+                    if type(idx) == "number" and idx > 0 then
+                        local okI, name, _, rank, _, _, _, skillLine = pcall(GetProfessionInfo, idx)
+                        if okI then
+                            rank = ns.SafeNumber(rank, 0)
+                            skillLine = ns.SafeNumber(skillLine, 0)
+                            if skillLine > 0 then
+                                skills[skillLine] = math.max(skills[skillLine] or 0, rank)
+                            end
+                            local low = string.lower(ns.SafeString(name, ""))
+                            local mapped = SKILL_NAME_TO_ID[low]
+                            if mapped then
+                                skills[mapped] = math.max(skills[mapped] or 0, rank)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if type(GetNumSkillLines) == "function" and type(GetSkillLineInfo) == "function" then
+            local okN, num = pcall(GetNumSkillLines)
+            num = okN and ns.SafeNumber(num, 0) or 0
+            if num > 0 then
+                worked = true
+                for i = 1, num do
+                    local okS, sName, isHeader, _, sRank = pcall(GetSkillLineInfo, i)
+                    if okS and not isHeader then
+                        local low = string.lower(ns.SafeString(sName, ""))
+                        local mapped = SKILL_NAME_TO_ID[low]
+                        if mapped then
+                            skills[mapped] = math.max(skills[mapped] or 0, ns.SafeNumber(sRank, 0))
+                        end
+                    end
+                end
+            end
+        end
+        -- Riding skill fallback via learned riding spells
+        if not skills[762] and (type(IsPlayerSpell) == "function" or type(IsSpellKnown) == "function") then
+            local fn = (type(IsPlayerSpell) == "function") and IsPlayerSpell or IsSpellKnown
+            local ok150, has150 = pcall(fn, 33391)
+            local ok75, has75 = pcall(fn, 33388)
+            if ok150 and has150 then skills[762] = 150
+            elseif ok75 and has75 then skills[762] = 75 end
+        end
+        skillCache = skills
+        skillCacheAt = now
+        skillApiWorked = worked
+        return skills, worked
+    end
+
+    function adapterDB.InvalidateSkillCache()
+        skillCache = nil
+        skillCacheAt = 0
+    end
+
+    local function DoesPlayerKnowSpell(spellId)
+        if type(spellId) ~= "number" or spellId <= 0 then return false end
+        if type(IsPlayerSpell) == "function" then
+            local ok, known = pcall(IsPlayerSpell, spellId)
+            if ok and ns.SafeBool(known, false) then return true end
+        end
+        if type(IsSpellKnown) == "function" then
+            local ok, known = pcall(IsSpellKnown, spellId)
+            if ok and ns.SafeBool(known, false) then return true end
+        end
+        return false
+    end
+
+    local function GetFactionStandingSafe(factionId)
+        if type(factionId) ~= "number" or factionId <= 0 then return nil end
+        if C_Reputation and type(C_Reputation.GetFactionDataByID) == "function" then
+            local ok, data = pcall(C_Reputation.GetFactionDataByID, factionId)
+            if ok and type(data) == "table" and not ns.IsSecret(data) and type(data.currentStanding) == "number" and not ns.IsSecret(data.currentStanding) then
+                return data.currentStanding
+            end
+        end
+        if type(GetFactionInfoByID) == "function" then
+            local ok, _, _, _, _, _, earnedValue = pcall(GetFactionInfoByID, factionId)
+            if ok and type(earnedValue) == "number" and not ns.IsSecret(earnedValue) then
+                return earnedValue
+            end
+        end
+        return nil
+    end
 
     local function IsQuestCompleted(qid)
         if C_QuestLog and type(C_QuestLog.IsQuestFlaggedCompleted) == "function" then
@@ -77,33 +338,78 @@ local function BuildStandaloneLibQuestieDBAdapter()
         return false
     end
 
-    function adapterDB.IsDoable(questId)
+    function adapterDB.IsDoable(questId, opts)
         if not questId then return false end
         if IsQuestCompleted(questId) or IsQuestActive(questId) then
             return false
         end
 
-        -- 1) Race & Faction check
+        local _, pFactionChar, pRaceMask, pClassMask = GetPlayerIdentity()
+
+        -- 0) Holiday / Seasonal / Inactive World-Event filter
+        local zSort = LibQuestieDB.Quest.Get(questId, "zoneOrSort")
+        if type(zSort) == "number" and zSort < 0 then
+            if ALWAYS_INACTIVE_SORTS[zSort] then
+                return false
+            end
+            local holKw = HOLIDAY_SORT_KEYWORDS[zSort]
+            if holKw then
+                local activeHol = GetActiveHolidays()
+                if not activeHol[holKw] then
+                    return false
+                end
+            elseif zSort == -22 then
+                -- General Seasonal category: hide unless a matching holiday is currently active
+                local activeHol = GetActiveHolidays()
+                if next(activeHol) == nil then
+                    return false
+                end
+                local qNameLow = string.lower(ns.SafeString(LibQuestieDB.Quest.Get(questId, "name"), ""))
+                local matchedKw = nil
+                for i = 1, #SEASONAL_NAME_KEYWORDS do
+                    local rule = SEASONAL_NAME_KEYWORDS[i]
+                    if string.find(qNameLow, rule.pat, 1, true) then
+                        matchedKw = rule.kw
+                        break
+                    end
+                end
+                if not matchedKw or not activeHol[matchedKw] then
+                    return false
+                end
+            end
+        end
+        if CHILDRENS_WEEK_IDS[questId] then
+            local activeHol = GetActiveHolidays()
+            if not activeHol["children's week"] then
+                return false
+            end
+        end
+
+        -- 1) Race & Faction check (53-bit-safe; fail-closed if playerRaceMask not ready!)
         local reqRaces = LibQuestieDB.Quest.Get(questId, "requiredRaces")
-        if type(reqRaces) == "number" and reqRaces > 0 and bit and bit.band then
-            local rMask = playerRaceMask or factionMask
-            if rMask and bit.band(reqRaces, rMask) == 0 then
+        if type(reqRaces) == "number" and reqRaces > 0 then
+            if not pRaceMask or not HasSingleBit(reqRaces, pRaceMask) then
                 return false
             end
         end
 
-        -- 2) Class check (skip other classes' class-specific quests)
+        -- 2) Class check (skip other classes' class-specific quests; fail-closed!)
         local reqClasses = LibQuestieDB.Quest.Get(questId, "requiredClasses")
-        if type(reqClasses) == "number" and reqClasses > 0 and playerClassMask and bit and bit.band then
-            if bit.band(reqClasses, playerClassMask) == 0 then
+        if type(reqClasses) == "number" and reqClasses > 0 then
+            if not pClassMask or not HasSingleBit(reqClasses, pClassMask) then
                 return false
             end
         end
 
-        -- 3) Level requirement check
-        local reqLv = LibQuestieDB.Quest.Get(questId, "requiredLevel")
+        -- 3) Level requirement checks (both requiredLevel AND requiredMaxLevel!)
         local playerLv = ns.SafeNumber(UnitLevel("player"), 1)
-        if type(reqLv) == "number" and reqLv > playerLv then
+        local ahead = (type(opts) == "table" and type(opts.allowAheadLevels) == "number") and opts.allowAheadLevels or 0
+        local reqLv = LibQuestieDB.Quest.Get(questId, "requiredLevel")
+        if type(reqLv) == "number" and reqLv > (playerLv + ahead) then
+            return false
+        end
+        local reqMaxLv = LibQuestieDB.Quest.Get(questId, "requiredMaxLevel")
+        if type(reqMaxLv) == "number" and reqMaxLv > 0 and playerLv > reqMaxLv then
             return false
         end
 
@@ -145,10 +451,124 @@ local function BuildStandaloneLibQuestieDBAdapter()
             end
         end
 
-        -- 7) Already past this step in the chain (nextQuestInChain is already active or completed!)
+        -- 7) Already past this step in the chain / breadcrumb target already active or done!
         local nextQ = LibQuestieDB.Quest.Get(questId, "nextQuestInChain")
         if type(nextQ) == "number" and nextQ > 0 and (IsQuestCompleted(nextQ) or IsQuestActive(nextQ)) then
             return false
+        end
+        local bcFor = LibQuestieDB.Quest.Get(questId, "breadcrumbForQuestId")
+        if type(bcFor) == "number" and bcFor > 0 and (IsQuestCompleted(bcFor) or IsQuestActive(bcFor)) then
+            return false
+        end
+
+        -- 8) Parent / Availability-window / Disabled-by quest state
+        local parentQ = LibQuestieDB.Quest.Get(questId, "parentQuest")
+        if type(parentQ) == "number" and parentQ > 0 and not IsQuestActive(parentQ) then
+            return false
+        end
+        local availUntil = LibQuestieDB.Quest.Get(questId, "availableUntilCompleted")
+        if type(availUntil) == "number" and availUntil > 0 and IsQuestCompleted(availUntil) then
+            return false
+        end
+        local availStart = LibQuestieDB.Quest.Get(questId, "availableStartingWith")
+        if type(availStart) == "number" and availStart > 0 and not (IsQuestActive(availStart) or IsQuestCompleted(availStart)) then
+            return false
+        end
+        local disBy = LibQuestieDB.Quest.Get(questId, "disabledByQuest")
+        if type(disBy) == "number" and disBy > 0 and IsQuestActive(disBy) then
+            return false
+        end
+
+        -- 9) Profession skill, rank & specialization requirements
+        local reqSkill = LibQuestieDB.Quest.Get(questId, "requiredSkill")
+        if type(reqSkill) == "table" and type(reqSkill[1]) == "number" and reqSkill[1] > 0 then
+            local skills, apiOk = GetPlayerSkills()
+            if apiOk then
+                local have = skills[reqSkill[1]]
+                local need = (type(reqSkill[2]) == "number" and reqSkill[2] > 0) and reqSkill[2] or 1
+                if not have or have < need then
+                    return false
+                end
+            end
+        end
+        local reqRanks = LibQuestieDB.Quest.Get(questId, "requiredRanks")
+        if type(reqRanks) == "table" and #reqRanks > 0 then
+            local skills, apiOk = GetPlayerSkills()
+            if apiOk then
+                local anyRank = false
+                for i = 1, #reqRanks do
+                    local pair = reqRanks[i]
+                    if type(pair) == "table" and type(pair[1]) == "number" then
+                        local have = skills[pair[1]]
+                        local need = (type(pair[2]) == "number" and pair[2] > 0) and pair[2] or 1
+                        if have and have >= need then
+                            anyRank = true
+                            break
+                        end
+                    end
+                end
+                if not anyRank then
+                    return false
+                end
+            end
+        end
+        local reqSpec = LibQuestieDB.Quest.Get(questId, "requiredSpecialization")
+        if type(reqSpec) == "number" and reqSpec > 0 then
+            if reqSpec < 1000 then
+                -- Base profession ID stored as specialization
+                local skills, apiOk = GetPlayerSkills()
+                if apiOk and not skills[reqSpec] then
+                    return false
+                end
+            elseif not DoesPlayerKnowSpell(reqSpec) then
+                return false
+            end
+        end
+
+        -- 10) Required spell (positive = must know, negative = must NOT know)
+        local reqSpell = LibQuestieDB.Quest.Get(questId, "requiredSpell")
+        if type(reqSpell) == "number" and reqSpell ~= 0 then
+            if reqSpell > 0 and not DoesPlayerKnowSpell(reqSpell) then
+                return false
+            elseif reqSpell < 0 and DoesPlayerKnowSpell(-reqSpell) then
+                return false
+            end
+        end
+
+        -- 11) Reputation gating (requiredMinRep / requiredMaxRep)
+        local minRep = LibQuestieDB.Quest.Get(questId, "requiredMinRep")
+        if type(minRep) == "table" and type(minRep[1]) == "number" and minRep[1] > 0 then
+            local standing = GetFactionStandingSafe(minRep[1])
+            local need = (type(minRep[2]) == "number") and minRep[2] or 0
+            if standing ~= nil and standing < need then
+                return false
+            end
+        end
+        local maxRep = LibQuestieDB.Quest.Get(questId, "requiredMaxRep")
+        if type(maxRep) == "table" and type(maxRep[1]) == "number" and maxRep[1] > 0 then
+            local standing = GetFactionStandingSafe(maxRep[1])
+            local limit = (type(maxRep[2]) == "number") and maxRep[2] or 0
+            if standing ~= nil and standing > limit then
+                return false
+            end
+        end
+
+        -- 12) Starter NPC faction check (skip opposing-faction-only NPC quests when requiredRaces wasn't set)
+        local startedBy = LibQuestieDB.Quest.Get(questId, "startedBy")
+        if type(startedBy) == "table" and type(startedBy[1]) == "table" and #startedBy[1] > 0
+            and (type(startedBy[2]) ~= "table" or #startedBy[2] == 0) then
+            local anyFriendly = false
+            for i = 1, #startedBy[1] do
+                local nid = startedBy[1][i]
+                local ft = LibQuestieDB.Npc.Get(nid, "friendlyToFaction")
+                if (not ft) or ft == "AH" or ft == pFactionChar then
+                    anyFriendly = true
+                    break
+                end
+            end
+            if not anyFriendly then
+                return false
+            end
         end
 
         return true
@@ -246,7 +666,8 @@ local function BuildStandaloneLibQuestieDBAdapter()
         local name = LibQuestieDB.Npc.Get(npcId, "name")
         if not name then nCache[npcId] = false; return nil end
         local ft = LibQuestieDB.Npc.Get(npcId, "friendlyToFaction")
-        local friendly = (not ft) or ft == "AH" or ft == factionChar
+        local _, curFactionChar = GetPlayerIdentity()
+        local friendly = (not ft) or ft == "AH" or ft == curFactionChar
         local npc = {
             id = npcId,
             name = name,
@@ -296,9 +717,10 @@ local function BuildStandaloneLibQuestieDBAdapter()
         end
         local vendors = LibQuestieDB.Item.Get(itemId, "vendors")
         if type(vendors) == "table" then
+            local _, curFactionChar = GetPlayerIdentity()
             for _, id in pairs(vendors) do
                 local ft = LibQuestieDB.Npc.Get(id, "friendlyToFaction")
-                if (not ft) or ft == "AH" or ft == factionChar then
+                if (not ft) or ft == "AH" or ft == curFactionChar then
                     table.insert(sources, { Id = id, Type = "monster", Vendor = true })
                 end
             end
@@ -2280,6 +2702,13 @@ local function LookupDungeonByAreaId(areaId)
             return { areaId = areaId, name = (aName ~= "" and aName or nil) }
         end
     end
+    -- Fallback to QuestPad's complete Classic + WoW: Forever 30-instance DungeonData registry
+    if ns.DungeonData and type(ns.DungeonData.GetByAreaId) == "function" then
+        local dd = ns.DungeonData.GetByAreaId(areaId)
+        if dd then
+            return { areaId = areaId, name = dd.name }
+        end
+    end
     return nil
 end
 
@@ -4020,6 +4449,19 @@ function QuestData.GetNearbyRadar(forceRefresh, filterKind)
             local isDoable = QuestieDB.IsDoable
             local querySingle = QuestieDB.QueryQuestSingle
 
+            -- Always show companion pickups for any dungeon the player currently has an active quest in!
+            local activeDungeonAreas = {}
+            if type(querySingle) == "function" then
+                for aqid in pairs(activeById) do
+                    local okAZ, azos = pcall(querySingle, aqid, "zoneOrSort")
+                    if okAZ and type(azos) == "number" and azos > 0 then
+                        if LookupDungeonByAreaId(azos) then
+                            activeDungeonAreas[azos] = true
+                        end
+                    end
+                end
+            end
+
             for i = 1, #zoneQuestIds do
                 local qid = zoneQuestIds[i]
                 if not activeById[qid] then
@@ -4040,7 +4482,15 @@ function QuestData.GetNearbyRadar(forceRefresh, filterKind)
                             reqLv = (okRL and type(reqLv) == "number") and reqLv or 0
                             qLv = (okQL and type(qLv) == "number") and qLv or playerLv
                             local skipLow = ns.db and ns.db.map and ns.db.map.hideLowLevel and QuestData.IsLowLevelQuest(qLv, playerLv)
-                            if not skipLow and reqLv <= playerLv and qLv <= (playerLv + 6) then
+                            if skipLow and next(activeDungeonAreas) ~= nil then
+                                local okZ, zos = pcall(querySingle, qid, "zoneOrSort")
+                                if okZ and type(zos) == "number" and activeDungeonAreas[zos] then
+                                    skipLow = false
+                                end
+                            end
+                            -- Blizzard gates live availability by requiredLevel (e.g. Cloth Quartermasters: reqLv 12/26, qLv 60!)
+                            local meetsLevel = (reqLv > 0 and reqLv <= playerLv) or (reqLv <= 0 and qLv <= (playerLv + 6))
+                            if not skipLow and meetsLevel then
                                 local okSB, startedBy = pcall(querySingle, qid, "startedBy")
                                 if okSB and type(startedBy) == "table" then
                                     local best = nil
@@ -4340,6 +4790,14 @@ ns.RegisterEvent("QUEST_LOG_UPDATE", OnQuestEvent)
 ns.RegisterEvent("QUEST_ACCEPTED", OnQuestEvent)
 ns.RegisterEvent("QUEST_REMOVED", OnQuestEvent)
 ns.RegisterEvent("QUEST_WATCH_LIST_CHANGED", OnQuestEvent)
+ns.RegisterEvent("PLAYER_LEVEL_UP", OnQuestEvent)
+ns.RegisterEvent("SKILL_LINES_CHANGED", function()
+    if QuestieDB and type(QuestieDB.InvalidateSkillCache) == "function" then
+        QuestieDB.InvalidateSkillCache()
+    end
+    OnQuestEvent()
+end)
+ns.RegisterEvent("UPDATE_FACTION", OnQuestEvent)
 ns.RegisterEvent("ZONE_CHANGED_NEW_AREA", function()
     QuestData.RecordCurrentCaveIfIndoors()
     OnQuestEvent()

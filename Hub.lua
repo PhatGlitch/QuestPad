@@ -171,7 +171,15 @@ local activeQuestDetailUpdater = nil
 
 local function UpdatePadLegend(allowCapture)
     if not padLegendFS then return end
-    local pad = ns.GetPadIcons(13)
+    local pad = ns.GetPadIcons(18)
+    if mainFrame and mainFrame._dungHeaderTxt then
+        if ns.IsGamepadActive() then
+            local pad = ns.GetPadIcons(16)
+            mainFrame._dungHeaderTxt:SetText(string.format("%s |cffd2a4ffDungeons|r", pad.RS or "R3"))
+        else
+            mainFrame._dungHeaderTxt:SetText("|cffd2a4ffDungeons|r")
+        end
+    end
     if allowCapture then
         local list = tabFocusables[activeTab]
         local w = list and list[focusIndex] or nil
@@ -360,6 +368,11 @@ local function HandleGamePadButton(self, button)
         ScrollActiveTab(-90)
     elseif button == "PAD4" or button == "PADRTRIGGER" then
         ScrollActiveTab(90)
+    elseif button == "PADRSTICK" then
+        ns.PlayClickSound(true)
+        if ns.DungeonMap and ns.DungeonMap.Toggle then
+            ns.DungeonMap.Toggle()
+        end
     else
         handled = false
     end
@@ -712,8 +725,11 @@ local function BuildPartyTab(panel)
             mHdr:SetWidth(596)
             mHdr:SetJustifyH("LEFT")
             ns.ClampFontString(mHdr, true)
-            mHdr:SetText(string.format("|cff%s%s|r  |cff8899aa(Lv %d — %d quests)|r",
-                mem.classHex or "ffffff", mem.name, mem.level or 0, #mem.quests))
+            local hexPrefix = (type(mem.classHex) == "string" and mem.classHex ~= "")
+                and (string.sub(mem.classHex, 1, 4) == "|cff" and mem.classHex or ("|cff" .. mem.classHex))
+                or "|cffffffff"
+            mHdr:SetText(string.format("%s%s|r  |cff8899aa(Lv %d — %d quests)|r",
+                hexPrefix, mem.name, mem.level or 0, #mem.quests))
             y = y - 22
 
             if #mem.quests == 0 then
@@ -1154,7 +1170,7 @@ end
 local function BuildSettingsTab(panel)
     local scrollOuter, content = CreateScrollArea(panel, 650, 422, 4)
     scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -4)
-    content:SetHeight(1062)
+    content:SetHeight(1096)
 
     local refreshers = {}
     local function AddRefresh(fn) table.insert(refreshers, fn) end
@@ -1184,7 +1200,7 @@ local function BuildSettingsTab(panel)
         Hub.RefreshAll()
     end)
     AddRefresh(function()
-        local pad = ns.GetPadIcons(12)
+        local pad = ns.GetPadIcons(16)
         local isPS = (ns.db.gamepad.iconStyle ~= "XBOX")
         iconBtn:SetText((isPS and "PS " or "Xbox ") .. pad.A .. pad.B)
     end)
@@ -1354,7 +1370,7 @@ local function BuildSettingsTab(panel)
     end)
 
     -- Card 5 (Full Width Bottom): World Map, Minimap, Fog Reveal & Dungeon Maps
-    local c5 = CreateCard(content, 604, 274, "World Map, Minimap, Transparent Fog & Dungeon Maps")
+    local c5 = CreateCard(content, 604, 304, "World Map, Minimap, Transparent Fog & Dungeon Maps")
     c5:SetPoint("TOPLEFT", c3, "BOTTOMLEFT", 0, -8)
 
     local mapLeftBoxes = {
@@ -1369,7 +1385,14 @@ local function BuildSettingsTab(panel)
           function(v) ns.db.map.showAvailable = v; ns.MapOverlay.ApplySettings() end },
         { "Hide Low-Level (!) Quests",
           function() return ns.db.map.hideLowLevel end,
-          function(v) ns.db.map.hideLowLevel = v; ns.QuestData.InvalidateCaches(); ns.MapOverlay.ApplySettings() end },
+          function(v)
+              ns.db.map.hideLowLevel = v
+              if ns.MapOverlay and ns.MapOverlay.SyncBlizzardLowLevelTracking then
+                  ns.MapOverlay.SyncBlizzardLowLevelTracking(not v)
+              end
+              ns.QuestData.InvalidateCaches()
+              ns.MapOverlay.ApplySettings()
+          end },
         { "Show Objective Spawn Areas",
           function() return ns.db.map.showAreas end,
           function(v) ns.db.map.showAreas = v; ns.MapOverlay.ApplySettings() end },
@@ -1385,6 +1408,18 @@ local function BuildSettingsTab(panel)
         { "Auto-Open Dungeon Map in Instances",
           function() return ns.db.map.autoDungeonMap ~= false end,
           function(v) ns.db.map.autoDungeonMap = v end },
+        { "Compact Floating Dungeon Overlay",
+          function() return ns.db.map.dungeonMapCompact == true end,
+          function(v)
+              ns.db.map.dungeonMapCompact = v
+              if ns.DungeonMap and ns.DungeonMap.ApplyLayoutMode then ns.DungeonMap.ApplyLayoutMode() end
+          end },
+        { "Movable Blizzard Windows (Mouse Drag)",
+          function() return ns.db.style.movableBlizzFrames ~= false end,
+          function(v)
+              ns.db.style.movableBlizzFrames = v
+              if ns.ApplyMovableBlizzFrames then ns.ApplyMovableBlizzFrames() end
+          end },
     }
     for idx = 1, #mapLeftBoxes do
         local def = mapLeftBoxes[idx]
@@ -1436,9 +1471,22 @@ local function BuildSettingsTab(panel)
             if ns.MapReveal and ns.MapReveal.ApplySettings then ns.MapReveal.ApplySettings() end
         end))
 
+    local dAlphaHolder = CreateFrame("Frame", nil, c5)
+    dAlphaHolder:SetSize(284, 24)
+    dAlphaHolder:SetPoint("TOPLEFT", c5, "TOPLEFT", 304, -206)
+    AddRefresh(CreateSliderRow(dAlphaHolder, 4, -2, "Dungeon Map Opacity", 25, 100, 5,
+        function() return math.floor((ns.db.map.dungeonMapAlpha or 0.95) * 100 + 0.5) end,
+        function(v)
+            if ns.DungeonMap and ns.DungeonMap.SetAlpha then
+                ns.DungeonMap.SetAlpha(v / 100.0)
+            else
+                ns.db.map.dungeonMapAlpha = ns.Clamp(v / 100.0, 0.25, 1.00)
+            end
+        end))
+
     -- 1-Tap Controller Helpers: Dungeon Map, Hub Macro & Enable QuestieDB
-    local dungeonMapBtn = CreateBtn(c5, 4, 280, 22, "|cffd2a4ffOpen Dungeon Map Atlas|r")
-    dungeonMapBtn:SetPoint("TOPLEFT", c5, "TOPLEFT", 312, -208)
+    local dungeonMapBtn = CreateBtn(c5, 4, 280, 22, "|cffd2a4ffOpen Standalone Dungeon Map|r")
+    dungeonMapBtn:SetPoint("TOPLEFT", c5, "TOPLEFT", 312, -236)
     dungeonMapBtn:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         if ns.DungeonMap and ns.DungeonMap.Open then
@@ -1447,7 +1495,7 @@ local function BuildSettingsTab(panel)
     end)
 
     local hubMacroBtn = CreateBtn(c5, 4, 136, 22, "Grab Hub Macro")
-    hubMacroBtn:SetPoint("TOPLEFT", c5, "TOPLEFT", 312, -236)
+    hubMacroBtn:SetPoint("TOPLEFT", c5, "TOPLEFT", 312, -266)
     hubMacroBtn:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         if ns.QuestItemHelper and ns.QuestItemHelper.GrabHubMacro then
@@ -1715,12 +1763,14 @@ local function CreateMainFrame()
     closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -4)
 
     local dungHeaderBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
-    dungHeaderBtn:SetSize(96, 20)
+    dungHeaderBtn:SetSize(106, 20)
     dungHeaderBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
     ns.ApplyBackdropStyle(dungHeaderBtn, ns.BACKDROP_CLASSIC_CARD, 0.16, 0.09, 0.28, 0.95, 0.68, 0.45, 0.96, 0.90)
     local dungHeaderTxt = dungHeaderBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     dungHeaderTxt:SetPoint("CENTER", 0, 0)
     dungHeaderTxt:SetText("|cffd2a4ffDungeons|r")
+    f._dungHeaderBtn = dungHeaderBtn
+    f._dungHeaderTxt = dungHeaderTxt
     dungHeaderBtn:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         if ns.DungeonMap and ns.DungeonMap.Toggle then
@@ -1765,7 +1815,7 @@ local function CreateMainFrame()
 
         local panel = CreateFrame("Frame", nil, f)
         panel:SetPoint("TOPLEFT", f, "TOPLEFT", 2, -66)
-        panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -2, 24)
+        panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -2, 28)
         panel:Hide()
         def.builder(panel)
         tabPanels[i] = panel
@@ -1773,8 +1823,8 @@ local function CreateMainFrame()
 
     -- Bottom Controller Legend Strip
     padLegendFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    padLegendFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 7)
-    padLegendFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 7)
+    padLegendFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 5)
+    padLegendFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, 5)
     padLegendFS:SetJustifyH("CENTER")
     ns.ClampFontString(padLegendFS, true)
 
@@ -1925,9 +1975,17 @@ local function CreateLauncherButton()
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("QuestPad v" .. ns.version, 0.31, 0.82, 1.0)
-        GameTooltip:AddLine("|cff00ff96Left-Click:|r Open Quest Hub (/qpad)", 1, 1, 1)
-        GameTooltip:AddLine("|cffffd448Right-Click:|r Open Nearby Radar", 0.9, 0.9, 0.9)
-        GameTooltip:AddLine("|cffaaaaaaRight-Drag:|r Move around Minimap", 0.7, 0.7, 0.7)
+        if ns.IsGamepadActive() then
+            local pad = ns.GetPadIcons(18)
+            local curBtns = ns.GetCursorClickIcons and ns.GetCursorClickIcons(18)
+            local rIcon = (curBtns and curBtns.right) or pad.X
+            GameTooltip:AddLine(pad.A .. " |cff00ff96Open Quest Hub (/qpad)|r", 1, 1, 1)
+            GameTooltip:AddLine(rIcon .. " |cffffd448Open Nearby Radar|r", 0.9, 0.9, 0.9)
+        else
+            GameTooltip:AddLine("|cff00ff96Left-Click:|r Open Quest Hub (/qpad)", 1, 1, 1)
+            GameTooltip:AddLine("|cffffd448Right-Click:|r Open Nearby Radar", 0.9, 0.9, 0.9)
+            GameTooltip:AddLine("|cffaaaaaaRight-Drag:|r Move around Minimap", 0.7, 0.7, 0.7)
+        end
         GameTooltip:Show()
     end)
     btn:SetScript("OnLeave", function()

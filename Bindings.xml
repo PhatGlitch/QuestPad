@@ -3,7 +3,7 @@
         if QuestPad and QuestPad.Tracker and QuestPad.Tracker.ToggleFocus then QuestPad.Tracker.ToggleFocus() end
     </Binding>
     <Binding name="QUESTPAD_FOCUS_PARTY" category="ADDONS">
-        if QuestPad and QuestPad.PartyQuests and QuestPad.PartyQuests.ToggleFocus then QuestPad.PartyQuests.ToggleFocus() end
+        if QuestPad and QuestPad.PartyQuests and QuestPad.PartyQuests.ToggleFocus then QuestPad.PartyQuests.ToggleFocus(true) end
     </Binding>
     <Binding name="QUESTPAD_TOGGLE_HUB" category="ADDONS">
         if QuestPad and QuestPad.Hub and QuestPad.Hub.Toggle then QuestPad.Hub.Toggle() end
@@ -13,6 +13,9 @@
     </Binding>
     <Binding name="QUESTPAD_OPEN_RADAR" category="ADDONS">
         if QuestPad and QuestPad.Hub and QuestPad.Hub.OpenToTab then QuestPad.Hub.OpenToTab(3) end
+    </Binding>
+    <Binding name="QUESTPAD_OPEN_DUNGEON" category="ADDONS">
+        if QuestPad and QuestPad.DungeonMap and QuestPad.DungeonMap.Toggle then QuestPad.DungeonMap.Toggle() end
     </Binding>
     <Binding name="QUESTPAD_CYCLE_PIN" category="ADDONS">
         if QuestPad and QuestPad.QuestData and QuestPad.QuestData.CyclePinnedQuest then QuestPad.QuestData.CyclePinnedQuest() end

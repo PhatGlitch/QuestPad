@@ -23,7 +23,8 @@ local MAX_ROW_POOL = 45
 local MAX_VIEWPORT_H = 310
 local tickerElapsed = 0
 
-local function GetTrackerShortcutLabel()
+local function GetTrackerShortcutLabel(iconSize)
+    local sz = iconSize or 18
     if type(GetBindingKey) == "function" then
         local ok, k1, k2 = pcall(GetBindingKey, "QUESTPAD_FOCUS_TRACKER")
         if ok then
@@ -34,12 +35,12 @@ local function GetTrackerShortcutLabel()
             end
             k = k or (type(k1) == "string" and k1 ~= "" and k1) or (type(k2) == "string" and k2 ~= "" and k2)
             if k and ns.FormatKeybind then
-                local fmt = ns.FormatKeybind(k, 11)
+                local fmt = ns.FormatKeybind(k, sz)
                 if fmt then return fmt end
             end
         end
     end
-    local pad = ns.GetPadIcons(11)
+    local pad = ns.GetPadIcons(sz)
     return pad.LB .. "+" .. pad.RB .. "+" .. pad.UP
 end
 
@@ -168,8 +169,25 @@ local function CreateRow(parent, idx)
             end
         end
         GameTooltip:AddLine(" ", 1, 1, 1)
-        GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin / Unpin to Compass", 0.85, 0.85, 0.85)
-        GameTooltip:AddLine("|cff00ff96Right-Click:|r Open QuestPad Hub", 0.85, 0.85, 0.85)
+        if ns.IsGamepadActive() then
+            local pad = ns.GetPadIcons(18)
+            GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin / Unpin to Compass|r", 0.85, 0.85, 0.85)
+            if isFocused then
+                GameTooltip:AddLine(pad.Y .. " |cff00ff96Open QuestPad Hub|r", 0.85, 0.85, 0.85)
+                GameTooltip:AddLine(pad.X .. " |cffc8d6e5Expand / Collapse|r   " .. pad.B .. " |cff8899aaExit Focus|r", 0.85, 0.85, 0.85)
+            else
+                local curBtns = ns.GetCursorClickIcons and ns.GetCursorClickIcons(18)
+                if curBtns and curBtns.hasCursorRight then
+                    GameTooltip:AddLine(curBtns.right .. " |cff00ff96Open QuestPad Hub|r", 0.85, 0.85, 0.85)
+                else
+                    GameTooltip:AddLine(pad.Y .. " |cff00ff96Open QuestPad Hub|r  |cff8899aa(in Focus)|r", 0.85, 0.85, 0.85)
+                end
+                GameTooltip:AddLine(GetTrackerShortcutLabel(18) .. " |cff8899aaFocus Quests (D-Pad Scroll)|r", 0.85, 0.85, 0.85)
+            end
+        else
+            GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin / Unpin to Compass", 0.85, 0.85, 0.85)
+            GameTooltip:AddLine("|cff00ff96Right-Click:|r Open QuestPad Hub", 0.85, 0.85, 0.85)
+        end
         GameTooltip:Show()
         if ns.PreviewCard and ns.PreviewCard.ShowForQuest and q.questId then
             ns.PreviewCard.ShowForQuest(GameTooltip, q.questId, { isComplete = q.isComplete })
@@ -268,7 +286,12 @@ local function CreateTrackerFrame()
         if GameTooltip then
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
             GameTooltip:AddLine("Gamepad D-Pad Quest Focus", 0.0, 1.0, 0.59)
-            GameTooltip:AddLine("Click (or press |cff00ff96" .. GetTrackerShortcutLabel() .. "|r) to scroll & pin quests with D-Pad!", 0.85, 0.85, 0.85, true)
+            if ns.IsGamepadActive() then
+                local pad = ns.GetPadIcons(18)
+                GameTooltip:AddLine(pad.A .. " or |cff00ff96" .. GetTrackerShortcutLabel(18) .. "|r to scroll & pin quests with D-Pad!", 0.85, 0.85, 0.85, true)
+            else
+                GameTooltip:AddLine("Click (or press |cff00ff96" .. GetTrackerShortcutLabel(18) .. "|r) to scroll & pin quests with D-Pad!", 0.85, 0.85, 0.85, true)
+            end
             GameTooltip:Show()
         end
     end)
@@ -302,15 +325,15 @@ local function CreateTrackerFrame()
     -- Smooth ScrollFrame viewport (matching Party Quests box!)
     scrollFrame = CreateFrame("ScrollFrame", nil, f)
     scrollFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 4, -28)
-    scrollFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 14)
+    scrollFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 24)
 
     scrollChild = CreateFrame("Frame", nil, scrollFrame)
     scrollChild:SetSize(256, 20)
     scrollFrame:SetScrollChild(scrollChild)
 
     scrollHintFS = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    scrollHintFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 8, 2)
-    scrollHintFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 2)
+    scrollHintFS:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 4, 4)
+    scrollHintFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 4)
     scrollHintFS:SetJustifyH("CENTER")
     scrollHintFS:SetTextColor(0.35, 0.78, 0.96, 0.90)
     ns.ClampFontString(scrollHintFS, true)
@@ -341,7 +364,12 @@ local function CreateTrackerFrame()
         if GameTooltip then
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
             GameTooltip:AddLine(expanded and "Collapse Quest List" or "Show All Active Quests", 0.31, 0.82, 1.0)
-            GameTooltip:AddLine("Click to toggle, or scroll Mouse Wheel anywhere on this box!", 0.85, 0.85, 0.85, true)
+            if ns.IsGamepadActive() then
+                local pad = ns.GetPadIcons(18)
+                GameTooltip:AddLine(pad.A .. " Toggle list   " .. pad.X .. " Expand / Collapse (in Focus)", 0.85, 0.85, 0.85, true)
+            else
+                GameTooltip:AddLine("Click to toggle, or scroll Mouse Wheel anywhere on this box!", 0.85, 0.85, 0.85, true)
+            end
             GameTooltip:Show()
         end
     end)
@@ -823,18 +851,18 @@ function Tracker.Refresh()
     local showPadHint = ns.IsGamepadActive()
     local needsScroll = (contentH > MAX_VIEWPORT_H) or (hiddenCount > 0)
     local viewH = math.min(contentH, MAX_VIEWPORT_H)
-    local footerH = (needsScroll or isFocused or showPadHint) and 16 or 6
+    local footerH = (isFocused or showPadHint) and 24 or (needsScroll and 18 or 6)
 
     scrollFrame:ClearAllPoints()
     scrollFrame:SetPoint("TOPLEFT", frame, "TOPLEFT", 4, -28)
     scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, footerH)
 
     if isFocused then
-        local pad = ns.GetPadIcons(11)
+        local pad = ns.GetPadIcons(16)
         scrollHintFS:SetText(string.format("%s%s Scroll  %s Pin  %s%s Party  %s Exit", pad.UP, pad.DOWN, pad.A, pad.LB, pad.RB, pad.B))
         scrollHintFS:Show()
     elseif showPadHint then
-        local sc = GetTrackerShortcutLabel()
+        local sc = GetTrackerShortcutLabel(18)
         if needsScroll then
             scrollHintFS:SetText(string.format("|cff00ff96%s|r Focus  |cff667788(more quests)|r", sc))
         else

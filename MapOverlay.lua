@@ -733,6 +733,24 @@ local function BuildMapFeatures(uiMapId)
         local querySingle = QuestieDB.QueryQuestSingle
         local availCount = 0
 
+        -- Always keep companion pickups for any dungeon the player currently has an active quest in!
+        local activeDungeonAreas = {}
+        if type(querySingle) == "function" then
+            for aqid in pairs(activeIds) do
+                local okAZ, azos = pcall(querySingle, aqid, "zoneOrSort")
+                if okAZ and type(azos) == "number" and azos > 0 then
+                    if ns.DungeonData and type(ns.DungeonData.GetByAreaId) == "function" and ns.DungeonData.GetByAreaId(azos) then
+                        activeDungeonAreas[azos] = true
+                    elseif ns.QuestData and type(ns.QuestData.GetZoneDB) == "function" then
+                        local zdb = ns.QuestData.GetZoneDB()
+                        if zdb and type(zdb.GetDungeonInfo) == "function" and zdb:GetDungeonInfo(azos) then
+                            activeDungeonAreas[azos] = true
+                        end
+                    end
+                end
+            end
+        end
+
         for i = 1, #zIds do
             local qid = zIds[i]
             if not activeIds[qid] and availCount < 80 then
@@ -746,7 +764,16 @@ local function BuildMapFeatures(uiMapId)
                         qLv = (okQL and type(qLv) == "number") and qLv or playerLv
                         local skipLow = ns.db and ns.db.map and ns.db.map.hideLowLevel
                             and ns.QuestData and ns.QuestData.IsLowLevelQuest and ns.QuestData.IsLowLevelQuest(qLv, playerLv)
-                        if not skipLow and reqLv <= playerLv and qLv <= (playerLv + 6) then
+                        if skipLow and next(activeDungeonAreas) ~= nil then
+                            local okZ, zos = pcall(querySingle, qid, "zoneOrSort")
+                            if okZ and type(zos) == "number" and activeDungeonAreas[zos] then
+                                skipLow = false
+                            end
+                        end
+                        -- Note: Blizzard uses requiredLevel (NOT questLevel) to gate quests! Many real live quests
+                        -- (e.g. Capital Cloth Quartermaster donations: reqLv 12/26, questLevel 60) are acceptable now!
+                        local meetsLevel = (reqLv > 0 and reqLv <= playerLv) or (reqLv <= 0 and qLv <= (playerLv + 6))
+                        if not skipLow and meetsLevel then
                             local okSB, startedBy = pcall(querySingle, qid, "startedBy")
                             if okSB and type(startedBy) == "table" then
                                 local okN, qName = pcall(querySingle, qid, "name")
@@ -1074,7 +1101,9 @@ local function ApplyBlizzardMinimapIcons(syncTracking)
         end
     end
 
-    -- 4) Disable/restore Blizzard's Minimap Quest Tracking filters (Available Quests, Low-Level/Trivial Quests, Quest Objectives)
+    -- 4) Disable/restore Blizzard's Minimap Quest Tracking filters (Available Quests & Quest Objectives ONLY).
+    -- IMPORTANT: NEVER disable "Low-Level Quests" / "Trivial Quests" tracking here — Blizzard's client
+    -- also uses that tracking flag to show 3D overhead (!) icons above low-level NPCs' heads!
     if syncTracking and not applyingMinimapTracking and not ns.InCombat() then
         local getNum = (C_Minimap and C_Minimap.GetNumTrackingTypes) or GetNumTrackingTypes
         local getInfo = (C_Minimap and C_Minimap.GetTrackingInfo) or GetTrackingInfo
@@ -1095,7 +1124,8 @@ local function ApplyBlizzardMinimapIcons(syncTracking)
                         tActive = ns.SafeBool(r3, false)
                     end
                     local low = string.lower(tName)
-                    if low ~= "" and string.find(low, "quest", 1, true) then
+                    local isTrivialTrack = string.find(low, "low", 1, true) or string.find(low, "trivial", 1, true)
+                    if low ~= "" and string.find(low, "quest", 1, true) and not isTrivialTrack then
                         if hide then
                             if savedMinimapTracking[tName] == nil then
                                 savedMinimapTracking[tName] = tActive
@@ -1118,6 +1148,46 @@ local function ApplyBlizzardMinimapIcons(syncTracking)
             applyingMinimapTracking = false
         end
     end
+end
+
+-- Sync Blizzard's "Low-Level Quests" / "Trivial Quests" tracking flag when the user explicitly toggles
+-- QuestPad's Hide Low-Level (!) Quests setting so 3D overhead (!) icons above low-level NPCs match!
+function MapOverlay.SyncBlizzardLowLevelTracking(showLowLevel)
+    if ns.InCombat() then return false end
+    local getNum = (C_Minimap and C_Minimap.GetNumTrackingTypes) or GetNumTrackingTypes
+    local getInfo = (C_Minimap and C_Minimap.GetTrackingInfo) or GetTrackingInfo
+    local setTrack = (C_Minimap and C_Minimap.SetTracking) or SetTracking
+    if type(getNum) ~= "function" or type(getInfo) ~= "function" or type(setTrack) ~= "function" then
+        return false
+    end
+    local changed = false
+    applyingMinimapTracking = true
+    local okN, num = pcall(getNum)
+    num = (okN and type(num) == "number" and not ns.IsSecret(num)) and num or 0
+    for i = 1, num do
+        local okI, r1, _, r3 = pcall(getInfo, i)
+        if okI and r1 then
+            local tName, tActive
+            if type(r1) == "table" then
+                tName = ns.SafeString(r1.name, "")
+                tActive = ns.SafeBool(r1.active, false)
+            else
+                tName = ns.SafeString(r1, "")
+                tActive = ns.SafeBool(r3, false)
+            end
+            local low = string.lower(tName)
+            if low ~= "" and string.find(low, "quest", 1, true)
+                and (string.find(low, "low", 1, true) or string.find(low, "trivial", 1, true)) then
+                local want = showLowLevel and true or false
+                if tActive ~= want then
+                    pcall(setTrack, i, want)
+                    changed = true
+                end
+            end
+        end
+    end
+    applyingMinimapTracking = false
+    return changed
 end
 
 function MapOverlay.ApplyBlizzardIconReplacement()
@@ -1201,6 +1271,11 @@ local function AcquireWMPin(idx)
     badge:Hide()
     btn.badge = badge
 
+    local floorFS = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    floorFS:SetPoint("BOTTOM", btn, "TOP", 0, -1)
+    floorFS:Hide()
+    btn.floorFS = floorFS
+
     btn:SetScript("OnClick", function(self, button)
         local d = self._data
         if not d then return end
@@ -1244,7 +1319,8 @@ local function AcquireWMPin(idx)
 
         if d.kind == "CUSTOM" then
             if ns.IsGamepadActive and ns.IsGamepadActive() then
-                GameTooltip:AddLine("|cffff6666L1 / LB:|r Clear Custom Map Pin", 1.0, 0.55, 0.45)
+                local pad = ns.GetPadIcons(18)
+                GameTooltip:AddLine(pad.LB .. " |cffff6666Clear Custom Map Pin|r", 1.0, 0.55, 0.45)
             else
                 GameTooltip:AddLine("|cffff6666Right-Click:|r Clear Custom Map Pin", 1.0, 0.55, 0.45)
             end
@@ -1257,8 +1333,8 @@ local function AcquireWMPin(idx)
 
         -- Action prompt(s) right below title (pixel-for-pixel identical to Blizzard's native crosshair tooltip!)
         if ns.IsGamepadActive and ns.IsGamepadActive() then
-            local iconA = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD1", 17)) or ns.GetPadIcons(15).A
-            local iconX = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD3", 17)) or ns.GetPadIcons(15).X
+            local iconA = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD1", 18)) or ns.GetPadIcons(18).A
+            local iconX = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD3", 18)) or ns.GetPadIcons(18).X
             GameTooltip:AddLine(iconA .. " Pin to QuestPad Compass", 0.12, 0.92, 0.38)
             if d.isZoomedOut and d.questMapId then
                 GameTooltip:AddLine(iconX .. " Open Quest Zone Map", 0.12, 0.92, 0.38)
@@ -1314,6 +1390,13 @@ local function AcquireWMPin(idx)
             local locLine = ns.QuestData.FormatLocationTooltipLine(d.loc)
             if locLine then
                 GameTooltip:AddLine(locLine, 0.90, 0.90, 0.95, true)
+            end
+        end
+        if ns.NavRouter and ns.NavRouter.GetTargetFloorRelation and ns.QuestData and ns.QuestData.GetPlayerPosition then
+            local fRel = ns.NavRouter.GetTargetFloorRelation(ns.QuestData.GetPlayerPosition(), d.uiMapId, d.x, d.y, d.questId, d.kind)
+            if fRel then
+                local fCol = (fRel.dir == "UP") and "|cff00ff96▲ Above you|r" or "|cffffb84d▼ Below you|r"
+                GameTooltip:AddLine("|cff8899aaFloor:|r " .. fCol .. " — " .. (fRel.hint or fRel.short), 0.90, 0.96, 1.0, true)
             end
         end
 
@@ -1453,7 +1536,7 @@ local function AcquireWMSpawn(idx)
             end
         end
         if ns.IsGamepadActive and ns.IsGamepadActive() then
-            local iconA = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD1", 17)) or ns.GetPadIcons(15).A
+            local iconA = (ns.GetNativePadIcon and ns.GetNativePadIcon("PAD1", 18)) or ns.GetPadIcons(18).A
             GameTooltip:AddLine(iconA .. " Pin Exact Spawn to Compass", 0.12, 0.92, 0.38)
         else
             GameTooltip:AddLine("|cffc8d6e5Left-Click:|r Pin Exact Spawn to Compass", 0.12, 0.92, 0.38)
@@ -1892,6 +1975,16 @@ local function RefreshWorldMap()
                     btn.badge:Show()
                 else
                     btn.badge:Hide()
+                end
+            end
+            if btn.floorFS then
+                local fRel = (ns.NavRouter and ns.NavRouter.GetTargetFloorRelation and ns.QuestData and ns.QuestData.GetPlayerPosition)
+                    and ns.NavRouter.GetTargetFloorRelation(ns.QuestData.GetPlayerPosition(), pd.uiMapId, pd.x, pd.y, pd.questId, pd.kind) or nil
+                if fRel then
+                    btn.floorFS:SetText((fRel.dir == "UP") and "|cff00ff96▲|r" or "|cffffb84d▼|r")
+                    btn.floorFS:Show()
+                else
+                    btn.floorFS:Hide()
                 end
             end
             if pd.isPinned then
@@ -2370,6 +2463,11 @@ local function AcquireMMPin(idx)
     badge:Hide()
     btn.badge = badge
 
+    local floorFS = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    floorFS:SetPoint("BOTTOM", btn, "TOP", 0, -2)
+    floorFS:Hide()
+    btn.floorFS = floorFS
+
     btn:SetScript("OnClick", function(self, button)
         local d = self._data
         if not d then return end
@@ -2399,7 +2497,12 @@ local function AcquireMMPin(idx)
             if d.subtext and d.subtext ~= "" then
                 GameTooltip:AddLine(d.subtext, 0.82, 0.88, 0.94, true)
             end
-            GameTooltip:AddLine("|cffff6666Right-Click:|r Clear Custom Map Pin", 1.0, 0.55, 0.45)
+            if ns.IsGamepadActive and ns.IsGamepadActive() then
+                local pad = ns.GetPadIcons(18)
+                GameTooltip:AddLine(pad.LB .. " |cffff6666Clear Custom Map Pin|r", 1.0, 0.55, 0.45)
+            else
+                GameTooltip:AddLine("|cffff6666Right-Click:|r Clear Custom Map Pin", 1.0, 0.55, 0.45)
+            end
             GameTooltip:Show()
             return
         end
@@ -2429,7 +2532,19 @@ local function AcquireMMPin(idx)
                 GameTooltip:AddLine(locLine, 0.90, 0.90, 0.95, true)
             end
         end
-        GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin to Compass", 0.31, 0.82, 1.0)
+        if ns.NavRouter and ns.NavRouter.GetTargetFloorRelation and ns.QuestData and ns.QuestData.GetPlayerPosition then
+            local fRel = ns.NavRouter.GetTargetFloorRelation(ns.QuestData.GetPlayerPosition(), d.uiMapId, d.x, d.y, d.questId, d.kind)
+            if fRel then
+                local fCol = (fRel.dir == "UP") and "|cff00ff96▲ Above you|r" or "|cffffb84d▼ Below you|r"
+                GameTooltip:AddLine("|cff8899aaFloor:|r " .. fCol .. " — " .. (fRel.hint or fRel.short), 0.90, 0.96, 1.0, true)
+            end
+        end
+        if ns.IsGamepadActive and ns.IsGamepadActive() then
+            local pad = ns.GetPadIcons(18)
+            GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin to Compass|r", 0.31, 0.82, 1.0)
+        else
+            GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin to Compass", 0.31, 0.82, 1.0)
+        end
         GameTooltip:Show()
         if ns.PreviewCard and ns.PreviewCard.ShowForQuest and d.questId and d.questId > 0 then
             ns.PreviewCard.ShowForQuest(GameTooltip, d.questId, {
@@ -2701,21 +2816,23 @@ local function UpdateMinimap(elapsed)
                 local bA = isBranch and (bgAlpha * 0.45) or bgAlpha
                 local lA = isBranch and (baseA * 0.56) or baseA
                 for p = 1, #poly - 1 do
-                    if mgIdx < 240 then
+                    if mgIdx < 400 then
                         local p1, p2 = poly[p], poly[p + 1]
                         local x1, y1 = ProjectToMinimap(playerPos, p1.x, p1.y, scaleX, scaleY, sinF, cosF)
                         local x2, y2 = ProjectToMinimap(playerPos, p2.x, p2.y, scaleX, scaleY, sinF, cosF)
                         local cx1, cy1, cx2, cy2 = ClipSegmentToCircle(x1, y1, x2, y2, clipR)
                         if cx1 then
                             -- Tiny 0.85px tangent extension closes hairline V-cracks cleanly at curved bends
+                            -- (skip sub-pixel micro-stubs and never overshoot the very first vertex past the player arrow!)
                             local sdx, sdy = cx2 - cx1, cy2 - cy1
                             local slen = math.sqrt(sdx * sdx + sdy * sdy)
-                            if slen > 0.5 then
+                            if slen >= 1.2 then
                                 local ox, oy = (sdx / slen) * 0.85, (sdy / slen) * 0.85
-                                cx1, cy1 = cx1 - ox, cy1 - oy
+                                if p > 1 then
+                                    cx1, cy1 = cx1 - ox, cy1 - oy
+                                end
                                 cx2, cy2 = cx2 + ox, cy2 + oy
-                            end
-                            local segDanger = (not isEscort and not isGuide) and math.max(p1.danger or 0, p2.danger or 0) or 0
+                                local segDanger = (not isEscort and not isGuide) and math.max(p1.danger or 0, p2.danger or 0) or 0
                             local isHazard = (segDanger >= 1)
                             local gr, gg, gb
                             if isHazard then
@@ -2761,9 +2878,10 @@ local function UpdateMinimap(elapsed)
                             end
                             line:SetVertexColor(gr, gg, gb, lA)
                             line:SetThickness(isHazard and (thick * 1.12) or thick)
-                            line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
-                            line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
-                            line:Show()
+                                line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
+                                line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
+                                line:Show()
+                            end
                         end
                     end
                 end
@@ -2819,6 +2937,16 @@ local function UpdateMinimap(elapsed)
                         btn.badge:Show()
                     else
                         btn.badge:Hide()
+                    end
+                end
+                if btn.floorFS then
+                    local fRel = (ns.NavRouter and ns.NavRouter.GetTargetFloorRelation)
+                        and ns.NavRouter.GetTargetFloorRelation(playerPos, pd.uiMapId, pd.x, pd.y, pd.questId, pd.kind) or nil
+                    if fRel then
+                        btn.floorFS:SetText((fRel.dir == "UP") and "|cff00ff96▲|r" or "|cffffb84d▼|r")
+                        btn.floorFS:Show()
+                    else
+                        btn.floorFS:Hide()
                     end
                 end
                 if pd.isPinned then

@@ -6,7 +6,7 @@
 > **Built for World of Warcraft: Forever (`1.60.1` / Interface `16001`)**  
 > **Controller-First (PlayStation & Xbox) • Full Mouse & Keyboard Support • Zero Combat Taint**
 
-**QuestPad** transforms Classic questing into a modern open-world RPG experience — combining a **real-life-style turn-by-turn Azeroth GPS**, **quest-aware routing**, **party quest navigation**, **transparent unexplored map fog**, **3D mob/NPC previews**, and a **full 21-instance Classic Dungeon Atlas** in one lightweight, zero-taint addon.
+**QuestPad** transforms Classic questing into a modern open-world RPG experience — combining a **real-life-style turn-by-turn Azeroth GPS**, **quest-aware routing**, **party quest navigation**, **transparent unexplored map fog**, **3D mob/NPC previews**, and a **full 34-instance Classic & WoW: Forever Dungeon Atlas** in one lightweight, zero-taint addon.
 
 Whether you're playing from the couch with a **DualSense / Xbox controller** or running **Mouse & Keyboard**, QuestPad automatically detects your input mode in real time and adapts every tooltip, legend, and control seamlessly.
 
@@ -23,7 +23,7 @@ Whether you're playing from the couch with a **DualSense / Xbox controller** or 
 <details>
 <summary><strong>Alternative: Manual ZIP Install (GitHub Releases)</strong></summary>
 
-1. Download the latest ready-to-extract release ZIP: [**QuestPad-v1.0.0.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.0.zip) *(or browse [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*.
+1. Download the latest ready-to-extract release ZIP: [**QuestPad-v1.0.1.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.1.zip) *(or browse [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*.
 2. Extract into your WoW: Forever AddOns folder so the path is:
    ```text
    World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc
@@ -40,7 +40,7 @@ Whether you're playing from the couch with a **DualSense / Xbox controller** or 
 ## Highlights at a Glance
 
 ### 1. Real-Time Multimodal Azeroth GPS (`Safe` vs. `Fast`)
-Forget straight-line arrows pointing you straight into cliffs, oceans, or skull-level zones. QuestPad computes real paths across **10,600+ road nodes & 24,900+ road edges** covering Eastern Kingdoms and Kalimdor, chained seamlessly with every public transit network:
+Forget straight-line arrows pointing you straight into cliffs, oceans, or skull-level zones. QuestPad computes real paths across **15,760+ road nodes & 36,770+ road edges** (including 3D height-validated, wall-free capital city street trails and smooth multi-floor navigation) covering Eastern Kingdoms, Kalimdor, and Zephras Isle, chained seamlessly with every public transit network:
 
 - **Follows Real Roads & Transit:** Routes smoothly down paved Azeroth roads, capital city streets, **Gryphons / Wind Riders**, **Boats**, **Zeppelins**, the **Deeprun Tram**, and **World Portals** — with live **anti-aliased vector ribbons** on your **Minimap**, **Zone Map**, **Continent Map**, and even **cross-ocean Boat/Zeppelin lines across the full Azeroth World Map**.
 - **`Safe` vs. `Fast` Modes (1-Click Compass Pill):**
@@ -84,9 +84,9 @@ QuestPad's GPS doesn't just know the map — it understands your quests:
 
 ---
 
-### 4. Classic Dungeon Atlas (All 21 Dungeons & Raids)
-- Native Blizzard multi-floor maps for every Classic dungeon and raid, accessible via the **purple `Dungeon Map` button** on `WorldMapFrame`, `/qpad dungeon [name]`, or auto-opening inside instances.
-- Highlights bosses tied to your active quests, displays **live rotating 3D boss previews** on hover, shows tactical fight hints, lists missing exterior `!` dungeon quest pickups with 1-tap Compass pinning, and supports full D-Pad & Mouse navigation.
+### 4. Classic & WoW: Forever Dungeon Atlas (All 34 Dungeons & Raids)
+- Native Blizzard multi-floor & WMO/minimap maps for **all 25 Classic instances + all 9 WoW: Forever dungeons** (*The Hall of Thanes*, *Ruins of Lordaeron*, *Excavation Site: Wetlands*, *City of Dalaran*, *The Drowned City*, *Krol'dok Stronghold*, *Alcaz Prison*, *Blackmaw Hold*, and *The Shaper's Terrace*).
+- **Standalone Floating Window & Compact HUD Overlay:** Open anytime separate from the World Map via **`L1 + R1 + R3`** on controller, **`R3`** on the World Map/Hub, `/qpad dmap`, or auto-opening on entering any dungeon — with live **opacity controls (`25%–100%`)**, **`Overlay` mode** (combat-safe compact map you can keep floating while fighting), saved screen position, live 3D boss previews, tactical hints, and missing exterior `!` pickup pinning.
 
 ---
 

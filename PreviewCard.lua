@@ -155,6 +155,8 @@ end
 --------------------------------------------------------------------------------
 -- 1) Floating Tooltip Companion 3D Card (Tracker, Party Quests, World Map, Hub)
 --------------------------------------------------------------------------------
+local SafeFrameRect, RectsOverlap, GetOpenBlizzMenuFrame, DockCardToTooltip
+
 local function EnsureTooltipCard()
     if tooltipCard then return tooltipCard end
 
@@ -214,6 +216,36 @@ local function EnsureTooltipCard()
     f:Hide()
     tooltipCard = f
 
+    -- Live WorldMap overlap guard (zero idle CPU — only runs while PreviewCard AND WorldMapFrame are shown!)
+    local guardElapsed = 0
+    f:SetScript("OnUpdate", function(self, elapsed)
+        if not (WorldMapFrame and WorldMapFrame:IsShown()) then return end
+        guardElapsed = guardElapsed + (elapsed or 0.016)
+        if guardElapsed < 0.06 then return end
+        guardElapsed = 0
+
+        local cL, cR, cB, cT = SafeFrameRect(self)
+        if not cL then return end
+
+        -- 1) If GameTooltip is shown and overlaps PreviewCard (e.g. SelectQuestButton fired 1 frame before GameTooltip:Show or tooltip grew taller), re-dock beside GameTooltip!
+        if GameTooltip and GameTooltip:IsShown() then
+            local tL, tR, tB, tT = SafeFrameRect(GameTooltip)
+            if tL and RectsOverlap(cL, cR, cB, cT, tL, tR, tB, tT, 2) then
+                DockCardToTooltip(self, GameTooltip, { dockSide = "MAP_TOOLTIP" })
+                return
+            end
+        end
+
+        -- 2) If a Blizzard Context Menu (e.g. More -> Track Quest / Share / Abandon) opens and overlaps PreviewCard, re-dock clear of it!
+        local openMenu = GetOpenBlizzMenuFrame()
+        if openMenu then
+            local mL, mR, mB, mT = SafeFrameRect(openMenu)
+            if mL and RectsOverlap(cL, cR, cB, cT, mL, mR, mB, mT, 4) then
+                DockCardToTooltip(self, self._lastAnchor or WorldMapFrame, self._lastDockOpts or { dockSide = "MAP_SIDEBAR" })
+            end
+        end
+    end)
+
     -- Strictly HookScript on GameTooltip (NEVER SetScript!) so card auto-hides with tooltip
     if GameTooltip and not tooltipHooked then
         tooltipHooked = true
@@ -228,39 +260,141 @@ local function EnsureTooltipCard()
     return f
 end
 
-local function DockCardToTooltip(card, anchorTooltip, opts)
+SafeFrameRect = function(f)
+    if not f or type(f.IsShown) ~= "function" then return nil end
+    local okS, shown = pcall(f.IsShown, f)
+    if not okS or not shown then return nil end
+    local okL, l = pcall(f.GetLeft, f)
+    local okR, r = pcall(f.GetRight, f)
+    local okB, b = pcall(f.GetBottom, f)
+    local okT, t = pcall(f.GetTop, f)
+    if not (okL and okR and okB and okT) then return nil end
+    if ns.IsSecret(l) or ns.IsSecret(r) or ns.IsSecret(b) or ns.IsSecret(t) then return nil end
+    if type(l) ~= "number" or type(r) ~= "number" or type(b) ~= "number" or type(t) ~= "number" then return nil end
+    if r <= l or t <= b then return nil end
+    return l, r, b, t
+end
+
+RectsOverlap = function(l1, r1, b1, t1, l2, r2, b2, t2, pad)
+    local p = pad or 2
+    return (l1 < (r2 + p)) and ((r1 + p) > l2) and (b1 < (t2 + p)) and ((t1 + p) > b2)
+end
+
+GetOpenBlizzMenuFrame = function()
+    if Menu and type(Menu.GetManager) == "function" then
+        local okM, mgr = pcall(Menu.GetManager)
+        if okM and mgr and type(mgr.GetOpenMenu) == "function" then
+            local okO, openMenu = pcall(mgr.GetOpenMenu, mgr)
+            if okO and openMenu and not ns.IsSecret(openMenu) and type(openMenu.IsShown) == "function" and openMenu:IsShown() then
+                return openMenu
+            end
+        end
+    end
+    local dd = _G["DropDownList1"]
+    if dd and type(dd.IsShown) == "function" and dd:IsShown() then
+        return dd
+    end
+    return nil
+end
+
+DockCardToTooltip = function(card, anchorTooltip, opts)
     opts = opts or {}
     local tt = anchorTooltip or GameTooltip
+    card._lastAnchor = tt
+    card._lastDockOpts = opts
     card:ClearAllPoints()
+
+    local uiRight = (UIParent and UIParent.GetRight and ns.SafeNumber(UIParent:GetRight(), 1200)) or 1200
+    local uiTop = (UIParent and UIParent.GetTop and ns.SafeNumber(UIParent:GetTop(), 900)) or 900
+    local cardW = ns.SafeNumber(card:GetWidth(), 146)
+    local cardH = ns.SafeNumber(card:GetHeight(), 180)
+
+    -- Collect active Blizzard context menu rect (e.g. WorldMap Quest More menu: Track / Share / Abandon)
+    local openMenu = GetOpenBlizzMenuFrame()
+    local ml, mr, mb, mt = SafeFrameRect(openMenu)
+
     if tt and tt:IsShown() then
-        local uiRight = (UIParent and UIParent.GetRight and UIParent:GetRight()) or 1200
-        local uiTop = (UIParent and UIParent.GetTop and UIParent:GetTop()) or 900
-        local ttLeft = tt:GetLeft() or 0
-        local ttRight = tt:GetRight() or 0
-        local ttTop = tt:GetTop() or 0
+        local ttLeft, ttRight, ttBottom, ttTop = SafeFrameRect(tt)
+        ttLeft = ttLeft or 0
+        ttRight = ttRight or 0
+        ttBottom = ttBottom or 0
+        ttTop = ttTop or 0
+
         if opts.dockSide == "MAP_SIDEBAR" then
-            -- Beside Blizzard's World Map Quest List / Details sidebar:
-            -- Prefer outside right edge of WorldMapFrame if room; else neatly beside left edge of sidebar!
-            if WorldMapFrame and WorldMapFrame:IsShown() and (uiRight - (WorldMapFrame:GetRight() or uiRight)) >= 156 then
-                card:SetPoint("TOPLEFT", WorldMapFrame, "TOPRIGHT", 6, -34)
-            elseif ttLeft >= 158 then
-                card:SetPoint("TOPRIGHT", tt, "TOPLEFT", -8, -32)
+            -- Beside Blizzard's World Map Quest Details sidebar:
+            -- Dock at BOTTOMRIGHT of WorldMapFrame so Blizzard's top-right More context menu
+            -- (Track Quest / Share / Abandon) and top Compass are NEVER overlapped!
+            local wmL, wmR, wmB, wmT = SafeFrameRect(WorldMapFrame)
+            if wmR then
+                local rightOk = (uiRight - wmR) >= (cardW + 10)
+                if rightOk then
+                    local cL, cR = wmR + 8, wmR + 8 + cardW
+                    local cB, cT = wmB + 16, wmB + 16 + cardH
+                    if ml and RectsOverlap(cL, cR, cB, cT, ml, mr, mb, mt, 4) then
+                        -- If a menu sits at the bottom-right too, dock beside the menu's right edge or above it
+                        if (uiRight - mr) >= (cardW + 10) then
+                            card:SetPoint("BOTTOMLEFT", openMenu, "BOTTOMRIGHT", 6, 0)
+                        elseif (wmT - mt) >= (cardH + 10) then
+                            card:SetPoint("BOTTOMLEFT", openMenu, "TOPLEFT", 0, 6)
+                        else
+                            card:SetPoint("TOPRIGHT", WorldMapFrame, "TOPLEFT", -8, -36)
+                        end
+                    else
+                        card:SetPoint("BOTTOMLEFT", WorldMapFrame, "BOTTOMRIGHT", 8, 16)
+                    end
+                elseif wmL and wmL >= (cardW + 10) then
+                    card:SetPoint("BOTTOMRIGHT", WorldMapFrame, "BOTTOMLEFT", -8, 16)
+                else
+                    card:SetPoint("BOTTOMLEFT", WorldMapFrame, "BOTTOMRIGHT", 8, 16)
+                end
+            elseif ttLeft >= (cardW + 12) then
+                card:SetPoint("BOTTOMRIGHT", tt, "BOTTOMLEFT", -8, 16)
             else
-                card:SetPoint("TOPLEFT", tt, "TOPRIGHT", 6, -32)
+                card:SetPoint("BOTTOMLEFT", tt, "BOTTOMRIGHT", 8, 16)
             end
         elseif opts.dockSide == "MAP_TOOLTIP" then
-            -- On the World Map, tooltips spawn to the RIGHT of the cursor/crosshair — dock 3D card to the RIGHT
-            -- of the tooltip (or ABOVE the tooltip near the right edge) so the cursor/crosshair is NEVER covered!
-            if (uiRight - ttRight) >= 154 then
-                card:SetPoint("TOPLEFT", tt, "TOPRIGHT", 4, 0)
-            elseif (uiTop - ttTop) >= 200 then
-                card:SetPoint("BOTTOMLEFT", tt, "TOPLEFT", 0, 4)
-            else
-                card:SetPoint("TOPLEFT", tt, "BOTTOMLEFT", 0, -4)
+            -- Beside a World Map / Quest Log hover tooltip:
+            -- Pick the first placement around the tooltip that stays on-screen AND does not overlap
+            -- the tooltip, WorldMapFrame (when tooltip is outside it), or any open Blizzard menu!
+            local wmL, wmR, wmB, wmT = SafeFrameRect(WorldMapFrame)
+            local ttOutsideMapRight = (wmR ~= nil) and (ttLeft >= (wmR - 8))
+            local candidates = {
+                -- 1) Right of tooltip
+                { pt = "TOPLEFT",     rel = "TOPRIGHT",    ox = 6,  oy = 0,  l = ttRight + 6,         r = ttRight + 6 + cardW, b = ttTop - cardH,       t = ttTop },
+                -- 2) Below tooltip (cleanly under Quest Log tooltip, never colliding with WorldMap or top Compass!)
+                { pt = "TOPLEFT",     rel = "BOTTOMLEFT",  ox = 0,  oy = -6, l = ttLeft,              r = ttLeft + cardW,      b = ttBottom - 6 - cardH, t = ttBottom - 6 },
+                -- 3) Above tooltip
+                { pt = "BOTTOMLEFT",  rel = "TOPLEFT",     ox = 0,  oy = 6,  l = ttLeft,              r = ttLeft + cardW,      b = ttTop + 6,           t = ttTop + 6 + cardH },
+                -- 4) Left of tooltip (skip if it would cover WorldMap Quest Log unless no other spot fits)
+                { pt = "TOPRIGHT",    rel = "TOPLEFT",     ox = -6, oy = 0,  l = ttLeft - 6 - cardW,  r = ttLeft - 6,          b = ttTop - cardH,       t = ttTop, avoidMap = ttOutsideMapRight },
+            }
+            local chosen = nil
+            for i = 1, #candidates do
+                local c = candidates[i]
+                local inScreen = (c.l >= 4) and (c.r <= (uiRight - 4)) and (c.b >= 4) and (c.t <= (uiTop - 4))
+                local hitsMenu = ml and RectsOverlap(c.l, c.r, c.b, c.t, ml, mr, mb, mt, 4)
+                local hitsMap = c.avoidMap and wmL and RectsOverlap(c.l, c.r, c.b, c.t, wmL, wmR, wmB, wmT, 2)
+                if inScreen and not hitsMenu and not hitsMap then
+                    chosen = c
+                    break
+                end
             end
-        elseif ttLeft >= 158 then
+            if not chosen then
+                -- Relax map-avoidance / tight top/bottom margin, still avoiding tooltip itself!
+                for i = 1, #candidates do
+                    local c = candidates[i]
+                    local inScreen = (c.l >= 2) and (c.r <= (uiRight - 2)) and (c.b >= 2) and (c.t <= (uiTop - 2))
+                    if inScreen then
+                        chosen = c
+                        break
+                    end
+                end
+            end
+            chosen = chosen or candidates[2]
+            card:SetPoint(chosen.pt, tt, chosen.rel, chosen.ox, chosen.oy)
+        elseif ttLeft >= (cardW + 12) then
             card:SetPoint("TOPRIGHT", tt, "TOPLEFT", -4, 0)
-        elseif (uiRight - ttRight) >= 156 then
+        elseif (uiRight - ttRight) >= (cardW + 10) then
             card:SetPoint("TOPLEFT", tt, "TOPRIGHT", 4, 0)
         else
             card:SetPoint("TOPRIGHT", tt, "TOPLEFT", -4, 0)
@@ -603,13 +737,20 @@ local function EnhanceNativeMapQuestTooltip(tooltip)
         end
     end
 
-    -- 2) Show the exact same live rotating 3D Preview Card docked cleanly to the RIGHT of Blizzard's map tooltip (never covering crosshair!)
+    -- 2) Show the exact same live rotating 3D Preview Card docked cleanly beside Blizzard's map tooltip (never overlapping!)
     if Is3DEnabled() then
         PreviewCard.ShowForQuest(tooltip, qid, {
             isComplete = isComp,
             kindHint = kindHint,
             dockSide = "MAP_TOOLTIP",
         })
+        if C_Timer and type(C_Timer.After) == "function" then
+            C_Timer.After(0, function()
+                if tooltipCard and tooltipCard:IsShown() and tooltip and tooltip:IsShown() then
+                    DockCardToTooltip(tooltipCard, tooltip, { dockSide = "MAP_TOOLTIP" })
+                end
+            end)
+        end
     end
     inEnhanceTooltip = false
 end
@@ -645,8 +786,17 @@ local function OnMapQuestRowEnter(btn)
     PreviewCard.ShowForQuest(anchor, qid, {
         isComplete = isComp,
         kindHint = isComp and "TURNIN" or "OBJECTIVE",
-        dockSide = useTooltip and nil or "MAP_SIDEBAR",
+        dockSide = useTooltip and "MAP_TOOLTIP" or "MAP_SIDEBAR",
     })
+    -- Re-check 1 frame later in case Blizzard opens/resizes GameTooltip right after SelectQuestButton!
+    if C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(0, function()
+            if tooltipCard and tooltipCard:IsShown() and GameTooltip and GameTooltip:IsShown()
+                and WorldMapFrame and WorldMapFrame:IsShown() then
+                DockCardToTooltip(tooltipCard, GameTooltip, { dockSide = "MAP_TOOLTIP" })
+            end
+        end)
+    end
 end
 
 local function OnMapQuestRowLeave()

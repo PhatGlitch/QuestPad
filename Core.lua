@@ -3,7 +3,7 @@ local addonName, ns = ...
 _G.QuestPad = ns
 ns.addonName = addonName
 ns.displayName = "|cff4fd1ffQuestPad|r"
-ns.version = "1.0.0"
+ns.version = "1.0.1"
 
 -- WoW Keybinding / Gamepad Binding Labels (Bindings.xml)
 BINDING_HEADER_QUESTPAD = "QuestPad (Gamepad Companion)"
@@ -12,6 +12,7 @@ BINDING_NAME_QUESTPAD_FOCUS_PARTY = "Focus HUD Party Quests (D-Pad Scroll & Pin)
 BINDING_NAME_QUESTPAD_TOGGLE_HUB = "Toggle QuestPad Hub"
 BINDING_NAME_QUESTPAD_OPEN_PARTY = "Open Party Quests Tab"
 BINDING_NAME_QUESTPAD_OPEN_RADAR = "Open Nearby Radar Tab"
+BINDING_NAME_QUESTPAD_OPEN_DUNGEON = "Toggle Classic Dungeon Atlas"
 BINDING_NAME_QUESTPAD_CYCLE_PIN = "Cycle Pinned Quest (Next Closest)"
 BINDING_NAME_QUESTPAD_CLEAR_PIN = "Clear Pin (Auto-Closest Objective)"
 
@@ -181,18 +182,32 @@ function ns.IsControllerButtonDown(key)
     if C_GamePad and type(C_GamePad.ButtonBindingToIndex) == "function" and type(C_GamePad.GetDeviceMappedState) == "function" then
         local okIdx, idx = pcall(C_GamePad.ButtonBindingToIndex, key)
         if okIdx and type(idx) == "number" and not ns.IsSecret(idx) and idx >= 0 then
+            local function CheckDeviceState(state)
+                if type(state) == "table" and not ns.IsSecret(state) and type(state.buttons) == "table" and not ns.IsSecret(state.buttons) then
+                    local val = state.buttons[idx + 1]
+                    if not ns.IsSecret(val) and (val == true or (type(val) == "number" and val > 0.5)) then
+                        return true
+                    end
+                end
+                return false
+            end
             local devId = (type(C_GamePad.GetActiveDeviceID) == "function") and select(2, pcall(C_GamePad.GetActiveDeviceID)) or nil
-            local okS, state
             if type(devId) == "number" and not ns.IsSecret(devId) then
-                okS, state = pcall(C_GamePad.GetDeviceMappedState, devId)
+                local okS, state = pcall(C_GamePad.GetDeviceMappedState, devId)
+                if okS and CheckDeviceState(state) then return true end
             end
-            if not okS or type(state) ~= "table" or ns.IsSecret(state) then
-                okS, state = pcall(C_GamePad.GetDeviceMappedState)
-            end
-            if okS and type(state) == "table" and not ns.IsSecret(state) and type(state.buttons) == "table" and not ns.IsSecret(state.buttons) then
-                local val = state.buttons[idx + 1]
-                if not ns.IsSecret(val) and val == true then
-                    return true
+            local okS2, state2 = pcall(C_GamePad.GetDeviceMappedState)
+            if okS2 and CheckDeviceState(state2) then return true end
+            if type(C_GamePad.GetAllDeviceIDs) == "function" then
+                local okIds, ids = pcall(C_GamePad.GetAllDeviceIDs)
+                if okIds and type(ids) == "table" and not ns.IsSecret(ids) then
+                    for i = 1, #ids do
+                        local id = ids[i]
+                        if type(id) == "number" and not ns.IsSecret(id) and id ~= devId then
+                            local okDi, st = pcall(C_GamePad.GetDeviceMappedState, id)
+                            if okDi and CheckDeviceState(st) then return true end
+                        end
+                    end
                 end
             end
         end
@@ -420,7 +435,7 @@ function ns.GetNativePadIcon(padKey, visualSize, styleOverride)
     if type(padKey) ~= "string" or padKey == "" then return nil end
     local style = styleOverride or (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle) or "PLAYSTATION"
     style = (style == "XBOX") and "XBOX" or "PLAYSTATION"
-    local h = math.floor(ns.Clamp(visualSize or 15, 11, 24) + 0.5)
+    local h = math.floor(ns.Clamp(visualSize or 16, 14, 28) + 0.5)
 
     -- 1) Blizzard's built-in Colored Controller Atlases (matches HumanTankEasyMode!)
     local colored = ResolveColoredBlizzAtlas(padKey, style)
@@ -450,7 +465,7 @@ function ns.GetNativePadIcon(padKey, visualSize, styleOverride)
 end
 
 function ns.GetPadIcons(size, styleOverride)
-    size = size or 14
+    size = size or 16
     local style = styleOverride or (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle) or "PLAYSTATION"
     local isPS = (style ~= "XBOX")
     local base = "Interface\\AddOns\\QuestPad\\Icons\\"
@@ -507,7 +522,7 @@ local function FormatSingleKeyToken(tok, pad, isPS, iconSize)
     elseif up == "PADFORWARD" then return pad.START
     elseif up == "PADBACK" then return pad.BACK
     elseif string.sub(up, 1, 3) == "PAD" then
-        local nat = ns.GetNativePadIcon(up, iconSize or 13)
+        local nat = ns.GetNativePadIcon(up, iconSize or 16)
         if nat then return nat end
         if up == "PADSYSTEM" then return isPS and "PS" or "Guide"
         elseif up == "PADSOCIAL" then return isPS and "Touchpad" or "Share"
@@ -553,7 +568,7 @@ end
 
 function ns.FormatKeybind(keyStr, iconSize)
     if type(keyStr) ~= "string" or ns.IsSecret(keyStr) or keyStr == "" then return nil end
-    local sz = iconSize or 13
+    local sz = iconSize or 16
     local pad = ns.GetPadIcons(sz)
     local isPS = not (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle == "XBOX")
     local hasPadKey = string.find(string.upper(keyStr), "PAD", 1, true) ~= nil
@@ -577,6 +592,35 @@ function ns.FormatKeybind(keyStr, iconSize)
     return table.concat(parts, " + ")
 end
 
+local function ReadPadCursorCVar(cvarName)
+    local val = nil
+    if C_CVar and type(C_CVar.GetCVar) == "function" then
+        local ok, v = pcall(C_CVar.GetCVar, cvarName)
+        if ok and type(v) == "string" and not ns.IsSecret(v) then val = v end
+    elseif type(GetCVar) == "function" then
+        local ok, v = pcall(GetCVar, cvarName)
+        if ok and type(v) == "string" and not ns.IsSecret(v) then val = v end
+    end
+    if val and val ~= "" and string.upper(val) ~= "NONE" and string.find(string.upper(val), "PAD", 1, true) then
+        return string.upper(val)
+    end
+    return nil
+end
+
+function ns.GetCursorClickIcons(iconSize)
+    local sz = iconSize or 18
+    local pad = ns.GetPadIcons(sz)
+    local lKey = ReadPadCursorCVar("GamePadCursorLeftClick")
+    local rKey = ReadPadCursorCVar("GamePadCursorRightClick")
+    local lIcon = (lKey and ns.FormatKeybind(lKey, sz)) or pad.A
+    local rIcon = (rKey and ns.FormatKeybind(rKey, sz)) or nil
+    return {
+        left = lIcon,
+        right = rIcon or pad.X,
+        hasCursorRight = (rIcon ~= nil),
+    }
+end
+
 function ns.SetGamepadIconStyle(style, silent)
     if not (ns.db and ns.db.gamepad) then return end
     local target
@@ -596,7 +640,7 @@ function ns.SetGamepadIconStyle(style, silent)
         ns.Hub.RefreshAll()
     end
     if not silent then
-        local pad = ns.GetPadIcons(14, target)
+        local pad = ns.GetPadIcons(16, target)
         local label = (target == "PLAYSTATION")
             and ("PlayStation " .. pad.X .. pad.Y .. pad.B .. pad.A)
             or ("Xbox " .. pad.X .. pad.Y .. pad.B .. pad.A)
@@ -700,6 +744,7 @@ ns.DEFAULT_DB = {
         borderless = true,
         show3DPreview = true,
         lootSparkles = true,
+        movableBlizzFrames = true,
     },
     compass = {
         enabled = true,
@@ -751,6 +796,11 @@ ns.DEFAULT_DB = {
         fogRevealAlpha = 0.40,
         fogTint = true,
         autoDungeonMap = true,
+        dungeonMapAlpha = 0.95,
+        dungeonMapCompact = false,
+        dungeonMapPoint = nil,
+        dungeonMapX = nil,
+        dungeonMapY = nil,
         iconScale = 1.0,
     },
     gps = {
@@ -879,7 +929,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
         end
     elseif event == "PLAYER_LOGIN" then
         ns.FireCallback("PLAYER_LOGIN")
-        local pad = ns.GetPadIcons(14)
+        local pad = ns.GetPadIcons(16)
         ns.Print(string.format("v%s ready! Type |cff4fd1ff/qpad|r or |cff4fd1ff/qpilot|r (%s/%s icons).",
             ns.version, pad.A, pad.B))
         if C_Timer and type(C_Timer.After) == "function" then
@@ -963,6 +1013,107 @@ ns.RegisterEvent("ADDON_ACTION_BLOCKED", function(addon, method)
 end)
 ns.RegisterEvent("ADDON_ACTION_FORBIDDEN", function(addon, method)
     OnAddonActionBlocked("ADDON_ACTION_FORBIDDEN", addon, method)
+end)
+
+--------------------------------------------------------------------------------
+-- Zero-Taint Movable Blizzard Windows (QuestPad-Owned Titlebar Drag Handles)
+-- Never calls SetScript on any Blizzard frame; strictly out-of-combat + pcall.
+--------------------------------------------------------------------------------
+local MOVABLE_BLIZZ_SPECS = {
+    { "WorldMapFrame",      46, 212, 22 }, -- Leaves top-left icon, purple Dungeon Map btn & close/max uncovered
+    { "QuestFrame",         26,  34, 24 },
+    { "GossipFrame",        26,  34, 24 },
+    { "MerchantFrame",      26,  34, 24 },
+    { "MailFrame",          26,  34, 24 },
+    { "TaxiFrame",          26,  34, 24 },
+    { "TradeFrame",         26,  34, 24 },
+    { "CharacterFrame",     26,  34, 24 },
+    { "SpellBookFrame",     26,  34, 24 },
+    { "PlayerSpellsFrame",  26,  34, 24 },
+    { "FriendsFrame",       26,  34, 24 },
+    { "PVEFrame",           26,  34, 24 },
+    { "DressUpFrame",       26,  34, 24 },
+    { "LootFrame",          22,  32, 22 },
+    { "BankFrame",          26,  34, 24 },
+    { "CommunitiesFrame",   26,  34, 24 },
+    { "GameMenuFrame",      16,  16, 24 },
+    { "SettingsPanel",      26,  34, 28 },
+    { "AddonList",          26,  34, 24 },
+    { "HelpFrame",          26,  34, 24 },
+    { "QuestLogFrame",      26,  34, 24 },
+    { "AuctionHouseFrame",  26,  34, 24 },
+    { "AuctionFrame",       26,  34, 24 },
+    { "ClassTrainerFrame",  26,  34, 24 },
+    { "TradeSkillFrame",    26,  34, 24 },
+    { "CraftFrame",         26,  34, 24 },
+    { "ProfessionsFrame",   26,  34, 24 },
+    { "InspectFrame",       26,  34, 24 },
+    { "MacroFrame",         26,  34, 24 },
+    { "TalentFrame",        26,  34, 24 },
+    { "PlayerTalentFrame",  26,  34, 24 },
+    { "KeyBindingFrame",    26,  34, 24 },
+}
+
+local blizzDragHandles = {}
+
+local function AttachBlizzWindowDragHandle(frameName, leftPad, rightPad, height)
+    local frame = _G[frameName]
+    if type(frame) ~= "table" or ns.IsSecret(frame) or frame._qpadDragHandle then return end
+    if type(frame.StartMoving) ~= "function" or type(frame.HookScript) ~= "function" then return end
+
+    local h = CreateFrame("Frame", nil, frame)
+    h:SetPoint("TOPLEFT", frame, "TOPLEFT", leftPad or 26, -2)
+    h:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -(rightPad or 34), -2)
+    h:SetHeight(height or 24)
+    local baseLvl = (type(frame.GetFrameLevel) == "function") and ns.SafeNumber(frame:GetFrameLevel(), 10) or 10
+    h:SetFrameLevel(baseLvl + 6)
+    h:EnableMouse(true)
+    h:RegisterForDrag("LeftButton")
+
+    h:SetScript("OnDragStart", function()
+        if ns.InCombat() or not (ns.db and ns.db.style and ns.db.style.movableBlizzFrames ~= false) then return end
+        pcall(frame.SetMovable, frame, true)
+        pcall(frame.SetClampedToScreen, frame, true)
+        pcall(frame.StartMoving, frame)
+    end)
+    h:SetScript("OnDragStop", function()
+        pcall(frame.StopMovingOrSizing, frame)
+        if not ns.InCombat() then
+            pcall(frame.SetUserPlaced, frame, true)
+        end
+    end)
+    frame:HookScript("OnHide", function()
+        pcall(frame.StopMovingOrSizing, frame)
+    end)
+
+    frame._qpadDragHandle = h
+    blizzDragHandles[#blizzDragHandles + 1] = h
+end
+
+function ns.ApplyMovableBlizzFrames()
+    local enabled = not (ns.db and ns.db.style and ns.db.style.movableBlizzFrames == false)
+    if enabled then
+        for i = 1, #MOVABLE_BLIZZ_SPECS do
+            local sp = MOVABLE_BLIZZ_SPECS[i]
+            AttachBlizzWindowDragHandle(sp[1], sp[2], sp[3], sp[4])
+        end
+    end
+    for i = 1, #blizzDragHandles do
+        local h = blizzDragHandles[i]
+        if h and type(h.EnableMouse) == "function" then
+            h:EnableMouse(enabled)
+        end
+    end
+end
+
+ns.RegisterCallback("PLAYER_LOGIN", function()
+    ns.ApplyMovableBlizzFrames()
+end)
+
+ns.RegisterEvent("ADDON_LOADED", function()
+    if ns.db and ns.db.style and ns.db.style.movableBlizzFrames ~= false then
+        ns.ApplyMovableBlizzFrames()
+    end
 end)
 
 --------------------------------------------------------------------------------
@@ -1066,8 +1217,12 @@ function ns.ResetPositions()
     ns.db.itemHelper.point, ns.db.itemHelper.x, ns.db.itemHelper.y = "TOPRIGHT", -294, -304
     ns.db.party.point, ns.db.party.x, ns.db.party.y = "TOPLEFT", 16, -24
     ns.db.hub.point, ns.db.hub.x, ns.db.hub.y = "CENTER", 0, 0
+    if ns.db.map then
+        ns.db.map.dungeonMapPoint, ns.db.map.dungeonMapX, ns.db.map.dungeonMapY = nil, nil, nil
+    end
     ns.ApplyAllStyles()
     if ns.Hub and ns.Hub.ResetPosition then ns.Hub.ResetPosition() end
+    if ns.DungeonMap and ns.DungeonMap.ResetPosition then ns.DungeonMap.ResetPosition() end
     ns.Print("All QuestPad HUD & menu positions reset to defaults.")
 end
 
@@ -1191,10 +1346,13 @@ SlashCmdList["QUESTPAD"] = function(msg)
         ns.Print("Quest Objective Spawn Areas: " .. (ns.db.map.showAreas and "|cff00ff96ON|r" or "|cffff5555OFF|r"))
     elseif cmd == "lowlevel" or cmd == "trivial" or cmd == "gray" or cmd == "grey" then
         ns.db.map.hideLowLevel = not ns.db.map.hideLowLevel
+        if ns.MapOverlay and ns.MapOverlay.SyncBlizzardLowLevelTracking then
+            ns.MapOverlay.SyncBlizzardLowLevelTracking(not ns.db.map.hideLowLevel)
+        end
         if ns.QuestData and ns.QuestData.InvalidateCaches then ns.QuestData.InvalidateCaches() end
         if ns.MapOverlay and ns.MapOverlay.ApplySettings then ns.MapOverlay.ApplySettings() end
         if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
-        ns.Print("Hide Low-Level (!) Quests: " .. (ns.db.map.hideLowLevel and "|cff00ff96ON (Hiding trivial/grey quests)|r" or "|cffffcc00OFF (Showing all levels)|r"))
+        ns.Print("Hide Low-Level (!) Quests: " .. (ns.db.map.hideLowLevel and "|cff00ff96ON (Hiding trivial/grey quests)|r" or "|cffffcc00OFF (Showing all levels + 3D NPC icons!)|r"))
     elseif cmd == "killxp" or cmd == "xp" then
         ns.db.map.showKillXP = not ns.db.map.showKillXP
         if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
@@ -1242,6 +1400,24 @@ SlashCmdList["QUESTPAD"] = function(msg)
         end
         if ns.DungeonMap and ns.DungeonMap.Toggle then
             ns.DungeonMap.Toggle(query)
+        end
+    elseif cmd == "dalpha" or cmd == "dopacity" then
+        local pct = tonumber(arg)
+        if pct then
+            if pct > 1 then pct = pct / 100.0 end
+            if ns.DungeonMap and ns.DungeonMap.SetAlpha then
+                ns.DungeonMap.SetAlpha(pct)
+            else
+                ns.db.map.dungeonMapAlpha = ns.Clamp(pct, 0.25, 1.0)
+            end
+            ns.Print(string.format("Dungeon Map Opacity set to |cff4fd1ff%d%%|r.",
+                math.floor((ns.db.map.dungeonMapAlpha or 0.95) * 100 + 0.5)))
+        else
+            ns.Print("Usage: |cff4fd1ff/qpad dalpha 60|r (25–100%)")
+        end
+    elseif cmd == "doverlay" or cmd == "dcompact" then
+        if ns.DungeonMap and ns.DungeonMap.ToggleCompact then
+            ns.DungeonMap.ToggleCompact()
         end
     elseif cmd == "gps" or cmd == "nav" or cmd == "route" then
         local sub = string.lower(tostring(arg or ""))
