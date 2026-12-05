@@ -826,7 +826,97 @@ local function AddDirectedEdge(u, v, val, kind, meta)
     adjMeta[u][n] = meta
 end
 
-local function FindNearestRoadNodes(contId, wx, wy, maxRadius, maxCount)
+--------------------------------------------------------------------------------
+-- Impassable Mountain / Cliff / Crater Terrain Barriers & Dirt Trail Spurs
+-- Prevents DIRECT off-road lines and road snaps from punching straight through
+-- sheer cliffs (e.g. Redridge Mountains north of Lakeshire, Un'Goro Crater rim,
+-- Burning Steppes / Dun Morogh / Elwynn mountain walls).
+--------------------------------------------------------------------------------
+local TERRAIN_BARRIERS = {
+    -- Eastern Kingdoms (cont = 0)
+    [0] = {
+        -- Redridge Mountains: sheer cliff ridge between Lakeshire and Redridge Canyons
+        { -9176, -1811, -9161, -2202 },
+        { -9161, -2202, -9089, -2398 },
+        -- Redridge Mountains <-> Burning Steppes sheer north wall (west of the pass)
+        { -8650, -1811, -8650, -2450 },
+        -- Elwynn Forest <-> Burning Steppes sheer mountain wall
+        { -8420, -1750, -8420,   600 },
+        -- Dun Morogh <-> Searing Gorge / Burning Steppes southern mountain wall
+        { -6480, -3050, -6480,  1100 },
+    },
+    -- Kalimdor (cont = 1)
+    [1] = {
+        -- Un'Goro Crater sheer western rim (separating Un'Goro from Silithus)
+        { -8200,  -450, -6300,  -450 },
+        -- Un'Goro Crater sheer northeastern rim (north of the Tanaris entrance ramp)
+        { -7550, -2420, -6200, -2420 },
+    },
+}
+
+-- Curated walkable dirt-trail spurs where ADT road textures are absent (e.g. Redridge Canyons!)
+local EXTRA_TRAIL_SPURS = {
+    -- Redridge Canyons main trail: branches west off the Redridge Pass road (40.1, 20.2)
+    {
+        map = 0,
+        pts = {
+            { -8868, -2552 }, -- Redridge (40.1, 20.2) road junction
+            { -8894, -2452 }, -- Redridge (35.5, 22.0) canyon mouth
+            { -8908, -2343 }, -- Redridge (30.5, 23.0) canyon mid
+            { -8930, -2235 }, -- Redridge (25.5, 24.5)
+            { -8966, -2148 }, -- Redridge (21.5, 27.0)
+            { -9024, -2094 }, -- Redridge (19.0, 31.0)
+        },
+    },
+    -- Redridge Canyons northern branch (Alther's Mill / Render's Camp)
+    {
+        map = 0,
+        pts = {
+            { -8894, -2452 }, -- Redridge (35.5, 22.0)
+            { -8790, -2420 }, -- Redridge (34.0, 14.8)
+            { -8775, -2250 }, -- Redridge (26.2, 13.8)
+        },
+    },
+    -- West Lakeshire lakeshore dirt path connecting west shore (18, 48) smoothly into Lakeshire road
+    {
+        map = 0,
+        pts = {
+            { -9270, -2072 }, -- Redridge (18.0, 48.0) west shore
+            { -9256, -2185 }, -- Redridge (23.2, 47.0)
+            { -9261, -2293 }, -- Redridge (28.2, 47.4) Lakeshire road junction
+        },
+    },
+}
+
+local function SegmentsIntersect2D(ax, ay, bx, by, cx, cy, dx, dy)
+    -- Fast AABB reject first
+    if math.max(ax, bx) < math.min(cx, dx) or math.max(cx, dx) < math.min(ax, bx)
+        or math.max(ay, by) < math.min(cy, dy) or math.max(cy, dy) < math.min(ay, by) then
+        return false
+    end
+    local function orient(px, py, qx, qy, rx, ry)
+        return (qx - px) * (ry - py) - (qy - py) * (rx - px)
+    end
+    local o1 = orient(ax, ay, bx, by, cx, cy)
+    local o2 = orient(ax, ay, bx, by, dx, dy)
+    local o3 = orient(cx, cy, dx, dy, ax, ay)
+    local o4 = orient(cx, cy, dx, dy, bx, by)
+    return (o1 * o2 < 0) and (o3 * o4 < 0)
+end
+
+local function CrossesTerrainBarrier(contId, x1, y1, x2, y2)
+    local list = TERRAIN_BARRIERS[contId]
+    if not list then return false end
+    for i = 1, #list do
+        local b = list[i]
+        if SegmentsIntersect2D(x1, y1, x2, y2, b[1], b[2], b[3], b[4]) then
+            return true
+        end
+    end
+    return false
+end
+
+local function FindNearestRoadNodes(contId, wx, wy, maxRadius, maxCount, ignoreBarriers)
     local buckets = spatialBuckets[contId]
     if not buckets then return {} end
     local bx0 = math.floor(wx / BUCKET_SIZE)
@@ -841,10 +931,11 @@ local function FindNearestRoadNodes(contId, wx, wy, maxRadius, maxCount)
             if list then
                 for i = 1, #list do
                     local id = list[i]
-                    local dx = wx - nodeX[id]
-                    local dy = wy - nodeY[id]
+                    local nx, ny = nodeX[id], nodeY[id]
+                    local dx = wx - nx
+                    local dy = wy - ny
                     local d2 = dx * dx + dy * dy
-                    if d2 <= maxR2 then
+                    if d2 <= maxR2 and (ignoreBarriers or not CrossesTerrainBarrier(contId, wx, wy, nx, ny)) then
                         found[#found + 1] = { id = id, dist = math.sqrt(d2) }
                     end
                 end
@@ -890,6 +981,29 @@ local function EnsureGraphBuilt()
                     end
                 end
             end
+        end
+    end
+
+    -- 1b) Inject curated walkable dirt-trail spurs (e.g. Redridge Canyons & west Lakeshire path)
+    for si = 1, #EXTRA_TRAIL_SPURS do
+        local sp = EXTRA_TRAIL_SPURS[si]
+        local prevId = nil
+        for pi = 1, #sp.pts do
+            local pt = sp.pts[pi]
+            local near = FindNearestRoadNodes(sp.map, pt[1], pt[2], 140, 2)
+            local gid = AddNode(sp.map, pt[1], pt[2], "ROAD", nil)
+            if prevId then
+                local d = math.sqrt((pt[1] - nodeX[prevId]) ^ 2 + (pt[2] - nodeY[prevId]) ^ 2)
+                AddDirectedEdge(prevId, gid, d, "ROAD", nil)
+                AddDirectedEdge(gid, prevId, d, "ROAD", nil)
+            end
+            for ni = 1, #near do
+                if near[ni].id ~= gid and near[ni].id ~= prevId then
+                    AddDirectedEdge(gid, near[ni].id, near[ni].dist, "ROAD", nil)
+                    AddDirectedEdge(near[ni].id, gid, near[ni].dist, "ROAD", nil)
+                end
+            end
+            prevId = gid
         end
     end
 
@@ -1057,7 +1171,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     if startMap == goalMap then
         local directDist = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
         local directCut = inCity and 22 or (isSafe and DIRECT_CUT_SAFE or DIRECT_CUT_FAST)
-        if directDist <= directCut then
+        if directDist <= directCut and not CrossesTerrainBarrier(startMap, startX, startY, goalX, goalY) then
             return {
                 mode = mode,
                 legs = {
@@ -1175,11 +1289,12 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         HeapPush(nd, enterSec + Heuristic(nd))
     end
 
-    -- Also allow direct off-road walk if same continent & reasonable distance (disabled inside capital cities so we never cut through city walls!)
+    -- Also allow direct off-road walk if same continent, short distance, AND does NOT cross any impassable mountain/cliff barrier!
     if startMap == goalMap and not inCity then
         local directDist = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
-        if directDist <= 900 then
-            local directPen = isSafe and 2.35 or 1.25
+        local maxDirect = isSafe and 240 or 420
+        if directDist <= maxDirect and not CrossesTerrainBarrier(startMap, startX, startY, goalX, goalY) then
+            local directPen = isSafe and 2.85 or 1.45
             local dCost = (directDist / walkSpeed) * directPen
             gScore[0] = dCost
             cameFrom[0] = -1

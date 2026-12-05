@@ -3,7 +3,7 @@ local addonName, ns = ...
 _G.QuestPad = ns
 ns.addonName = addonName
 ns.displayName = "|cff4fd1ffQuestPad|r"
-ns.version = "1.0.1"
+ns.version = "1.0.2"
 
 -- WoW Keybinding / Gamepad Binding Labels (Bindings.xml)
 BINDING_HEADER_QUESTPAD = "QuestPad (Gamepad Companion)"

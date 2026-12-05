@@ -23,7 +23,7 @@ Whether you're playing from the couch with a **DualSense / Xbox controller** or 
 <details>
 <summary><strong>Alternative: Manual ZIP Install (GitHub Releases)</strong></summary>
 
-1. Download the latest ready-to-extract release ZIP: [**QuestPad-v1.0.1.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.1.zip) *(or browse [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*.
+1. Download the latest ready-to-extract release ZIP: [**QuestPad-v1.0.2-forever.zip**](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.0.2-forever.zip) *(or browse [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*.
 2. Extract into your WoW: Forever AddOns folder so the path is:
    ```text
    World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc

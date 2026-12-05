@@ -2,7 +2,7 @@
 ## Title: |cff4fd1ffQuestPad|r |cff8899aa(Gamepad Companion)|r
 ## Notes: Controller-first Gamepad Questing, Multimodal GPS Navigation, Dungeon Atlas & Waypoint Companion for WoW: Forever (Interface 16001).
 ## Author: PhatGlitch
-## Version: 1.0.1
+## Version: 1.0.2
 ## License: GPL-3.0-or-later
 ## X-License: GPL-3.0-or-later
 ## X-Curse-Project-ID: 1840923
