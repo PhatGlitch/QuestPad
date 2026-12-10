@@ -351,6 +351,8 @@ end
 local function SyncKnownTaxiNodesFromMap()
     local T = ns.NavTransit
     if not (T and T.taxiNodes and ns.charDb) then return end
+    -- Ensure v1->v2 cleanup runs across both continents before recording this continent's sync
+    GetKnownTaxiSet()
     ns.charDb.knownTaxiNodes = ns.charDb.knownTaxiNodes or {}
     ns.charDb.taxiSyncedContinents = ns.charDb.taxiSyncedContinents or {}
 
@@ -738,6 +740,21 @@ end
 --------------------------------------------------------------------------------
 -- Zone Level & Enemy Town Classification (For Safest Mode!)
 --------------------------------------------------------------------------------
+-- Normalized (NormTaxiName) neutral towns that host both Alliance & Horde Flight Masters
+-- or neutral guards and must NEVER be flagged as hostile enemy towns.
+local NEUTRAL_TOWNS = {
+    ["booty bay"] = true,
+    ["gadgetzan"] = true,
+    ["everlook"] = true,
+    ["cenarion hold"] = true,
+    ["lights hope chapel"] = true,
+    ["thorium point"] = true,
+    ["moonglade"] = true,
+    ["nighthaven"] = true,
+    ["ratchet"] = true,
+    ["marshals refuge"] = true,
+}
+
 local function ClassifyWorldPoint(contId, wx, wy)
     local T = ns.NavTransit
     if not T then return 1, nil end
@@ -762,11 +779,11 @@ local function ClassifyWorldPoint(contId, wx, wy)
         end
     end
 
-    -- 2) Check proximity (<= 240 yd) to any faction-owned Flight Master town
+    -- 2) Check proximity (<= 240 yd) to any strictly single-faction Flight Master town
     if not cityFac then
         local bestR2 = 240 * 240
         for _, tn in pairs(T.taxiNodes or {}) do
-            if tn.map == contId and tn.faction then
+            if tn.map == contId and tn.faction and not NEUTRAL_TOWNS[NormTaxiName(tn.name)] then
                 local dx = wx - tn.x
                 local dy = wy - tn.y
                 local d2 = dx * dx + dy * dy
@@ -848,10 +865,10 @@ local TERRAIN_BARRIERS = {
         { -9161, -2202, -9089, -2398 },
         -- Redridge Mountains <-> Burning Steppes sheer north wall (west of the pass)
         { -8650, -1811, -8650, -2450 },
-        -- Elwynn Forest <-> Burning Steppes sheer mountain wall
-        { -8420, -1750, -8420,   600 },
-        -- Dun Morogh <-> Searing Gorge / Burning Steppes southern mountain wall
-        { -6480, -3050, -6480,  1100 },
+        -- Elwynn Forest <-> Burning Steppes sheer mountain wall (stops east of Stormwind City)
+        { -8420, -1750, -8420,  -300 },
+        -- Dun Morogh <-> Searing Gorge / Burning Steppes southern mountain wall (stops east of Coldridge Valley)
+        { -6480, -3050, -6480,  -350 },
     },
     -- Kalimdor (cont = 1)
     [1] = {
@@ -1038,29 +1055,73 @@ local function EnsureGraphBuilt()
         end
     end
 
+    -- Compute connected-component sizes on the loaded road graph so transit nodes
+    -- never get trapped on isolated 1-4 node town/pier stubs.
+    local roadCompSize = {}
+    local compVisited = {}
+    local bfsQ = {}
+    for startId = 1, totalNodes do
+        if not compVisited[startId] and nodeKind[startId] == "ROAD" then
+            local head, tail = 1, 1
+            bfsQ[1] = startId
+            compVisited[startId] = true
+            while head <= tail do
+                local u = bfsQ[head]
+                head = head + 1
+                local edges = adj[u]
+                if edges then
+                    for ei = 1, #edges do
+                        local v = edges[ei].to
+                        if not compVisited[v] and nodeKind[v] == "ROAD" then
+                            compVisited[v] = true
+                            tail = tail + 1
+                            bfsQ[tail] = v
+                        end
+                    end
+                end
+            end
+            for k = 1, tail do
+                roadCompSize[bfsQ[k]] = tail
+            end
+        end
+    end
+
+    local function ConnectTransitToRoads(gid, contId, wx, wy, baseRadius)
+        local near = FindNearestRoadNodes(contId, wx, wy, baseRadius, 2)
+        local linked = {}
+        local hasMainRoad = false
+        for i = 1, #near do
+            local nid = near[i].id
+            linked[nid] = true
+            AddDirectedEdge(gid, nid, near[i].dist, "CONN", nil)
+            AddDirectedEdge(nid, gid, near[i].dist, "CONN", nil)
+            if (roadCompSize[nid] or 0) >= 50 then
+                hasMainRoad = true
+            end
+        end
+        if not hasMainRoad then
+            local wide = FindNearestRoadNodes(contId, wx, wy, 2200, nil)
+            for i = 1, #wide do
+                local nid = wide[i].id
+                if not linked[nid] and (roadCompSize[nid] or 0) >= 50 then
+                    AddDirectedEdge(gid, nid, wide[i].dist, "CONN", nil)
+                    AddDirectedEdge(nid, gid, wide[i].dist, "CONN", nil)
+                    hasMainRoad = true
+                    break
+                end
+            end
+        end
+        return (#near > 0) or hasMainRoad
+    end
+
     -- 2) Add Flight Master Nodes & Connect to Nearest Road Nodes
     -- Also tag nearby road nodes (<= 95 yd) around strictly single-faction towns so Safe mode avoids hostile guards!
-    local NEUTRAL_TOWNS = {
-        ["booty bay"] = true,
-        ["gadgetzan"] = true,
-        ["everlook"] = true,
-        ["cenarion hold"] = true,
-        ["light's hope chapel"] = true,
-        ["thorium point"] = true,
-        ["moonglade"] = true,
-        ["ratchet"] = true,
-        ["marshal's refuge"] = true,
-    }
     local taxiGraphId = {}
     for tid, tn in pairs(T.taxiNodes or {}) do
         if tn.map == 0 or tn.map == 1 then
             local gid = AddNode(tn.map, tn.x, tn.y, "TAXI", tid)
             taxiGraphId[tid] = gid
-            local near = FindNearestRoadNodes(tn.map, tn.x, tn.y, 650, 2)
-            for i = 1, #near do
-                AddDirectedEdge(gid, near[i].id, near[i].dist, "CONN", nil)
-                AddDirectedEdge(near[i].id, gid, near[i].dist, "CONN", nil)
-            end
+            ConnectTransitToRoads(gid, tn.map, tn.x, tn.y, 650)
             if tn.faction and not NEUTRAL_TOWNS[NormTaxiName(tn.name)] then
                 nodeFaction[gid] = tn.faction
                 local guardNear = FindNearestRoadNodes(tn.map, tn.x, tn.y, 95, 8)
@@ -1090,12 +1151,8 @@ local function EnsureGraphBuilt()
         if dk.map == 0 or dk.map == 1 or dk.map == 2991 then
             local gid = AddNode(dk.map, dk.x, dk.y, "DOCK", did)
             dockGraphId[did] = gid
-            local near = FindNearestRoadNodes(dk.map, dk.x, dk.y, 750, 2)
-            for i = 1, #near do
-                AddDirectedEdge(gid, near[i].id, near[i].dist, "CONN", nil)
-                AddDirectedEdge(near[i].id, gid, near[i].dist, "CONN", nil)
-            end
-            if #near == 0 then
+            local connected = ConnectTransitToRoads(gid, dk.map, dk.x, dk.y, 750)
+            if not connected then
                 noRoadDocks[dk.map] = noRoadDocks[dk.map] or {}
                 noRoadDocks[dk.map][#noRoadDocks[dk.map] + 1] = gid
             end
@@ -1231,6 +1288,9 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                     },
                 },
                 totalSec = directDist / walkSpeed,
+                goalMap = goalMap,
+                goalX = goalX,
+                goalY = goalY,
             }
         end
     end
@@ -1261,6 +1321,9 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                     },
                 },
                 totalSec = directDist / walkSpeed,
+                goalMap = goalMap,
+                goalX = goalX,
+                goalY = goalY,
             }
         end
         return nil
@@ -1474,6 +1537,9 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                     },
                 },
                 totalSec = directDist / walkSpeed,
+                goalMap = goalMap,
+                goalX = goalX,
+                goalY = goalY,
             }
         end
         return nil
@@ -1814,10 +1880,24 @@ local function BuildStepSummary(route, pCont, px, py)
         elseif (lg.kind == "FLIGHT" or lg.kind == "BOAT" or lg.kind == "ZEPPELIN" or lg.kind == "TRAM" or lg.kind == "PORTAL") then
             local fm = lg.fromMap or lg.map
             if fm == pCont then
-                local d = math.sqrt((px - lg.fromX) ^ 2 + (py - lg.fromY) ^ 2)
-                if d < 55 and d < minDistToRoute then
-                    minDistToRoute = d
-                    activeLegIdx = li
+                local onTaxiNow = (lg.kind == "FLIGHT") and (type(UnitOnTaxi) == "function") and ns.SafeBool(UnitOnTaxi("player"), false) or false
+                if onTaxiNow and lg.fromX and lg.fromY and lg.toX and lg.toY then
+                    -- Keep the FLIGHT leg active while airborne along the flight corridor!
+                    local vx, vy = lg.toX - lg.fromX, lg.toY - lg.fromY
+                    local v2 = vx * vx + vy * vy
+                    local t = (v2 > 1e-6) and ns.Clamp(((px - lg.fromX) * vx + (py - lg.fromY) * vy) / v2, 0, 1) or 0
+                    local cx, cy = lg.fromX + vx * t, lg.fromY + vy * t
+                    local corrDist = math.sqrt((px - cx) ^ 2 + (py - cy) ^ 2)
+                    if corrDist <= 1200 then
+                        minDistToRoute = 0
+                        activeLegIdx = li
+                    end
+                else
+                    local d = math.sqrt((px - lg.fromX) ^ 2 + (py - lg.fromY) ^ 2)
+                    if d < 55 and d < minDistToRoute then
+                        minDistToRoute = d
+                        activeLegIdx = li
+                    end
                 end
             end
         end
@@ -2024,15 +2104,12 @@ local function AnnotateWalkLegLocations(route, destLocKind, destUiMapId)
     local maxDangerLv = 0
     local hasHostileDanger = false
 
-    -- Helper: check if world point sits inside a hostile single-faction town (<= 95 yd from enemy Flight Master)
+    -- Helper: check if world point sits inside a hostile single-faction town (<= 105 yd from enemy Flight Master)
     local function IsNearEnemyTown(contId, wx, wy)
         if not (playerFac and T and T.taxiNodes) then return false end
         for _, tn in pairs(T.taxiNodes) do
             if tn.map == contId and tn.faction and tn.faction ~= playerFac then
-                local nm = NormTaxiName(tn.name)
-                if nm ~= "booty bay" and nm ~= "gadgetzan" and nm ~= "everlook"
-                    and nm ~= "cenarion hold" and nm ~= "lights hope chapel"
-                    and nm ~= "thorium point" and nm ~= "moonglade" and nm ~= "ratchet" then
+                if not NEUTRAL_TOWNS[NormTaxiName(tn.name)] then
                     local dx = wx - tn.x
                     local dy = wy - tn.y
                     if (dx * dx + dy * dy) <= 105 * 105 then
@@ -2596,7 +2673,9 @@ function NavRouter.GetActiveRoute(playerPos, target)
     local needRecalc = (not cachedRoute) or (cachedKey ~= destKey)
     if not needRecalc and cachedRoute then
         BuildStepSummary(cachedRoute, pCont, px, py)
-        if (now - cachedAt) >= ROUTE_RECALC_SEC then
+        local onTaxiNow = (type(UnitOnTaxi) == "function") and ns.SafeBool(UnitOnTaxi("player"), false) or false
+        local activeLeg = cachedRoute.legs and cachedRoute.legs[cachedRoute.activeLegIdx or 1]
+        if not (onTaxiNow and activeLeg and activeLeg.kind == "FLIGHT") and (now - cachedAt) >= ROUTE_RECALC_SEC then
             if (cachedRoute.minDistToRoute or 0) > OFF_PATH_RECALC
                 or (cachedRoute.distFromStartAnchor or 0) > 26.0 then
                 needRecalc = true

@@ -187,14 +187,31 @@ end
 local function UpdateFocusRing()
     if not focusRing then return end
     local list = tabFocusables[activeTab]
-    if not list or #list == 0 or focusIndex < 1 or focusIndex > #list then
+    if not list or #list == 0 then
         focusRing:Hide()
         return
     end
+    if focusIndex < 1 or focusIndex > #list then
+        focusIndex = ns.Clamp(focusIndex, 1, #list)
+    end
     local target = list[focusIndex]
-    if not target or not target:IsShown() then
-        focusRing:Hide()
-        return
+    local targetValid = target and target:IsShown() and ((not target.IsEnabled) or target:IsEnabled())
+    if not targetValid then
+        local foundIdx = nil
+        for step = 1, #list do
+            local idx = ((focusIndex + step - 1) % #list) + 1
+            local w = list[idx]
+            if w and w:IsShown() and ((not w.IsEnabled) or w:IsEnabled()) then
+                foundIdx = idx
+                break
+            end
+        end
+        if not foundIdx then
+            focusRing:Hide()
+            return
+        end
+        focusIndex = foundIdx
+        target = list[focusIndex]
     end
     ScrollFocusedIntoView(target)
     focusRing:SetParent(target)
@@ -311,12 +328,16 @@ local function HandleGamePadButton(self, button)
     if ns.InCombat() then return end
     if not self:IsShown() then
         ns.SetGamepadCapture(self, false)
-        if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+        if self.SetPropagateKeyboardInput and not ns.InCombat() then
+            pcall(self.SetPropagateKeyboardInput, self, true)
+        end
         return
     end
     if not (ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav) then
         ns.SetGamepadCapture(self, false)
-        if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+        if self.SetPropagateKeyboardInput and not ns.InCombat() then
+            pcall(self.SetPropagateKeyboardInput, self, true)
+        end
         return
     end
 
@@ -1843,7 +1864,8 @@ local function CreateMainFrame()
 
     local f = CreateFrame("Frame", "QuestPadHubFrame", UIParent, "BackdropTemplate")
     f:SetSize(680, 520)
-    f:SetPoint(ns.db.hub.point or "CENTER", UIParent, ns.db.hub.point or "CENTER", ns.db.hub.x or 0, ns.db.hub.y or 0)
+    local hubPt = ns.SafePoint(ns.db and ns.db.hub and ns.db.hub.point, "CENTER")
+    f:SetPoint(hubPt, UIParent, hubPt, ns.SafeNumber(ns.db and ns.db.hub and ns.db.hub.x, 0), ns.SafeNumber(ns.db and ns.db.hub and ns.db.hub.y, 0))
     ns.ApplyBackdropStyle(f, ns.BACKDROP_CLASSIC_FRAME, 0.05, 0.06, 0.09, 0.96, 0.31, 0.82, 1.0, 0.90)
     f:SetFrameStrata("DIALOG")
     f:SetClampedToScreen(true)
@@ -1862,8 +1884,7 @@ local function CreateMainFrame()
         end
     end)
 
-    f:SetScript("OnGamePadButtonDown", HandleGamePadButton)
-    ns.RegisterGamepadCaptureFrame(f)
+    ns.AttachGamepadButtonHandler(f, HandleGamePadButton)
     f:SetScript("OnShow", function()
         Hub.ApplyAlpha()
         Hub.ApplyStyle()

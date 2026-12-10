@@ -539,8 +539,9 @@ function Compass.ApplySettings()
     ns.ApplyBackdropStyle(frame, ns.BACKDROP_CLASSIC_CARD, 0.05, 0.06, 0.09, bgA, 0.31, 0.82, 1.0, 0.85)
     frame:SetAlpha(a)
     frame:SetScale(ns.ClampScale(cfg.scale))
+    local pt = ns.SafePoint(cfg.point, "TOP")
     frame:ClearAllPoints()
-    frame:SetPoint(cfg.point or "TOP", UIParent, cfg.point or "TOP", cfg.x or 0, cfg.y or -18)
+    frame:SetPoint(pt, UIParent, pt, ns.SafeNumber(cfg.x, 0), ns.SafeNumber(cfg.y, -18))
 
     if not cfg.enabled then
         frame:Hide()

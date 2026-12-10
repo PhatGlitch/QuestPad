@@ -20,7 +20,13 @@ BINDING_NAME_QUESTPAD_CLEAR_PIN = "Clear Pin (Auto-Closest Objective)"
 -- WoW: Forever (Interface 16001) Secret-Value & Type Safety Helpers
 --------------------------------------------------------------------------------
 function ns.IsSecret(val)
-    return type(issecretvalue) == "function" and issecretvalue(val)
+    if type(issecretvalue) == "function" and issecretvalue(val) then
+        return true
+    end
+    if type(val) == "table" and type(issecrettable) == "function" and issecrettable(val) then
+        return true
+    end
+    return false
 end
 
 function ns.SafeValue(val, fallback)
@@ -30,25 +36,40 @@ function ns.SafeValue(val, fallback)
     return val
 end
 
-function ns.SafeString(val, fallback)
+function ns.SafeString(val, ...)
     if type(val) ~= "string" or ns.IsSecret(val) then
-        return fallback or ""
+        if select("#", ...) >= 1 then return (...) end
+        return ""
     end
     return val
 end
 
-function ns.SafeNumber(val, fallback)
-    if type(val) ~= "number" or ns.IsSecret(val) then
-        return fallback or 0
+function ns.SafeNumber(val, ...)
+    if type(val) ~= "number" or ns.IsSecret(val) or val ~= val then
+        if select("#", ...) >= 1 then return (...) end
+        return 0
     end
     return val
 end
 
-function ns.SafeBool(val, fallback)
+function ns.SafeBool(val, ...)
     if type(val) ~= "boolean" or ns.IsSecret(val) then
-        return fallback or false
+        if select("#", ...) >= 1 then return (...) end
+        return false
     end
     return val
+end
+
+local VALID_ANCHOR_POINTS = {
+    TOP = true, BOTTOM = true, LEFT = true, RIGHT = true, CENTER = true,
+    TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true,
+}
+
+function ns.SafePoint(val, fallback)
+    if type(val) == "string" and not ns.IsSecret(val) and VALID_ANCHOR_POINTS[val] then
+        return val
+    end
+    return (type(fallback) == "string" and VALID_ANCHOR_POINTS[fallback]) and fallback or "CENTER"
 end
 
 function ns.InCombat()
@@ -232,74 +253,81 @@ end
 -- NOTE: Calling SetScript("OnGamePadButtonDown", ...) in WoW IMPLICITLY turns on
 -- EnableGamePadButton(true) on that frame! Every frame MUST be registered here so
 -- it starts disabled (zero interference with Loot All / Action Bars / Popups) and
--- is released inside Blizzard's restricted SecureHandlerStateTemplate on combat!
-local gpCombatDriver = nil
+-- Gamepad Capture Registry & Safe Combat Release:
+-- Tracks all QuestPad gamepad-capture frames so combat entry immediately releases
+-- EnableGamePadButton(false) on unprotected frames and lazy frames created during
+-- combat defer OnGamePadButtonDown attachment until PLAYER_REGEN_ENABLED.
 local gpCaptureFrames = {}
-local gpCaptureCount = 0
-local gpPendingRegs = {}
+local gpPendingHandlers = {}
 
-local function EnsureGamepadCombatDriver()
-    if gpCombatDriver then return gpCombatDriver end
-    if ns.InCombat() then return nil end
-    local ok, drv = pcall(CreateFrame, "Frame", "QuestPadGamepadCombatReleaser", UIParent, "SecureHandlerStateTemplate")
-    if not ok or not drv then return nil end
-    drv:SetAttribute("qpad_count", 0)
-    drv:SetAttribute("_onstate-combat", [[
-        if newstate == "combat" then
-            local n = self:GetAttribute("qpad_count") or 0
-            for i = 1, n do
-                local f = self:GetFrameRef("qpad_f" .. i)
-                if f then
-                    f:EnableGamePadButton(false)
-                end
-            end
-        end
-    ]])
-    if type(RegisterStateDriver) == "function" then
-        pcall(RegisterStateDriver, drv, "combat", "[combat] combat; peace")
+local function CanSafelyReleaseGamepad(frame)
+    if not frame or type(frame.EnableGamePadButton) ~= "function" then return false end
+    if type(frame.IsForbidden) == "function" and frame:IsForbidden() then return false end
+    if ns.InCombat() and type(frame.IsProtected) == "function" and frame:IsProtected() then
+        return false
     end
-    gpCombatDriver = drv
-    return drv
-end
-
-local function AttachFrameToCombatDriver(frame)
-    if not frame or gpCaptureFrames[frame] then return end
-    local drv = EnsureGamepadCombatDriver()
-    if not drv or ns.InCombat() then
-        gpPendingRegs[frame] = true
-        return
-    end
-    gpCaptureFrames[frame] = true
-    gpPendingRegs[frame] = nil
-    gpCaptureCount = gpCaptureCount + 1
-    pcall(drv.SetFrameRef, drv, "qpad_f" .. gpCaptureCount, frame)
-    drv:SetAttribute("qpad_count", gpCaptureCount)
+    return true
 end
 
 function ns.RegisterGamepadCaptureFrame(frame)
     if not frame then return end
-    if not ns.InCombat() and type(frame.EnableGamePadButton) == "function" then
-        frame:EnableGamePadButton(false)
+    gpCaptureFrames[frame] = true
+    if CanSafelyReleaseGamepad(frame) then
+        pcall(frame.EnableGamePadButton, frame, false)
     end
-    AttachFrameToCombatDriver(frame)
+    if not ns.InCombat() and type(frame.SetPropagateKeyboardInput) == "function" then
+        pcall(frame.SetPropagateKeyboardInput, frame, true)
+    end
+end
+
+function ns.AttachGamepadButtonHandler(frame, handler)
+    if not frame or type(handler) ~= "function" then return end
+    if ns.InCombat() then
+        gpPendingHandlers[frame] = handler
+        gpCaptureFrames[frame] = true
+        return
+    end
+    gpPendingHandlers[frame] = nil
+    frame:SetScript("OnGamePadButtonDown", handler)
+    ns.RegisterGamepadCaptureFrame(frame)
 end
 
 function ns.SetGamepadCapture(frame, enable)
     if not frame or type(frame.EnableGamePadButton) ~= "function" then return end
-    if ns.InCombat() then
-        -- SecureHandlerStateTemplate already released EnableGamePadButton(false) on combat entry!
+    if enable then
+        if ns.InCombat() then return end
+        frame:EnableGamePadButton(true)
         return
     end
-    frame:EnableGamePadButton(enable and true or false)
+    if CanSafelyReleaseGamepad(frame) then
+        pcall(frame.EnableGamePadButton, frame, false)
+    end
+    if not ns.InCombat() and type(frame.SetPropagateKeyboardInput) == "function" then
+        pcall(frame.SetPropagateKeyboardInput, frame, true)
+    end
+end
+
+function ns.ReleaseAllGamepadCaptureOnCombat()
+    for f in pairs(gpCaptureFrames) do
+        if CanSafelyReleaseGamepad(f) then
+            pcall(f.EnableGamePadButton, f, false)
+        end
+    end
 end
 
 function ns.FlushPendingGamepadRegs()
     if ns.InCombat() then return end
-    for f in pairs(gpPendingRegs) do
-        if type(f.EnableGamePadButton) == "function" then
-            f:EnableGamePadButton(false)
+    for f, handler in pairs(gpPendingHandlers) do
+        gpPendingHandlers[f] = nil
+        if f and type(f.SetScript) == "function" then
+            f:SetScript("OnGamePadButtonDown", handler)
+            ns.RegisterGamepadCaptureFrame(f)
         end
-        AttachFrameToCombatDriver(f)
+    end
+    for f in pairs(gpCaptureFrames) do
+        if f and type(f.IsShown) == "function" and not f:IsShown() then
+            ns.SetGamepadCapture(f, false)
+        end
     end
 end
 
@@ -878,7 +906,7 @@ local function CopyDefaults(dst, src)
     for k, v in pairs(src) do
         if type(v) == "table" then
             dst[k] = CopyDefaults(dst[k], v)
-        elseif dst[k] == nil then
+        elseif dst[k] == nil or type(dst[k]) ~= type(v) or (type(dst[k]) == "number" and dst[k] ~= dst[k]) then
             dst[k] = v
         end
     end
@@ -920,7 +948,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
     if event == "ADDON_LOADED" then
         local loadedName = ...
         if loadedName == addonName then
-            local prevLayout = (type(QuestPadDB) == "table" and QuestPadDB.layoutVersion) or 1
+            local prevLayout = ns.SafeNumber(type(QuestPadDB) == "table" and QuestPadDB.layoutVersion or nil, 1)
             QuestPadDB = CopyDefaults(QuestPadDB, ns.DEFAULT_DB)
             QuestPadCharDB = CopyDefaults(QuestPadCharDB, ns.DEFAULT_CHAR_DB)
             ns.db = QuestPadDB
@@ -936,7 +964,8 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
                 ns.db.layoutVersion = 3
             end
             if prevLayout < 4 then
-                if ns.db.map and math.abs((ns.db.map.fogRevealAlpha or 0.62) - 0.62) < 0.01 then
+                local fogA = ns.db.map and ns.SafeNumber(ns.db.map.fogRevealAlpha, 0.62) or 0.62
+                if ns.db.map and math.abs(fogA - 0.62) < 0.01 then
                     ns.db.map.fogRevealAlpha = 0.40
                 end
                 ns.db.layoutVersion = 4
@@ -966,6 +995,9 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
                 end
             end)
         end
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        if ns.ReleaseAllGamepadCaptureOnCombat then ns.ReleaseAllGamepadCaptureOnCombat() end
+        ns.FireCallback(event, ...)
     elseif event == "PLAYER_REGEN_ENABLED" then
         if ns.FlushPendingGamepadRegs then ns.FlushPendingGamepadRegs() end
         ns.FireCallback(event, ...)
@@ -1039,6 +1071,9 @@ end)
 -- Zero-Taint Movable Blizzard Windows (QuestPad-Owned Titlebar Drag Handles)
 -- Never calls SetScript on any Blizzard frame; strictly out-of-combat + pcall.
 --------------------------------------------------------------------------------
+-- Excludes combat-critical / secure UIPanel frames (GameMenuFrame, SettingsPanel,
+-- SpellBookFrame, PlayerSpellsFrame, PVEFrame, TalentFrame, KeyBindingFrame, MacroFrame)
+-- to avoid UIPanel layout taint during combat.
 local MOVABLE_BLIZZ_SPECS = {
     { "WorldMapFrame",      46, 212, 22 }, -- Leaves top-left icon, purple Dungeon Map btn & close/max uncovered
     { "QuestFrame",         26,  34, 24 },
@@ -1048,16 +1083,11 @@ local MOVABLE_BLIZZ_SPECS = {
     { "TaxiFrame",          26,  34, 24 },
     { "TradeFrame",         26,  34, 24 },
     { "CharacterFrame",     26,  34, 24 },
-    { "SpellBookFrame",     26,  34, 24 },
-    { "PlayerSpellsFrame",  26,  34, 24 },
     { "FriendsFrame",       26,  34, 24 },
-    { "PVEFrame",           26,  34, 24 },
     { "DressUpFrame",       26,  34, 24 },
     { "LootFrame",          22,  32, 22 },
     { "BankFrame",          26,  34, 24 },
     { "CommunitiesFrame",   26,  34, 24 },
-    { "GameMenuFrame",      16,  16, 24 },
-    { "SettingsPanel",      26,  34, 28 },
     { "AddonList",          26,  34, 24 },
     { "HelpFrame",          26,  34, 24 },
     { "QuestLogFrame",      26,  34, 24 },
@@ -1068,15 +1098,12 @@ local MOVABLE_BLIZZ_SPECS = {
     { "CraftFrame",         26,  34, 24 },
     { "ProfessionsFrame",   26,  34, 24 },
     { "InspectFrame",       26,  34, 24 },
-    { "MacroFrame",         26,  34, 24 },
-    { "TalentFrame",        26,  34, 24 },
-    { "PlayerTalentFrame",  26,  34, 24 },
-    { "KeyBindingFrame",    26,  34, 24 },
 }
 
 local blizzDragHandles = {}
 local blizzHandlesByFrame = {}
 local pendingBlizzDragApply = false
+local pendingStopMovingFrames = {}
 
 local function AttachBlizzWindowDragHandle(frameName, leftPad, rightPad, height)
     if ns.InCombat() then
@@ -1085,6 +1112,8 @@ local function AttachBlizzWindowDragHandle(frameName, leftPad, rightPad, height)
     end
     local frame = _G[frameName]
     if type(frame) ~= "table" or ns.IsSecret(frame) or blizzHandlesByFrame[frame] then return end
+    if type(frame.IsForbidden) == "function" and frame:IsForbidden() then return end
+    if type(frame.IsProtected) == "function" and frame:IsProtected() then return end
     if type(frame.StartMoving) ~= "function" or type(frame.HookScript) ~= "function" then return end
 
     local h = CreateFrame("Frame", nil, frame)
@@ -1097,27 +1126,26 @@ local function AttachBlizzWindowDragHandle(frameName, leftPad, rightPad, height)
     h:RegisterForDrag("LeftButton")
 
     local isDragging = false
+    local function FinishDrag()
+        if not isDragging then return end
+        isDragging = false
+        if ns.InCombat() then
+            pendingStopMovingFrames[frame] = true
+        else
+            pendingStopMovingFrames[frame] = nil
+            pcall(frame.StopMovingOrSizing, frame)
+        end
+    end
     h:SetScript("OnDragStart", function()
         if ns.InCombat() or not (ns.db and ns.db.style and ns.db.style.movableBlizzFrames ~= false) then return end
         isDragging = true
+        pendingStopMovingFrames[frame] = nil
         pcall(frame.SetMovable, frame, true)
         pcall(frame.SetClampedToScreen, frame, true)
         pcall(frame.StartMoving, frame)
     end)
-    h:SetScript("OnDragStop", function()
-        if not isDragging then return end
-        isDragging = false
-        if not ns.InCombat() then
-            pcall(frame.StopMovingOrSizing, frame)
-        end
-    end)
-    frame:HookScript("OnHide", function()
-        if not isDragging then return end
-        isDragging = false
-        if not ns.InCombat() then
-            pcall(frame.StopMovingOrSizing, frame)
-        end
-    end)
+    h:SetScript("OnDragStop", FinishDrag)
+    frame:HookScript("OnHide", FinishDrag)
 
     blizzHandlesByFrame[frame] = h
     blizzDragHandles[#blizzDragHandles + 1] = h
@@ -1149,6 +1177,12 @@ ns.RegisterCallback("PLAYER_LOGIN", function()
 end)
 
 ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+    for f in pairs(pendingStopMovingFrames) do
+        pendingStopMovingFrames[f] = nil
+        if f and type(f.StopMovingOrSizing) == "function" then
+            pcall(f.StopMovingOrSizing, f)
+        end
+    end
     if pendingBlizzDragApply then
         ns.ApplyMovableBlizzFrames()
     end
@@ -1290,8 +1324,10 @@ SlashCmdList["QUESTPAD"] = function(msg)
     raw = string.gsub(raw, "^%s+", "")
     raw = string.gsub(raw, "%s+$", "")
     local low = string.lower(raw)
-    local cmd, arg, arg2 = string.match(low, "^(%S+)%s*(%S*)%s*(%S*)$")
+    local cmd, rest = string.match(low, "^(%S+)%s*(.*)$")
     cmd = cmd or ""
+    rest = rest or ""
+    local arg, arg2 = string.match(rest, "^(%S*)%s*(%S*)")
     arg = arg or ""
     arg2 = arg2 or ""
 
@@ -1438,10 +1474,7 @@ SlashCmdList["QUESTPAD"] = function(msg)
             ns.db.map.revealFog and "|cff00ff96ON|r" or "|cffff5555OFF|r",
             math.floor((ns.db.map.fogRevealAlpha or 0.40) * 100 + 0.5)))
     elseif cmd == "dungeon" or cmd == "dungeons" or cmd == "dung" or cmd == "dmap" then
-        local query = arg
-        if arg and arg2 and arg2 ~= "" then
-            query = arg .. " " .. arg2
-        end
+        local query = rest
         if ns.DungeonMap and ns.DungeonMap.Toggle then
             ns.DungeonMap.Toggle(query)
         end
@@ -1508,7 +1541,7 @@ SlashCmdList["QUESTPAD"] = function(msg)
             local xNum = tonumber((tostring(arg or ""):gsub(",", "")))
             local yNum = tonumber((tostring(arg2 or ""):gsub(",", "")))
             if xNum and yNum then
-                local label = string.match(tostring(msg or ""), "^%S+%s+%S+%s+%S+%s+(.+)$")
+                local label = string.match(raw, "^%S+%s+%S+%s+%S+%s+(.+)$")
                 local mapId = nil
                 if WorldMapFrame and WorldMapFrame:IsShown() and type(WorldMapFrame.GetMapID) == "function" then
                     local okM, mid = pcall(WorldMapFrame.GetMapID, WorldMapFrame)
@@ -1552,10 +1585,10 @@ SlashCmdList["QUESTPAD"] = function(msg)
         ns.ApplyAllStyles()
         if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
         ns.Print(string.format("Opacity — Compass: |cff00ff96%d%%|r | Tracker: |cff00ff96%d%%|r | Item: |cff00ff96%d%%|r | Hub: |cff00ff96%d%%|r",
-            math.floor(ns.db.compass.alpha * 100 + 0.5),
-            math.floor(ns.db.tracker.alpha * 100 + 0.5),
-            math.floor(ns.db.itemHelper.alpha * 100 + 0.5),
-            math.floor(ns.db.hub.alpha * 100 + 0.5)))
+            math.floor(ns.SafeNumber(ns.db.compass.alpha, 0.90) * 100 + 0.5),
+            math.floor(ns.SafeNumber(ns.db.tracker.alpha, 0.85) * 100 + 0.5),
+            math.floor(ns.SafeNumber(ns.db.itemHelper.alpha, 0.90) * 100 + 0.5),
+            math.floor(ns.SafeNumber(ns.db.hub.alpha, 0.95) * 100 + 0.5)))
     elseif cmd == "questie" then
         ns.db.coexist.hideQuestieTracker = not ns.db.coexist.hideQuestieTracker
         if ns.QuestData and ns.QuestData.ApplyTrackerCoexistence then

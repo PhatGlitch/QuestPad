@@ -21,8 +21,8 @@ local lastRadarScan = 0
 local lastRadarZoneId = nil
 
 -- Lazy per-area index of Questie quest IDs so Nearby Radar never hitches
-local areaQuestIndex = {}
-local areaIndexBuiltFor = {}
+local starterAreaIndexBuilt = false
+local starterAreaIndex = {} -- [areaId] = { qid1, qid2, ... }
 local titleToQuestIds = nil
 
 local function DecodeLuaTableString(val)
@@ -45,6 +45,8 @@ local function BuildStandaloneLibQuestieDBAdapter()
     end
 
     local qCache, nCache, iCache, oCache = {}, {}, {}, {}
+    local qCacheCount = 0
+    local QCACHE_MAX = 2500
 
     local adapterDB = {
         QuestPointers = LibQuestieDB.Quest.GetAllIds(true),
@@ -86,6 +88,9 @@ local function BuildStandaloneLibQuestieDBAdapter()
             if okF and type(f) == "string" and not ns.IsSecret(f) and (f == "Alliance" or f == "Horde") then
                 cachedFaction = f
                 cachedFactionChar = (f == "Horde") and "H" or "A"
+                -- Clear any pre-login NPC/Item friendliness caches built before player faction was known
+                nCache = {}
+                iCache = {}
             end
         end
         if not cachedRaceMask and type(UnitRace) == "function" then
@@ -578,13 +583,13 @@ local function BuildStandaloneLibQuestieDBAdapter()
     end
 
     function adapterDB.GetQuest(questId)
-        if not questId then return nil end
+        if type(questId) ~= "number" or questId <= 0 or questId > 1000000 then return nil end
         if qCache[questId] ~= nil then
             return qCache[questId] or nil
         end
         local name = LibQuestieDB.Quest.Get(questId, "name")
         if not name then
-            qCache[questId] = false
+            -- Do not permanently cache negative lookups (prevents memory DoS from arbitrary IDs)
             return nil
         end
         local startedBy = LibQuestieDB.Quest.Get(questId, "startedBy") or {}
@@ -659,6 +664,11 @@ local function BuildStandaloneLibQuestieDBAdapter()
             ObjectiveData = objData,
             Objectives = {},
         }
+        if qCacheCount >= QCACHE_MAX then
+            qCache = {}
+            qCacheCount = 0
+        end
+        qCacheCount = qCacheCount + 1
         qCache[questId] = q
         return q
     end
@@ -670,7 +680,8 @@ local function BuildStandaloneLibQuestieDBAdapter()
         if not name then nCache[npcId] = false; return nil end
         local ft = LibQuestieDB.Npc.Get(npcId, "friendlyToFaction")
         local _, curFactionChar = GetPlayerIdentity()
-        local friendly = (not ft) or ft == "AH" or ft == curFactionChar
+        -- In LibQuestieDB, friendlyToFaction is "A", "H", "AH", or nil when hostile to both factions
+        local friendly = (ft == "AH" or ft == curFactionChar)
         local npc = {
             id = npcId,
             name = name,
@@ -723,7 +734,7 @@ local function BuildStandaloneLibQuestieDBAdapter()
             local _, curFactionChar = GetPlayerIdentity()
             for _, id in pairs(vendors) do
                 local ft = LibQuestieDB.Npc.Get(id, "friendlyToFaction")
-                if (not ft) or ft == "AH" or ft == curFactionChar then
+                if ft == "AH" or ft == curFactionChar then
                     table.insert(sources, { Id = id, Type = "monster", Vendor = true })
                 end
             end
@@ -900,8 +911,8 @@ local function HookQuestieReady()
         pcall(Questie.API.RegisterOnReady, function()
             questieReady = true
             BindQuestieModules()
-            areaQuestIndex = {}
-            areaIndexBuiltFor = {}
+            starterAreaIndexBuilt = false
+            starterAreaIndex = {}
             titleToQuestIds = nil
             QuestData.InvalidateCaches()
             QuestData.ApplyTrackerCoexistence()
@@ -989,7 +1000,7 @@ function QuestData.ComputeVector(playerPos, targetUiMapId, tx, ty)
         if okW and tCont and not ns.IsSecret(tCont) and tWorld and not ns.IsSecret(tWorld) then
             if tCont == playerPos.continentId then
                 local wx, wy = tWorld.x, tWorld.y
-                if type(wx) == "number" and type(wy) == "number" then
+                if type(wx) == "number" and type(wy) == "number" and not ns.IsSecret(wx) and not ns.IsSecret(wy) then
                     -- WoW world space: +X is North, +Y is West
                     local dNorth = wx - playerPos.worldX
                     local dWest = wy - playerPos.worldY
@@ -1008,7 +1019,8 @@ function QuestData.ComputeVector(playerPos, targetUiMapId, tx, ty)
         local mapW, mapH = 2500, 1667
         if C_Map and type(C_Map.GetMapWorldSize) == "function" then
             local okS, w, h = pcall(C_Map.GetMapWorldSize, targetUiMapId)
-            if okS and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then
+            if okS and type(w) == "number" and type(h) == "number"
+                and not ns.IsSecret(w) and not ns.IsSecret(h) and w > 0 and h > 0 then
                 mapW, mapH = w, h
             end
         end
@@ -1246,7 +1258,7 @@ local function ResolveQuestTarget(questId, isComplete, objectives, playerPos)
             if okL and type(mapQuests) == "table" then
                 for i = 1, #mapQuests do
                     local mq = mapQuests[i]
-                    if mq and not ns.IsSecret(mq) and mq.questID == questId
+                    if mq and not ns.IsSecret(mq) and not ns.IsSecret(mq.questID) and mq.questID == questId
                         and type(mq.x) == "number" and type(mq.y) == "number"
                         and not ns.IsSecret(mq.x) and not ns.IsSecret(mq.y)
                         and (mq.x > 0 or mq.y > 0) then
@@ -1264,8 +1276,9 @@ local function ResolveQuestTarget(questId, isComplete, objectives, playerPos)
         end
         if not wpMap and type(C_QuestLog.GetNextWaypoint) == "function" then
             local okW, mId, x, y = pcall(C_QuestLog.GetNextWaypoint, questId)
-            if okW and type(mId) == "number" and mId > 0 and type(x) == "number" and type(y) == "number"
-                and not ns.IsSecret(mId) and not ns.IsSecret(x) and not ns.IsSecret(y) and (x > 0 or y > 0) then
+            if okW and type(mId) == "number" and not ns.IsSecret(mId) and mId > 0
+                and type(x) == "number" and not ns.IsSecret(x)
+                and type(y) == "number" and not ns.IsSecret(y) and (x > 0 or y > 0) then
                 wpMap, wpX, wpY = mId, x, y
             end
         end
@@ -1796,7 +1809,9 @@ function QuestData.EstimateMobKillXP(mobLevel, isElite)
                     local okP, mPos = pcall(C_Map.GetPlayerMapPosition, myPos.uiMapId, unit)
                     if okP and mPos and not ns.IsSecret(mPos) then
                         local mx, my = mPos:GetXY()
-                        if type(mx) == "number" and type(my) == "number" and (mx > 0 or my > 0) then
+                        if type(mx) == "number" and not ns.IsSecret(mx)
+                            and type(my) == "number" and not ns.IsSecret(my)
+                            and (mx > 0 or my > 0) then
                             local dist = QuestData.ComputeVector(myPos, myPos.uiMapId, mx, my)
                             if dist and dist <= 105 then
                                 nearby = true
@@ -3504,9 +3519,10 @@ function QuestData.GetQuestVisuals(questId, isComplete, kindHint)
             if type(srcs) == "table" then
                 for s = 1, #srcs do
                     local src = srcs[s]
-                    if src and src.type == "monster" and type(src.id) == "number" then
-                        local roleStr = src.isVendor and "VENDOR" or "DROPS ITEM"
-                        local col = src.isVendor and { 0.0, 1.0, 0.59 } or { 0.31, 0.82, 1.0 }
+                    if src and (src.type == "monster" or src.type == "vendor") and type(src.id) == "number" then
+                        local isVend = (src.isVendor or src.type == "vendor") and true or false
+                        local roleStr = isVend and "VENDOR" or "DROPS ITEM"
+                        local col = isVend and { 0.0, 1.0, 0.59 } or { 0.31, 0.82, 1.0 }
                         dropMob = BuildNpcVisualEntry(src.id, roleStr, col)
                         if dropMob then break end
                     end
@@ -3755,7 +3771,11 @@ function QuestData.SetCustomMapPin(uiMapId, x, y, label, fromBlizzEvent)
             local okC, child = pcall(C_Map.GetMapInfoAtPosition, uiMapId, nx, ny)
             if okC and child and child.mapID and child.mapID ~= uiMapId then
                 local okR, a1, a2, b1, b2 = pcall(C_Map.GetMapRectOnMap, child.mapID, uiMapId)
-                if okR and type(a1) == "number" and (a2 > a1) and (b2 > b1) then
+                if okR and type(a1) == "number" and not ns.IsSecret(a1)
+                    and type(a2) == "number" and not ns.IsSecret(a2)
+                    and type(b1) == "number" and not ns.IsSecret(b1)
+                    and type(b2) == "number" and not ns.IsSecret(b2)
+                    and (a2 > a1) and (b2 > b1) then
                     uiMapId = child.mapID
                     nx = ns.Clamp((nx - a1) / (a2 - a1), 0.005, 0.995)
                     ny = ns.Clamp((ny - b1) / (b2 - b1), 0.005, 0.995)
@@ -4282,9 +4302,6 @@ end
 --------------------------------------------------------------------------------
 -- Nearby Radar Scanner (Tab 2: '!' Pickups, Active Objectives, '?' Turn-Ins)
 --------------------------------------------------------------------------------
-local starterAreaIndexBuilt = false
-local starterAreaIndex = {} -- [areaId] = { qid1, qid2, ... }
-
 local function EnsureStarterAreaIndex()
     if starterAreaIndexBuilt then
         return starterAreaIndex
@@ -4614,9 +4631,26 @@ function QuestData.ShareQuest(questId)
             return false
         end
     end
+    if C_QuestLog and type(C_QuestLog.IsOnQuest) == "function" then
+        local okOn, onQ = pcall(C_QuestLog.IsOnQuest, questId)
+        if not okOn or not ns.SafeBool(onQ, false) then
+            return false
+        end
+    end
     if C_QuestLog and type(C_QuestLog.SetSelectedQuest) == "function" and type(QuestLogPushQuest) == "function" then
-        pcall(C_QuestLog.SetSelectedQuest, questId)
+        local prevSel = (type(C_QuestLog.GetSelectedQuest) == "function") and select(2, pcall(C_QuestLog.GetSelectedQuest)) or nil
+        local okSel = pcall(C_QuestLog.SetSelectedQuest, questId)
+        if not okSel then return false end
+        if type(C_QuestLog.GetSelectedQuest) == "function" then
+            local okCur, curSel = pcall(C_QuestLog.GetSelectedQuest)
+            if not okCur or ns.SafeNumber(curSel, 0) ~= questId then
+                return false
+            end
+        end
         pcall(QuestLogPushQuest)
+        if type(prevSel) == "number" and not ns.IsSecret(prevSel) and prevSel > 0 and prevSel ~= questId then
+            pcall(C_QuestLog.SetSelectedQuest, prevSel)
+        end
         ns.Print("Shared quest with your group.")
         return true
     end
@@ -4624,17 +4658,39 @@ function QuestData.ShareQuest(questId)
 end
 
 function QuestData.AbandonQuest(questId)
-    if not questId then return false end
+    if type(questId) ~= "number" or questId <= 0 then return false end
     if ns.InCombat() then
         ns.Print("|cffff5555Leave combat before abandoning a quest.|r")
         return false
+    end
+    if C_QuestLog and type(C_QuestLog.IsOnQuest) == "function" then
+        local okOn, onQ = pcall(C_QuestLog.IsOnQuest, questId)
+        if not okOn or not ns.SafeBool(onQ, false) then
+            return false
+        end
+    elseif C_QuestLog and type(C_QuestLog.GetLogIndexForQuestID) == "function" then
+        local okIdx, logIdx = pcall(C_QuestLog.GetLogIndexForQuestID, questId)
+        if not okIdx or ns.SafeNumber(logIdx, 0) <= 0 then
+            return false
+        end
     end
     if C_QuestLog and type(C_QuestLog.SetSelectedQuest) == "function"
         and type(C_QuestLog.SetAbandonQuest) == "function"
         and type(C_QuestLog.AbandonQuest) == "function" then
         local q = QuestData.GetQuestById(questId)
         local title = (q and q.title) or ("Quest #" .. tostring(questId))
-        pcall(C_QuestLog.SetSelectedQuest, questId)
+        local prevSel = (type(C_QuestLog.GetSelectedQuest) == "function") and select(2, pcall(C_QuestLog.GetSelectedQuest)) or nil
+        local okSel = pcall(C_QuestLog.SetSelectedQuest, questId)
+        if not okSel then return false end
+        if type(C_QuestLog.GetSelectedQuest) == "function" then
+            local okCur, curSel = pcall(C_QuestLog.GetSelectedQuest)
+            if not okCur or ns.SafeNumber(curSel, 0) ~= questId then
+                if type(prevSel) == "number" and not ns.IsSecret(prevSel) and prevSel > 0 then
+                    pcall(C_QuestLog.SetSelectedQuest, prevSel)
+                end
+                return false
+            end
+        end
         pcall(C_QuestLog.SetAbandonQuest)
         pcall(C_QuestLog.AbandonQuest)
         if ns.charDb and ns.charDb.pinnedQuestId == questId then

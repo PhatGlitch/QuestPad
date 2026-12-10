@@ -141,10 +141,11 @@ local function ScanStats(itemLink)
     if not itemLink or ns.IsSecret(itemLink) then return stats end
     if C_TooltipInfo and type(C_TooltipInfo.GetHyperlink) == "function" then
         local ok, data = pcall(C_TooltipInfo.GetHyperlink, itemLink)
-        if ok and data and type(data.lines) == "table" then
+        if ok and type(data) == "table" and not ns.IsSecret(data)
+            and type(data.lines) == "table" and not ns.IsSecret(data.lines) then
             for i = 1, #data.lines do
                 local line = data.lines[i]
-                if line then
+                if type(line) == "table" and not ns.IsSecret(line) then
                     if line.leftText then ParseTooltipLine(line.leftText, stats) end
                     if line.rightText then ParseTooltipLine(line.rightText, stats) end
                 end
@@ -181,7 +182,7 @@ local function ScoreItemLink(itemLink, tankMode)
         local weights = GetTankWeights()
         local stats = ScanStats(itemLink)
         for k, v in pairs(stats) do
-            score = score + v * (weights[k] or 0)
+            score = score + ns.SafeNumber(v, 0) * ns.SafeNumber(weights[k], 0)
         end
         if itemType == "Armor" and (itemSubType == "Cloth" or itemSubType == "Leather") then
             score = score * 0.40
@@ -327,23 +328,28 @@ local function EnsureRewardUI()
 
         -- 1-Tap Controller Support: Square / X (PAD3) picks & completes the recommended reward!
         -- All other buttons propagate cleanly to Blizzard's QuestFrame!
-        bar:SetScript("OnGamePadButtonDown", function(self, button)
+        ns.AttachGamepadButtonHandler(bar, function(self, button)
             if ns.InCombat() then return end
             if not self:IsShown() or not currentRec or not currentRec.index then
                 ns.SetGamepadCapture(self, false)
-                if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+                if self.SetPropagateKeyboardInput and not ns.InCombat() then
+                    pcall(self.SetPropagateKeyboardInput, self, true)
+                end
                 return
             end
             if button == "PAD3" and type(GetQuestReward) == "function" then
-                if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, false) end
+                if self.SetPropagateKeyboardInput and not ns.InCombat() then
+                    pcall(self.SetPropagateKeyboardInput, self, false)
+                end
                 ns.PlayClickSound(true)
                 pcall(GetQuestReward, currentRec.index)
                 HideRewardHelpers()
             else
-                if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+                if self.SetPropagateKeyboardInput and not ns.InCombat() then
+                    pcall(self.SetPropagateKeyboardInput, self, true)
+                end
             end
         end)
-        ns.RegisterGamepadCaptureFrame(bar)
         bar:SetScript("OnHide", function()
             SetRewardGamepadCapture(false)
         end)
@@ -391,7 +397,14 @@ local function EnsureRewardUI()
     end
 end
 
-local function ShowRewardHighlight()
+local rewardSessionSeq = 0
+
+local function ShowRewardHighlight(expectedSeq)
+    if expectedSeq and expectedSeq ~= rewardSessionSeq then return end
+    if QuestFrameRewardPanel and type(QuestFrameRewardPanel.IsShown) == "function" and not QuestFrameRewardPanel:IsShown() then
+        HideRewardHelpers()
+        return
+    end
     if not (ns.db and ns.db.autoQuest and ns.db.autoQuest.smartRewards) then
         HideRewardHelpers()
         return
@@ -515,6 +528,7 @@ ns.RegisterEvent("QUEST_GREETING", function()
 end)
 
 ns.RegisterEvent("QUEST_DETAIL", function()
+    rewardSessionSeq = rewardSessionSeq + 1
     HideRewardHelpers()
     if not (ns.db and ns.db.autoQuest and ns.db.autoQuest.autoAccept) or IsPausedByModifier() then return end
     if type(AcceptQuest) == "function" then
@@ -523,6 +537,7 @@ ns.RegisterEvent("QUEST_DETAIL", function()
 end)
 
 ns.RegisterEvent("QUEST_PROGRESS", function()
+    rewardSessionSeq = rewardSessionSeq + 1
     HideRewardHelpers()
     if not (ns.db and ns.db.autoQuest and ns.db.autoQuest.autoTurnIn) or IsPausedByModifier() then return end
     if type(IsQuestCompletable) == "function" and IsQuestCompletable() and type(CompleteQuest) == "function" then
@@ -531,15 +546,17 @@ ns.RegisterEvent("QUEST_PROGRESS", function()
 end)
 
 ns.RegisterEvent("QUEST_COMPLETE", function()
+    rewardSessionSeq = rewardSessionSeq + 1
+    local mySeq = rewardSessionSeq
     local numChoices = (type(GetNumQuestChoices) == "function") and ns.SafeNumber(GetNumQuestChoices(), 0) or 0
 
     if numChoices > 1 then
         -- Always pause for player selection & show Smart Reward Highlight!
         if C_Timer and type(C_Timer.After) == "function" then
-            C_Timer.After(0.08, ShowRewardHighlight)
-            C_Timer.After(0.45, ShowRewardHighlight) -- Retry once item cache populates
+            C_Timer.After(0.08, function() ShowRewardHighlight(mySeq) end)
+            C_Timer.After(0.45, function() ShowRewardHighlight(mySeq) end) -- Retry once item cache populates
         else
-            ShowRewardHighlight()
+            ShowRewardHighlight(mySeq)
         end
         return
     end
@@ -555,7 +572,10 @@ ns.RegisterEvent("QUEST_COMPLETE", function()
     end
 end)
 
-ns.RegisterEvent("QUEST_FINISHED", HideRewardHelpers)
+ns.RegisterEvent("QUEST_FINISHED", function()
+    rewardSessionSeq = rewardSessionSeq + 1
+    HideRewardHelpers()
+end)
 ns.RegisterCallback("PLAYER_REGEN_DISABLED", function()
     SetRewardGamepadCapture(false)
 end)

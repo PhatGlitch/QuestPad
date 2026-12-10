@@ -15,7 +15,10 @@ local cdFrame = nil
 
 local activeItem = nil -- { itemId, name, icon, questTitle }
 local pendingSecureUpdate = false
-local lastMacroItemId = nil
+local pendingInit = false
+local pendingDragStop = false
+local LAST_MACRO_UNSET = {}
+local lastMacroItemId = LAST_MACRO_UNSET
 local cachedMacroBindLabel = nil
 local cachedMacroOnBar = false
 
@@ -161,12 +164,14 @@ local function ResolveMacroBinding()
         return nil, false
     end
 
+    local fallbackOnBar = false
+
     -- 1) Check Blizzard's Forever 16001 Gamepad Action Bars first when Gamepad UI is active
     local gpRoot = _G["GamepadMainActionBarFrame"]
     if gpRoot then
         local lbl, onBar = ScanButtonTreeForMacro(gpRoot, macroIdx, 0)
         if lbl then return lbl, true end
-        if onBar then cachedMacroOnBar = true end
+        if onBar then fallbackOnBar = true end
     end
 
     -- 2) Check visible standard Blizzard action bar button frames directly (respects current Warrior stance / page!)
@@ -180,7 +185,6 @@ local function ResolveMacroBinding()
         "MultiBar6Button",
         "MultiBar7Button",
     }
-    local fallbackOnBar = false
     for p = 1, #barPrefixes do
         local pref = barPrefixes[p]
         for i = 1, 12 do
@@ -457,8 +461,8 @@ end
 --------------------------------------------------------------------------------
 -- Synced Blizzard Macro (QPAD_ITEM) for 1-Button Controller Execution
 --------------------------------------------------------------------------------
-local function SyncItemMacro(itemId)
-    if not (ns.db and ns.db.itemHelper and ns.db.itemHelper.syncMacro) then return end
+local function SyncItemMacro(itemId, forceCreate)
+    if not forceCreate and not (ns.db and ns.db.itemHelper and ns.db.itemHelper.syncMacro) then return end
     if ns.InCombat() then
         pendingSecureUpdate = true
         return
@@ -466,12 +470,12 @@ local function SyncItemMacro(itemId)
     if not (type(GetMacroIndexByName) == "function" and type(EditMacro) == "function" and type(CreateMacro) == "function") then
         return
     end
-    if itemId == lastMacroItemId then
+    local idx = GetMacroIndexByName(MACRO_NAME)
+    if not forceCreate and idx and idx > 0 and itemId == lastMacroItemId then
         return
     end
 
     local body = itemId and ("#showtooltip\n/use item:" .. tostring(itemId)) or "#showtooltip\n/qpad"
-    local idx = GetMacroIndexByName(MACRO_NAME)
     if idx and idx > 0 then
         pcall(EditMacro, idx, MACRO_NAME, "INV_MISC_QUESTIONMARK", body)
         lastMacroItemId = itemId
@@ -491,7 +495,7 @@ function QuestItemHelper.GrabMacro()
         ns.Print("|cffff5555Leave combat before grabbing the quest item macro.|r")
         return
     end
-    SyncItemMacro(activeItem and activeItem.itemId or nil)
+    SyncItemMacro(activeItem and activeItem.itemId or nil, true)
     if type(GetMacroIndexByName) == "function" and type(PickupMacro) == "function" then
         local idx = GetMacroIndexByName(MACRO_NAME)
         if idx and idx > 0 then
@@ -760,9 +764,11 @@ local function CreateItemHelperFrame()
     end)
     f:SetScript("OnDragStop", function(self)
         if ns.InCombat() then
+            pendingDragStop = true
             pendingSecureUpdate = true
             return
         end
+        pendingDragStop = false
         self:StopMovingOrSizing()
         local pt, _, _, x, y = self:GetPoint()
         if ns.db and ns.db.itemHelper then
@@ -894,9 +900,10 @@ function QuestItemHelper.ApplySettings()
     ns.ApplyBackdropStyle(frame, ns.BACKDROP_CLASSIC_CARD, 0.05, 0.06, 0.09, bgA, 1.0, 0.83, 0.28, 0.85)
     frame:SetAlpha(a)
     if not ns.InCombat() then
+        local pt = ns.SafePoint(cfg.point, "TOPRIGHT")
         frame:SetScale(ns.ClampScale(cfg.scale))
         frame:ClearAllPoints()
-        frame:SetPoint(cfg.point or "TOPRIGHT", UIParent, cfg.point or "TOPRIGHT", cfg.x or -294, cfg.y or -304)
+        frame:SetPoint(pt, UIParent, pt, ns.SafeNumber(cfg.x, -294), ns.SafeNumber(cfg.y, -304))
     else
         pendingSecureUpdate = true
     end
@@ -904,6 +911,11 @@ function QuestItemHelper.ApplySettings()
 end
 
 ns.RegisterCallback("PLAYER_LOGIN", function()
+    if ns.InCombat() then
+        pendingInit = true
+        pendingSecureUpdate = true
+        return
+    end
     CreateItemHelperFrame()
     QuestItemHelper.ApplySettings()
 end)
@@ -917,6 +929,14 @@ ns.RegisterCallback("PLAYER_REGEN_DISABLED", function()
 end)
 
 ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+    if pendingInit then
+        pendingInit = false
+        CreateItemHelperFrame()
+    end
+    if pendingDragStop and frame then
+        pendingDragStop = false
+        pcall(frame.StopMovingOrSizing, frame)
+    end
     if frame and ns.db and ns.db.itemHelper then
         frame:SetAlpha(ns.ClampAlpha(ns.db.itemHelper.alpha, 0.25))
     end

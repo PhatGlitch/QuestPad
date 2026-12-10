@@ -266,7 +266,7 @@ local function AddMobKillXPLines(tooltip, unit)
 end
 
 local function OnUnitTooltip(tooltip, data)
-    if not tooltip or tooltip:IsForbidden() then return end
+    if not tooltip or (type(tooltip.IsForbidden) == "function" and tooltip:IsForbidden()) then return end
 
     local unit = nil
     if type(tooltip.GetUnit) == "function" then
@@ -332,8 +332,7 @@ local function OnUnitTooltip(tooltip, data)
                 elseif type(e.dropRate) == "number" then
                     rateStr = " (" .. ns.QuestData.FormatDropRate(e.dropRate) .. " drop)"
                 end
-                local checkNeedle = (type(e.dropRate) == "number") and ns.QuestData.FormatDropRate(e.dropRate, true) or e.text
-                if not TooltipAlreadyHas(tooltip, checkNeedle) then
+                if not TooltipAlreadyHas(tooltip, e.text) then
                     tooltip:AddLine("  |cffffffff- " .. e.text .. "|r" .. rateStr, 0.92, 0.95, 1.0)
                     addedHeader = true
                 end
@@ -409,7 +408,7 @@ end
 -- 2) Live Item Tooltip Enhancer — Drop Rates, Best Mobs & Quest Links!
 --------------------------------------------------------------------------------
 local function OnItemTooltip(tooltip, data)
-    if not tooltip or tooltip:IsForbidden() then return end
+    if not tooltip or (type(tooltip.IsForbidden) == "function" and tooltip:IsForbidden()) then return end
     if not (ns.QuestData and ns.QuestData.IsQuestieReady()) then return end
 
     local itemId = nil

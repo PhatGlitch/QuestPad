@@ -178,9 +178,9 @@ local function ResolveObjectiveEntityName(questId, objIdx, objType, objId)
         if (objType == "i" or objType == "item") and objId then
             local ok, it = pcall(QuestieDB.GetItem, QuestieDB, objId)
             if ok and it and type(it.name) == "string" and it.name ~= "" then return it.name end
-            if C_Item and type(C_Item.GetItemInfo) == "function" then
-                local n = select(1, C_Item.GetItemInfo(objId))
-                if type(n) == "string" and not ns.IsSecret(n) and n ~= "" then return n end
+            if type(objId) == "number" and objId > 0 and C_Item and type(C_Item.GetItemInfo) == "function" then
+                local okI, n = pcall(C_Item.GetItemInfo, objId)
+                if okI and type(n) == "string" and not ns.IsSecret(n) and n ~= "" then return n end
             end
         elseif (objType == "m" or objType == "monster") and objId then
             local ok, npc = pcall(QuestieDB.GetNPC, QuestieDB, objId)
@@ -461,9 +461,6 @@ local function ProcessUnitTooltipData(data)
     local lineTypes = Enum and Enum.TooltipDataLineType
     if not lineTypes then return false end
 
-    if TooltipUtil and type(TooltipUtil.SurfaceArgs) == "function" then
-        pcall(TooltipUtil.SurfaceArgs, data)
-    end
     local lines = data.lines
     if not IsPublicTable(lines) then return false end
 
@@ -475,9 +472,6 @@ local function ProcessUnitTooltipData(data)
     for i = 1, #lines do
         local line = lines[i]
         if IsPublicTable(line) then
-            if TooltipUtil and type(TooltipUtil.SurfaceArgs) == "function" then
-                pcall(TooltipUtil.SurfaceArgs, line)
-            end
             local lt = line.type
             if not ns.IsSecret(lt) then
                 if lt == lineTypes.QuestTitle then
@@ -581,9 +575,22 @@ local function ScanNearbyUnitsForPartyQuests()
     end
 end
 
+local pendingTooltipRefresh = false
 local function OnUnitTooltip(tooltip, data)
+    if ns.InCombat() then return end
+    if not tooltip or (type(tooltip.IsForbidden) == "function" and tooltip:IsForbidden()) then return end
     if ProcessUnitTooltipData(data) then
-        PartyQuests.Refresh()
+        if C_Timer and type(C_Timer.After) == "function" then
+            if not pendingTooltipRefresh then
+                pendingTooltipRefresh = true
+                C_Timer.After(0, function()
+                    pendingTooltipRefresh = false
+                    PartyQuests.Refresh()
+                end)
+            end
+        else
+            PartyQuests.Refresh()
+        end
     end
 end
 
@@ -608,20 +615,39 @@ local function GetPartyAddonChannel()
     return "PARTY"
 end
 
+local lastQRecvAt = {}
+local pendingSyncRefresh = false
+
+local function NormalizeUnitSyncKey(unit)
+    local full = (type(GetUnitName) == "function") and ns.SafeString(GetUnitName(unit, true), "") or ""
+    if full ~= "" then
+        return string.gsub(full, "%s*%(%*%)$", "")
+    end
+    local disp = GetPartyDisplayName(unit)
+    return string.gsub(disp, "%s*%(%*%)$", "")
+end
+
 local function IsSenderInParty(sender)
     sender = ns.SafeString(sender, "")
     if sender == "" then return false, "" end
     local shortSender = StripRealm(sender)
-    if shortSender == "" or shortSender == StripRealm(UnitName("player")) then
+    if shortSender == "" then return false, "" end
+
+    local selfShort = StripRealm(ns.SafeString(UnitName and UnitName("player"), ""))
+    local selfFull = NormalizeUnitSyncKey("player")
+    if (selfFull ~= "" and sender == selfFull) or (sender == shortSender and shortSender == selfShort) then
         return false, ""
     end
+
     for i = 1, 4 do
         local unit = "party" .. i
         if UnitExists(unit) then
-            local disp = GetPartyDisplayName(unit)
-            local full = (type(GetUnitName) == "function") and ns.SafeString(GetUnitName(unit, true), "") or disp
-            if (full ~= "" and full == sender) or (disp ~= "" and (disp == sender or StripRealm(disp) == shortSender)) then
-                return true, shortSender
+            local key = NormalizeUnitSyncKey(unit)
+            local disp = string.gsub(GetPartyDisplayName(unit), "%s*%(%*%)$", "")
+            if (key ~= "" and key == sender)
+                or (disp ~= "" and disp == sender)
+                or (sender == shortSender and disp ~= "" and StripRealm(disp) == shortSender) then
+                return true, (key ~= "" and key or shortSender)
             end
         end
     end
@@ -663,8 +689,8 @@ local function HandleAddonMessage(prefix, msg, channel, sender)
     if type(IsInGroup) ~= "function" or not IsInGroup() then return end
     if type(IsInRaid) == "function" and IsInRaid() then return end
 
-    local inParty, shortSender = IsSenderInParty(sender)
-    if not inParty then return end
+    local inParty, senderKey = IsSenderInParty(sender)
+    if not inParty or senderKey == "" then return end
 
     msg = ns.SafeString(msg, "")
     if msg == "" or #msg > 255 then return end
@@ -676,24 +702,48 @@ local function HandleAddonMessage(prefix, msg, channel, sender)
     end
 
     if string.sub(msg, 1, 2) == "Q|" then
+        local now = GetTime and GetTime() or 0
+        if (now - (lastQRecvAt[senderKey] or 0)) < 1.5 then
+            return
+        end
+        lastQRecvAt[senderKey] = now
+
+        local qdb = ns.QuestData and ns.QuestData.GetDB and ns.QuestData.GetDB() or nil
+        local qPtrs = qdb and type(qdb.QuestPointers) == "table" and qdb.QuestPointers or nil
         local body = string.sub(msg, 3)
         local map = {}
         local count = 0
         for qidStr, doneStr, totStr, compStr in string.gmatch(body, "(%d+):(%d+):(%d+):(%d+)") do
-            local qid = tonumber(qidStr)
-            if qid and qid > 0 then
-                count = count + 1
-                if count > 40 then break end
-                map[qid] = {
-                    questId = qid,
-                    done = tonumber(doneStr) or 0,
-                    total = tonumber(totStr) or 0,
-                    isComplete = (compStr == "1"),
-                }
+            local qid = (#qidStr <= 7) and tonumber(qidStr) or nil
+            if qid and qid > 0 and qid <= 1000000 then
+                local knownInDB = (not qPtrs) or (qPtrs[qid] ~= nil)
+                    or (C_QuestLog and type(C_QuestLog.IsOnQuest) == "function" and ns.SafeBool(select(2, pcall(C_QuestLog.IsOnQuest, qid)), false))
+                if knownInDB then
+                    count = count + 1
+                    if count > 40 then break end
+                    local doneN = (#doneStr <= 5) and tonumber(doneStr) or 0
+                    local totN = (#totStr <= 5) and tonumber(totStr) or 0
+                    map[qid] = {
+                        questId = qid,
+                        done = ns.Clamp(math.floor(doneN or 0), 0, 9999),
+                        total = ns.Clamp(math.floor(totN or 0), 0, 9999),
+                        isComplete = (compStr == "1"),
+                    }
+                end
             end
         end
-        syncedByPlayer[shortSender] = map
-        PartyQuests.Refresh()
+        syncedByPlayer[senderKey] = map
+        if C_Timer and type(C_Timer.After) == "function" then
+            if not pendingSyncRefresh then
+                pendingSyncRefresh = true
+                C_Timer.After(0.15, function()
+                    pendingSyncRefresh = false
+                    PartyQuests.Refresh()
+                end)
+            end
+        else
+            PartyQuests.Refresh()
+        end
     end
 end
 
@@ -720,8 +770,9 @@ local function BuildPartyQuestSnapshot()
             if displayName ~= "" then
                 local uGuid = UnitGUID(unit)
                 local memberKey = (uGuid and not ns.IsSecret(uGuid)) and uGuid or ("name:" .. displayName)
+                local syncKey = NormalizeUnitSyncKey(unit)
                 local short = StripRealm(displayName)
-                local online = (type(UnitIsConnected) ~= "function") or UnitIsConnected(unit)
+                local online = (type(UnitIsConnected) ~= "function") or ns.SafeBool(UnitIsConnected(unit), true)
                 local lv = ns.SafeNumber(UnitLevel(unit), 0)
                 local classHex = GetClassColorHex(unit)
                 local questMap = {}
@@ -797,7 +848,7 @@ local function BuildPartyQuestSnapshot()
                 end
 
                 -- Source 3: QuestPad Addon Sync
-                local qpMap = syncedByPlayer[short] or syncedByPlayer[displayName]
+                local qpMap = (syncKey ~= "" and syncedByPlayer[syncKey]) or syncedByPlayer[short] or syncedByPlayer[displayName]
                 if type(qpMap) == "table" then
                     for qid, info in pairs(qpMap) do
                         if not questMap[qid] then
@@ -820,7 +871,7 @@ local function BuildPartyQuestSnapshot()
                         local mq = myQuests[k]
                         if not questMap[mq.questId] then
                             local okOn, onQuest = pcall(C_QuestLog.IsUnitOnQuest, unit, mq.questId)
-                            if okOn and onQuest and not ns.IsSecret(onQuest) then
+                            if okOn and not ns.IsSecret(onQuest) and onQuest == true then
                                 local fallbackLines = {}
                                 if type(mq.objectives) == "table" then
                                     for oIdx = 1, math.min(2, #mq.objectives) do
@@ -985,12 +1036,16 @@ function PartyQuests.PinQuestEntry(q, memberName)
         return true
     elseif memberName and C_Map and type(C_Map.GetBestMapForUnit) == "function" and type(C_Map.GetPlayerMapPosition) == "function" then
         local memberUnit = nil
-        local wantLow = string.lower(tostring(memberName))
+        local wantClean = string.lower(StripRealm(string.gsub(tostring(memberName), "%s*%(%*%)$", "")))
+        local wantFull = string.lower(string.gsub(tostring(memberName), "%s*%(%*%)$", ""))
         for i = 1, 4 do
             local u = "party" .. i
-            if type(UnitExists) == "function" and UnitExists(u) and type(UnitName) == "function" then
-                local okN, un = pcall(UnitName, u)
-                if okN and un and string.lower(ns.SafeString(un, "")) == wantLow then
+            if type(UnitExists) == "function" and UnitExists(u) then
+                local disp = string.lower(string.gsub(GetPartyDisplayName(u), "%s*%(%*%)$", ""))
+                local syncK = string.lower(NormalizeUnitSyncKey(u))
+                local shortU = string.lower(StripRealm(disp))
+                if (wantFull ~= "" and (disp == wantFull or syncK == wantFull))
+                    or (wantClean ~= "" and shortU == wantClean) then
                     memberUnit = u
                     break
                 end
@@ -1100,7 +1155,8 @@ local function CreateRow(parent)
 
         -- Party-only quest: toggle off if already pinned
         local curWp = ns.QuestData.GetPinnedWaypoint()
-        if curWp and curWp.isParty and ((q.questId and curWp.questId == q.questId) or (curWp.title and string.find(curWp.title, q.title or "", 1, true))) then
+        local hasTitleMatch = (type(q.title) == "string" and q.title ~= "" and type(curWp and curWp.title) == "string" and string.find(curWp.title, q.title, 1, true))
+        if curWp and curWp.isParty and ((q.questId and curWp.questId == q.questId) or hasTitleMatch) then
             ns.QuestData.ClearPin()
             ns.Print("Unpinned party quest from Compass & Map.")
             return
@@ -1557,16 +1613,20 @@ local function CreatePartyFrame()
         UpdatePQFocusVisuals()
     end
 
-    f:SetScript("OnGamePadButtonDown", function(self, button)
+    ns.AttachGamepadButtonHandler(f, function(self, button)
         if ns.InCombat() then return end
         if not pqFocused or not self:IsShown() then
             ns.SetGamepadCapture(self, false)
-            if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+            if self.SetPropagateKeyboardInput and not ns.InCombat() then
+                pcall(self.SetPropagateKeyboardInput, self, true)
+            end
             return
         end
         -- Ignore opening chord buttons (L1/R1/Cross) for 0.22s so entering focus doesn't accidentally pin row 1!
         if ((GetTime and GetTime() or 0) - pqFocusedAt) < 0.22 then
-            if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, false) end
+            if self.SetPropagateKeyboardInput and not ns.InCombat() then
+                pcall(self.SetPropagateKeyboardInput, self, false)
+            end
             return
         end
         RebuildSelectableRows()
@@ -1617,7 +1677,6 @@ local function CreatePartyFrame()
             pcall(self.SetPropagateKeyboardInput, self, not handled)
         end
     end)
-    ns.RegisterGamepadCaptureFrame(f)
 
     f:SetScript("OnHide", function()
         if pqFocused then f._setFocus(false) end
@@ -1635,7 +1694,9 @@ local function CreatePartyFrame()
         -- Auto-scroll if Blizzard's native SmartNavigation cursor lands on a Party Quests row!
         if not pqFocused and SmartNavigation and type(SmartNavigation.GetCurrentButton) == "function" and scrollFrame then
             local okS, curBtn = pcall(SmartNavigation.GetCurrentButton, SmartNavigation)
-            if okS and curBtn and not ns.IsSecret(curBtn) and curBtn.GetParent and curBtn:GetParent() == scrollChild then
+            if okS and type(curBtn) == "table" and not ns.IsSecret(curBtn)
+                and not (curBtn.IsForbidden and curBtn:IsForbidden())
+                and type(curBtn.GetParent) == "function" and curBtn:GetParent() == scrollChild then
                 if curBtn:GetTop() and curBtn:GetBottom() and scrollFrame:GetTop() and scrollFrame:GetBottom() then
                     local sfTop, sfBot = scrollFrame:GetTop(), scrollFrame:GetBottom()
                     local rTop, rBot = curBtn:GetTop(), curBtn:GetBottom()
@@ -2011,8 +2072,38 @@ ns.RegisterEvent("GROUP_ROSTER_UPDATE", function()
     if not (type(IsInGroup) == "function" and IsInGroup()) then
         syncedByPlayer = {}
         nativeByGuid = {}
+        lastQRecvAt = {}
+        expandedMembers = {}
         SaveNativeCache()
     else
+        -- Prune departed party members from per-member caches
+        local activeSyncKeys, activeMemberKeys = {}, {}
+        for i = 1, 4 do
+            local u = "party" .. i
+            if UnitExists(u) then
+                local sk = NormalizeUnitSyncKey(u)
+                local disp = GetPartyDisplayName(u)
+                local sh = StripRealm(disp)
+                if sk ~= "" then activeSyncKeys[sk] = true end
+                if disp ~= "" then activeSyncKeys[disp] = true; activeMemberKeys["name:" .. disp] = true end
+                if sh ~= "" then activeSyncKeys[sh] = true end
+                local ug = UnitGUID(u)
+                if ug and not ns.IsSecret(ug) then activeMemberKeys[ug] = true end
+            end
+        end
+        for k in pairs(syncedByPlayer) do
+            if not activeSyncKeys[k] then syncedByPlayer[k] = nil end
+        end
+        for k in pairs(lastQRecvAt) do
+            if not activeSyncKeys[k] then lastQRecvAt[k] = nil end
+        end
+        for k in pairs(nativeByGuid) do
+            if not activeMemberKeys[k] then nativeByGuid[k] = nil end
+        end
+        for k in pairs(expandedMembers) do
+            if not activeMemberKeys[k] and not activeSyncKeys[k] then expandedMembers[k] = nil end
+        end
+
         SendPartyQuestSync(false)
         local channel = GetPartyAddonChannel()
         local now = GetTime and GetTime() or 0

@@ -1003,6 +1003,7 @@ end
 function DungeonData.FindByName(query)
     if type(query) ~= "string" or query == "" then return nil end
     local norm = NormName(query)
+    if norm == "" then return nil end
     if byNameLower[norm] then return byNameLower[norm] end
     for i = 1, #DUNGEONS do
         local d = DUNGEONS[i]
@@ -1107,16 +1108,25 @@ local function BuildDungeonAvailableIndex()
         return index
     end
 
+    local querySingle = (type(db.QueryQuestSingle) == "function") and db.QueryQuestSingle
+        or (lib and lib.Quest and type(lib.Quest.Get) == "function" and lib.Quest.Get) or nil
+
     for i = 1, #rawIds do
         local qid = rawIds[i]
-        local ok, q = pcall(db.GetQuest, qid)
-        if ok and q and q.name then
-            local zos = ns.SafeNumber(q.zoneOrSort, 0)
-            local dung = (zos > 0) and byAreaId[zos] or nil
-            if dung then
-                index[dung.id] = index[dung.id] or {}
-                index[dung.id][#index[dung.id] + 1] = qid
+        local zos = 0
+        if querySingle then
+            local ok, rawZ = pcall(querySingle, qid, "zoneOrSort")
+            if ok then zos = ns.SafeNumber(rawZ, 0) end
+        else
+            local ok, q = pcall(db.GetQuest, qid)
+            if ok and type(q) == "table" and q.name then
+                zos = ns.SafeNumber(q.zoneOrSort, 0)
             end
+        end
+        local dung = (zos > 0) and byAreaId[zos] or nil
+        if dung then
+            index[dung.id] = index[dung.id] or {}
+            index[dung.id][#index[dung.id] + 1] = qid
         end
     end
     dungeonAvailableIndex = index
@@ -1275,12 +1285,12 @@ function DungeonData.BuildDungeonSnapshot(dungeon, opts)
     local bossByNpc = {}
     for bi = 1, #(dungeon.bosses or {}) do
         local b = dungeon.bosses[bi]
-        if b.npcId then bossByNpc[b.npcId] = bi end
+        if type(b.npcId) == "number" and b.npcId > 0 then bossByNpc[b.npcId] = bi end
     end
     local poiByNpc = {}
     for pi = 1, #(dungeon.pois or {}) do
         local p = dungeon.pois[pi]
-        if p.npcId then poiByNpc[p.npcId] = pi end
+        if type(p.npcId) == "number" and p.npcId > 0 then poiByNpc[p.npcId] = pi end
     end
 
     local activeSet = {}
@@ -1291,7 +1301,11 @@ function DungeonData.BuildDungeonSnapshot(dungeon, opts)
         local aq = activeList[i]
         if aq and aq.questId then
             activeSet[aq.questId] = true
-            local qDB = (db and type(db.GetQuest) == "function") and select(2, pcall(db.GetQuest, aq.questId)) or nil
+            local qDB = nil
+            if db and type(db.GetQuest) == "function" then
+                local okQ, qRes = pcall(db.GetQuest, aq.questId)
+                if okQ and type(qRes) == "table" then qDB = qRes end
+            end
             local zos = qDB and ns.SafeNumber(qDB.zoneOrSort, 0) or 0
             local matched = areaSet[zos] and true or false
 
@@ -1335,7 +1349,7 @@ function DungeonData.BuildDungeonSnapshot(dungeon, opts)
                     -- Match bosses by NPC ID or objective text
                     for bi = 1, #(dungeon.bosses or {}) do
                         local b = dungeon.bosses[bi]
-                        local hit = (b.npcId and targetNpcs[b.npcId]) or TextMatchesBossOrPoi(searchText, b)
+                        local hit = (type(b.npcId) == "number" and b.npcId > 0 and targetNpcs[b.npcId]) or TextMatchesBossOrPoi(searchText, b)
                         if hit then
                             snap.bossQuests[bi] = snap.bossQuests[bi] or {}
                             snap.bossQuests[bi][#snap.bossQuests[bi] + 1] = {
@@ -1353,7 +1367,7 @@ function DungeonData.BuildDungeonSnapshot(dungeon, opts)
                     -- Match curated POIs (objects, trash drops, escorts)
                     for pi = 1, #(dungeon.pois or {}) do
                         local p = dungeon.pois[pi]
-                        local hit = (p.npcId and targetNpcs[p.npcId]) or TextMatchesBossOrPoi(searchText, p)
+                        local hit = (type(p.npcId) == "number" and p.npcId > 0 and targetNpcs[p.npcId]) or TextMatchesBossOrPoi(searchText, p)
                         if hit then
                             snap.poiQuests[pi] = snap.poiQuests[pi] or {}
                             snap.poiQuests[pi][#snap.poiQuests[pi] + 1] = {
@@ -1373,10 +1387,16 @@ function DungeonData.BuildDungeonSnapshot(dungeon, opts)
                     snap.floorCounts[fl] = (snap.floorCounts[fl] or 0) + 1
                 end
 
-                -- Resolve turn-in NPC if quest is complete
+                -- Resolve turn-in NPC if quest is complete (loops all finishers for dual-faction / multi-NPC quests)
                 local turnInInfo = nil
-                if aq.isComplete and qDB and qDB.Finisher and type(qDB.Finisher.NPC) == "table" and qDB.Finisher.NPC[1] then
-                    turnInInfo = ResolveNpcExteriorSpawn(qDB.Finisher.NPC[1], db, zdb, areaSet)
+                if aq.isComplete and qDB and qDB.Finisher and type(qDB.Finisher.NPC) == "table" then
+                    for fi = 1, #qDB.Finisher.NPC do
+                        local info = ResolveNpcExteriorSpawn(qDB.Finisher.NPC[fi], db, zdb, areaSet)
+                        if info then
+                            turnInInfo = info
+                            break
+                        end
+                    end
                 end
 
                 local entry = {
@@ -1454,7 +1474,11 @@ function DungeonData.BuildDungeonSnapshot(dungeon, opts)
                             okAvail = false
                         end
                     elseif okAvail and q.Starts and type(q.Starts.Item) == "table" and q.Starts.Item[1] then
-                        local itemObj = db.GetItem and select(2, pcall(db.GetItem, db, q.Starts.Item[1])) or nil
+                        local itemObj = nil
+                        if type(db.GetItem) == "function" then
+                            local okI, iRes = pcall(db.GetItem, db, q.Starts.Item[1])
+                            if okI and type(iRes) == "table" then itemObj = iRes end
+                        end
                         starterInfo = {
                             name = (itemObj and itemObj.name) and ("Drop: " .. itemObj.name) or "Quest Drop Item",
                             zoneName = dungeon.name,

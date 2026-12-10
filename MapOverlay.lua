@@ -3,6 +3,9 @@ local _, ns = ...
 local MapOverlay = {}
 ns.MapOverlay = MapOverlay
 
+-- Forward-declared so ApplyBlizzardMinimapIcons can safely exclude QuestPad's own overlay frame
+local mmOverlay = nil
+
 --------------------------------------------------------------------------------
 -- Constants & Texture Paths
 --------------------------------------------------------------------------------
@@ -584,11 +587,16 @@ local function BuildMapFeatures(uiMapId)
                     title = pinnedWp.title or "Waypoint",
                     level = 0,
                     subtext = pinnedWp.subtext or pinnedWp.zoneName or "",
+                    zoneName = pinnedWp.zoneName,
                     uiMapId = uiMapId,
                     questMapId = pinnedWp.uiMapId,
+                    origMapId = pinnedWp.uiMapId,
+                    origX = pinnedWp.x,
+                    origY = pinnedWp.y,
                     x = px,
                     y = py,
                     isPinned = true,
+                    isWaypointPin = true,
                     isParty = pinnedWp.isParty and true or false,
                     isZoomedOut = true,
                 })
@@ -897,11 +905,16 @@ local function BuildMapFeatures(uiMapId)
                 title = pTitle,
                 level = pLevel,
                 subtext = ns.SafeString(pinnedWp.subtext, ""),
+                zoneName = pinnedWp.zoneName,
                 uiMapId = uiMapId,
+                origMapId = pinnedWp.uiMapId,
+                origX = pinnedWp.x,
+                origY = pinnedWp.y,
                 x = tx,
                 y = ty,
                 cont = cont, wx = wx, wy = wy,
                 isPinned = true,
+                isWaypointPin = true,
                 isParty = pinnedWp.isParty and true or false,
                 minimapEdgeOnly = (pKind == "OBJECTIVE" and fromDB) and true or false,
             })
@@ -1296,8 +1309,18 @@ local function AcquireWMPin(idx)
             end
             return
         end
-        if d.kind == "PICKUP" then
-            ns.QuestData.PinWaypoint(d)
+        if d.kind == "PICKUP" or d.isWaypointPin or d.isParty or not d.questId then
+            ns.QuestData.PinWaypoint({
+                uiMapId = d.origMapId or d.questMapId or d.uiMapId,
+                x = d.origX or d.x,
+                y = d.origY or d.y,
+                title = d.title,
+                subtext = d.subtext,
+                zoneName = d.zoneName,
+                kind = d.kind,
+                questId = d.questId,
+                isParty = d.isParty and true or false,
+            })
         else
             ns.QuestData.PinQuest(d.questId)
         end
@@ -1828,6 +1851,8 @@ local function RefreshWorldMap()
     if not wmOverlay or not WorldMapFrame or not WorldMapFrame:IsShown() then return end
     local cfg = ns.db and ns.db.map
     if not cfg or not cfg.enabled or not cfg.showWorldMap then
+        wmDirty = false
+        wmLastMapId = WorldMapFrame:GetMapID()
         HideAllWorldMapElements()
         return
     end
@@ -1837,6 +1862,8 @@ local function RefreshWorldMap()
     local canvas = WorldMapFrame:GetCanvas()
     local mapId = WorldMapFrame:GetMapID()
     if not canvas or not mapId or ns.IsSecret(mapId) or mapId <= 0 then
+        wmDirty = false
+        wmLastMapId = mapId
         HideAllWorldMapElements()
         return
     end
@@ -2025,19 +2052,36 @@ local function InitWorldMapOverlay()
 
     -- SecureHandlerStateTemplate automatically clears PAD1/PAD3 inside Blizzard's restricted environment
     -- the exact instant combat begins (ZERO taint and ZERO blocked action in combat!).
-    local okSec, mapPadOwner = pcall(CreateFrame, "Frame", "QuestPadMapPadOwner", UIParent, "SecureHandlerStateTemplate")
-    if not okSec or not mapPadOwner then
-        mapPadOwner = CreateFrame("Frame", "QuestPadMapPadOwner", UIParent)
-    else
-        mapPadOwner:SetAttribute("_onstate-combat", [[
-            if newstate == "combat" then
-                self:ClearBindings()
+    -- Deferred if /reload occurs during combat lockdown so World/Minimap init never aborts.
+    local mapPadOwner = nil
+    local mapPadOwnerSecureReady = false
+    local function EnsureMapPadOwner()
+        if mapPadOwnerSecureReady then return mapPadOwner end
+        if ns.InCombat() then return mapPadOwner end
+        if not mapPadOwner then
+            local okSec, secFrame = pcall(CreateFrame, "Frame", "QuestPadMapPadOwner", UIParent, "SecureHandlerStateTemplate")
+            if okSec and secFrame then
+                mapPadOwner = secFrame
+            else
+                mapPadOwner = CreateFrame("Frame", "QuestPadMapPadOwner", UIParent)
+                return mapPadOwner
             end
-        ]])
-        if type(RegisterStateDriver) == "function" then
-            pcall(RegisterStateDriver, mapPadOwner, "combat", "[combat] combat; peace")
         end
+        if type(mapPadOwner.Execute) == "function" then
+            local okAttr = pcall(mapPadOwner.SetAttribute, mapPadOwner, "_onstate-combat", [[
+                if newstate == "combat" then
+                    self:ClearBindings()
+                end
+            ]])
+            local okDrv = (type(RegisterStateDriver) == "function")
+                and pcall(RegisterStateDriver, mapPadOwner, "combat", "[combat] combat; peace") or false
+            if okAttr and okDrv then
+                mapPadOwnerSecureReady = true
+            end
+        end
+        return mapPadOwner
     end
+    EnsureMapPadOwner()
 
     local mapPadAcceptBtn = CreateFrame("Button", "QuestPadMapPadAcceptBtn", UIParent)
     mapPadAcceptBtn:RegisterForClicks("LeftButtonUp")
@@ -2067,10 +2111,12 @@ local function InitWorldMapOverlay()
         end
         padOverrideActive = false
         pendingPadClear = false
-        if type(mapPadOwner.Execute) == "function" then
-            pcall(mapPadOwner.Execute, mapPadOwner, "self:ClearBindings()")
+        local owner = EnsureMapPadOwner()
+        if not owner then return end
+        if type(owner.Execute) == "function" then
+            pcall(owner.Execute, owner, "self:ClearBindings()")
         elseif type(ClearOverrideBindings) == "function" then
-            pcall(ClearOverrideBindings, mapPadOwner)
+            pcall(ClearOverrideBindings, owner)
         end
     end
 
@@ -2079,20 +2125,27 @@ local function InitWorldMapOverlay()
             ClearMapPadOverride()
             return
         end
+        -- Never hijack PAD1/PAD3 for tooltip-only buttons (e.g. GPS route dots) that have no OnClick handler
+        if type(btn.GetScript) ~= "function" or not btn:GetScript("OnClick") then
+            ClearMapPadOverride()
+            return
+        end
+        local owner = EnsureMapPadOwner()
+        if not owner then return end
         if not padOverrideActive then
             padOverrideActive = true
             local d = btn._data
             local wantZone = (d and d.isZoomedOut and d.questMapId) and true or false
-            if type(mapPadOwner.Execute) == "function" then
+            if type(owner.Execute) == "function" then
                 local code = 'self:ClearBindings()\nself:SetBindingClick(true, "PAD1", "QuestPadMapPadAcceptBtn", "LeftButton")'
                 if wantZone then
                     code = code .. '\nself:SetBindingClick(true, "PAD3", "QuestPadMapPadZoneBtn", "LeftButton")'
                 end
-                pcall(mapPadOwner.Execute, mapPadOwner, code)
+                pcall(owner.Execute, owner, code)
             elseif type(SetOverrideBindingClick) == "function" then
-                pcall(SetOverrideBindingClick, mapPadOwner, true, "PAD1", "QuestPadMapPadAcceptBtn", "LeftButton")
+                pcall(SetOverrideBindingClick, owner, true, "PAD1", "QuestPadMapPadAcceptBtn", "LeftButton")
                 if wantZone then
-                    pcall(SetOverrideBindingClick, mapPadOwner, true, "PAD3", "QuestPadMapPadZoneBtn", "LeftButton")
+                    pcall(SetOverrideBindingClick, owner, true, "PAD3", "QuestPadMapPadZoneBtn", "LeftButton")
                 end
             end
         end
@@ -2108,11 +2161,12 @@ local function InitWorldMapOverlay()
     end)
 
     ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+        EnsureMapPadOwner()
         if pendingPadClear then
             pendingPadClear = false
-            if type(mapPadOwner.Execute) == "function" then
+            if mapPadOwner and type(mapPadOwner.Execute) == "function" then
                 pcall(mapPadOwner.Execute, mapPadOwner, "self:ClearBindings()")
-            elseif type(ClearOverrideBindings) == "function" then
+            elseif mapPadOwner and type(ClearOverrideBindings) == "function" then
                 pcall(ClearOverrideBindings, mapPadOwner)
             end
         end
@@ -2156,10 +2210,18 @@ local function InitWorldMapOverlay()
             end
         end
 
-        -- Never fight real mouse hover over a QuestPad pin
+        if (_G["QuestPadDungeonMapFrame"] and _G["QuestPadDungeonMapFrame"]:IsShown())
+            or (_G["QuestPadHubFrame"] and _G["QuestPadHubFrame"]:IsShown())
+            or (GameMenuFrame and GameMenuFrame:IsShown()) then
+            ReleaseGamepadHover()
+            return
+        end
+
+        -- Never fight real mouse hover over a QuestPad pin (and release any active PAD1/PAD3 override!)
         for i = 1, #wmPinPool do
             local b = wmPinPool[i]
             if b and b:IsShown() and b:IsMouseOver() then
+                ClearMapPadOverride()
                 gamepadHoverBtn = nil
                 return
             end
@@ -2167,6 +2229,7 @@ local function InitWorldMapOverlay()
         for i = 1, #wmSpawnPool do
             local b = wmSpawnPool[i]
             if b and b:IsShown() and b:IsMouseOver() then
+                ClearMapPadOverride()
                 gamepadHoverBtn = nil
                 return
             end
@@ -2174,6 +2237,7 @@ local function InitWorldMapOverlay()
         for i = 1, #wmGpsDotPool do
             local b = wmGpsDotPool[i]
             if b and b:IsShown() and b:IsMouseOver() then
+                ClearMapPadOverride()
                 gamepadHoverBtn = nil
                 return
             end
@@ -2197,9 +2261,11 @@ local function InitWorldMapOverlay()
         -- with X Toggle Focus / Square Toggle Details), keep Blizzard's tooltip in charge (PreviewCard enhances it
         -- with XP, Turn-In, Drops & 3D Preview!) instead of flip-flopping between two popups on slight joystick moves!
         local nativeMapTooltipActive = false
-        if GameTooltip and GameTooltip:IsShown() and type(GameTooltip.GetOwner) == "function" then
+        if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) and GameTooltip:IsShown() and type(GameTooltip.GetOwner) == "function" then
             local okO, own = pcall(GameTooltip.GetOwner, GameTooltip)
-            if okO and own and not ns.IsSecret(own) and own ~= gamepadHoverBtn and not (own._data and own._data.questId) then
+            if okO and type(own) == "table" and not ns.IsSecret(own)
+                and not (own.IsForbidden and own:IsForbidden())
+                and own ~= gamepadHoverBtn and not (own._data and own._data.questId) then
                 nativeMapTooltipActive = true
             end
         end
@@ -2302,73 +2368,73 @@ local function InitWorldMapOverlay()
             end
         end
 
-        -- Track controller joystick crosshair over QuestPad's World Map pins & spawns (~20 Hz)
+        -- Track controller joystick crosshair + R1/L1 shortcuts (~20 Hz — avoids 60-144 FPS C_GamePad allocations!)
         gamepadHoverPoll = gamepadHoverPoll + (elapsed or 0)
         if gamepadHoverPoll >= 0.05 then
             gamepadHoverPoll = 0
             UpdateWorldMapGamepadHover(curScale)
-        end
 
-        -- Controller 1-tap Pin (R1/RB) & Open Zone / Clear Custom Pin (L1/LB):
-        -- • Over a QuestPad pin: R1 pins that quest, L1 opens its zone map.
-        -- • Over open map terrain: R1 drops a Custom GPS Map Pin at the joystick crosshair! L1 clears an active Custom Pin!
-        local canMapPadPoll = (not ns.InCombat())
-            and (ns.IsGamepadActive and ns.IsGamepadActive())
-            and (ns.IsControllerButtonDown ~= nil)
-            and not (_G["QuestPadDungeonMapFrame"] and _G["QuestPadDungeonMapFrame"]:IsShown())
-            and not (_G["QuestPadHubFrame"] and _G["QuestPadHubFrame"]:IsShown())
-            and not (GameMenuFrame and GameMenuFrame:IsShown())
-        if canMapPadPoll and type(WorldMapFrame.IsMapFocused) == "function" then
-            local okF, focused = pcall(WorldMapFrame.IsMapFocused, WorldMapFrame)
-            if okF and focused == false then
-                canMapPadPoll = false
+            -- Controller 1-tap Pin (R1/RB) & Open Zone / Clear Custom Pin (L1/LB):
+            -- • Over a QuestPad pin: R1 pins that quest, L1 opens its zone map.
+            -- • Over open map terrain: R1 drops a Custom GPS Map Pin at the joystick crosshair! L1 clears an active Custom Pin!
+            local canMapPadPoll = (not ns.InCombat())
+                and (ns.IsGamepadActive and ns.IsGamepadActive())
+                and (ns.IsControllerButtonDown ~= nil)
+                and not (_G["QuestPadDungeonMapFrame"] and _G["QuestPadDungeonMapFrame"]:IsShown())
+                and not (_G["QuestPadHubFrame"] and _G["QuestPadHubFrame"]:IsShown())
+                and not (GameMenuFrame and GameMenuFrame:IsShown())
+            if canMapPadPoll and type(WorldMapFrame.IsMapFocused) == "function" then
+                local okF, focused = pcall(WorldMapFrame.IsMapFocused, WorldMapFrame)
+                if okF and focused == false then
+                    canMapPadPoll = false
+                end
             end
-        end
 
-        if canMapPadPoll then
-            local r1Down = ns.IsControllerButtonDown("PADRSHOULDER")
-            if r1Down then
-                if mapPinBtnArmed then
-                    mapPinBtnArmed = false
-                    if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
-                        local onClick = gamepadHoverBtn:GetScript("OnClick")
-                        if onClick then pcall(onClick, gamepadHoverBtn, "LeftButton") end
-                    elseif type(WorldMapFrame.GetNormalizedGamepadCursorPosition) == "function"
-                        and ns.QuestData and ns.QuestData.SetCustomMapPin and curMap and curMap > 0 then
-                        local okG, gx, gy = pcall(WorldMapFrame.GetNormalizedGamepadCursorPosition, WorldMapFrame)
-                        if okG and type(gx) == "number" and type(gy) == "number"
-                            and not ns.IsSecret(gx) and not ns.IsSecret(gy)
-                            and gx > 0.005 and gx < 0.995 and gy > 0.005 and gy < 0.995 then
-                            ns.QuestData.SetCustomMapPin(curMap, gx, gy, "Map Pin")
+            if canMapPadPoll then
+                local r1Down = ns.IsControllerButtonDown("PADRSHOULDER")
+                if r1Down then
+                    if mapPinBtnArmed then
+                        mapPinBtnArmed = false
+                        if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
+                            local onClick = gamepadHoverBtn:GetScript("OnClick")
+                            if onClick then pcall(onClick, gamepadHoverBtn, "LeftButton") end
+                        elseif type(WorldMapFrame.GetNormalizedGamepadCursorPosition) == "function"
+                            and ns.QuestData and ns.QuestData.SetCustomMapPin and curMap and curMap > 0 then
+                            local okG, gx, gy = pcall(WorldMapFrame.GetNormalizedGamepadCursorPosition, WorldMapFrame)
+                            if okG and type(gx) == "number" and type(gy) == "number"
+                                and not ns.IsSecret(gx) and not ns.IsSecret(gy)
+                                and gx > 0.005 and gx < 0.995 and gy > 0.005 and gy < 0.995 then
+                                ns.QuestData.SetCustomMapPin(curMap, gx, gy, "Map Pin")
+                            end
                         end
                     end
+                else
+                    mapPinBtnArmed = true
+                end
+
+                local l1Down = ns.IsControllerButtonDown("PADLSHOULDER")
+                if l1Down then
+                    if mapZoneBtnArmed then
+                        mapZoneBtnArmed = false
+                        if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
+                            local onClick = gamepadHoverBtn:GetScript("OnClick")
+                            if onClick then pcall(onClick, gamepadHoverBtn, "RightButton") end
+                        elseif ns.QuestData and ns.QuestData.GetPinnedWaypoint then
+                            local pwp = ns.QuestData.GetPinnedWaypoint()
+                            if pwp and pwp.kind == "CUSTOM" then
+                                ns.PlayClickSound(false)
+                                ns.QuestData.ClearPin()
+                                ns.Print("Custom Map Pin cleared — resuming quest navigation.")
+                            end
+                        end
+                    end
+                else
+                    mapZoneBtnArmed = true
                 end
             else
                 mapPinBtnArmed = true
-            end
-
-            local l1Down = ns.IsControllerButtonDown("PADLSHOULDER")
-            if l1Down then
-                if mapZoneBtnArmed then
-                    mapZoneBtnArmed = false
-                    if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
-                        local onClick = gamepadHoverBtn:GetScript("OnClick")
-                        if onClick then pcall(onClick, gamepadHoverBtn, "RightButton") end
-                    elseif ns.QuestData and ns.QuestData.GetPinnedWaypoint then
-                        local pwp = ns.QuestData.GetPinnedWaypoint()
-                        if pwp and pwp.kind == "CUSTOM" then
-                            ns.PlayClickSound(false)
-                            ns.QuestData.ClearPin()
-                            ns.Print("Custom Map Pin cleared — resuming quest navigation.")
-                        end
-                    end
-                end
-            else
                 mapZoneBtnArmed = true
             end
-        else
-            mapPinBtnArmed = true
-            mapZoneBtnArmed = true
         end
     end)
 
@@ -2429,7 +2495,6 @@ end
 --------------------------------------------------------------------------------
 -- Minimap Circular-Masked Renderer (Icons + Areas + Patrol Paths)
 --------------------------------------------------------------------------------
-local mmOverlay = nil
 local mmMask = nil
 local mmPinPool = {}
 local mmSpawnPool = {}
@@ -2495,8 +2560,18 @@ local function AcquireMMPin(idx)
             return
         end
         ns.PlayClickSound(true)
-        if d.kind == "PICKUP" then
-            ns.QuestData.PinWaypoint(d)
+        if d.kind == "PICKUP" or d.isWaypointPin or d.isParty or not d.questId then
+            ns.QuestData.PinWaypoint({
+                uiMapId = d.origMapId or d.questMapId or d.uiMapId,
+                x = d.origX or d.x,
+                y = d.origY or d.y,
+                title = d.title,
+                subtext = d.subtext,
+                zoneName = d.zoneName,
+                kind = d.kind,
+                questId = d.questId,
+                isParty = d.isParty and true or false,
+            })
         else
             ns.QuestData.PinQuest(d.questId)
         end

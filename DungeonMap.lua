@@ -517,7 +517,7 @@ local function BuildSidebarItems(snap)
                 pinTarget = (ti and ti.uiMapId and ti.x and ti.y) and {
                     title = "[?] " .. q.title,
                     subtext = "Turn in: " .. ti.name .. (ti.zoneName and (" (" .. ti.zoneName .. ")") or ""),
-                    uiMapId = ti.uiMapId, x = (ti.x > 1 and ti.x / 100.0 or ti.x), y = (ti.y > 1 and ti.y / 100.0 or ti.y),
+                    uiMapId = ti.uiMapId, x = ns.Clamp(ti.x / 100.0, 0.0, 1.0), y = ns.Clamp(ti.y / 100.0, 0.0, 1.0),
                     kind = "TURNIN", questId = q.questId, npcId = ti.npcId,
                 } or nil,
                 raw = q,
@@ -547,7 +547,7 @@ local function BuildSidebarItems(snap)
                 pinTarget = (st and st.uiMapId and st.x and st.y) and {
                     title = "[!] " .. q.title,
                     subtext = "Pickup: " .. st.name .. where,
-                    uiMapId = st.uiMapId, x = (st.x > 1 and st.x / 100.0 or st.x), y = (st.y > 1 and st.y / 100.0 or st.y),
+                    uiMapId = st.uiMapId, x = ns.Clamp(st.x / 100.0, 0.0, 1.0), y = ns.Clamp(st.y / 100.0, 0.0, 1.0),
                     kind = "PICKUP", questId = q.questId, npcId = st.npcId,
                 } or nil,
                 raw = q,
@@ -753,7 +753,7 @@ local function EnsureMainFrame()
         for step = 1, #list do
             local idx = ((curIdx + step - 1) % #list) + 1
             local cand = list[idx]
-            local snap = ns.DungeonData.BuildDungeonSnapshot(cand)
+            local snap = ns.DungeonData.BuildDungeonSnapshot(cand, { skipAvailable = true })
             if (#snap.active + #snap.turnins) > 0 then
                 ns.PlayClickSound(true)
                 SetDungeonAndFloor(cand, 1)
@@ -887,12 +887,14 @@ local function EnsureMainFrame()
         end
     end)
 
-    -- Zero-Taint Gamepad Navigation (registered via SecureHandlerStateTemplate combat auto-release!)
-    f:SetScript("OnGamePadButtonDown", function(self, btn)
+    -- Zero-Taint Gamepad Navigation (safe deferred attachment if opened during combat!)
+    ns.AttachGamepadButtonHandler(f, function(self, btn)
         if ns.InCombat() then return end
         if not self:IsShown() then
             ns.SetGamepadCapture(self, false)
-            if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+            if self.SetPropagateKeyboardInput and not ns.InCombat() then
+                pcall(self.SetPropagateKeyboardInput, self, true)
+            end
             return
         end
         local list = ns.DungeonData and ns.DungeonData.GetAll() or {}
@@ -979,7 +981,6 @@ local function EnsureMainFrame()
             pcall(self.SetPropagateKeyboardInput, self, not handled)
         end
     end)
-    ns.RegisterGamepadCaptureFrame(f)
 
     f:SetScript("OnShow", function(self)
         ApplyDungeonMapAlpha()
@@ -1114,7 +1115,7 @@ local function RebuildSidebar(f, snap)
                         GameTooltip:AddLine("Click to highlight on map", 0.30, 0.82, 1.0)
                     end
                     GameTooltip:Show()
-                    if ns.PreviewCard and ns.PreviewCard.ShowForSpawn and it.npcId then
+                    if ns.PreviewCard and ns.PreviewCard.ShowForSpawn and type(it.npcId) == "number" and it.npcId > 0 then
                         ns.PreviewCard.ShowForSpawn(GameTooltip, {
                             npcId = it.npcId,
                             name = it.raw.name,
@@ -1433,9 +1434,11 @@ local function ResolveContextDungeonForWorldMap()
         end
     end
     -- 3) Currently hovered/selected quest in WorldMap Quest Log (SmartNavigation / GameTooltip owner)
-    if GameTooltip and GameTooltip:IsShown() and type(GameTooltip.GetOwner) == "function" then
-        local owner = GameTooltip:GetOwner()
-        if type(owner) == "table" and not ns.IsSecret(owner) then
+    if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden())
+        and GameTooltip:IsShown() and type(GameTooltip.GetOwner) == "function" then
+        local okO, owner = pcall(GameTooltip.GetOwner, GameTooltip)
+        if okO and type(owner) == "table" and not ns.IsSecret(owner)
+            and not (owner.IsForbidden and owner:IsForbidden()) then
             local qid = ns.SafeNumber(owner.questID or owner.questId, 0)
             if qid <= 0 and type(owner.GetQuestID) == "function" then
                 local okQ, got = pcall(owner.GetQuestID, owner)
@@ -1509,9 +1512,13 @@ local function EnsureWorldMapButton()
         if GameTooltip then GameTooltip:Hide() end
     end)
 
-    -- Zero-taint R3 / RS watcher while WorldMapFrame is open (1-tap controller shortcut to open Dungeon Maps!)
+    -- Zero-taint R3 / RS watcher while WorldMapFrame is open (throttled to ~20 Hz to avoid per-frame C_GamePad allocs)
     local r3Latched = false
-    btn:SetScript("OnUpdate", function()
+    local r3PollElapsed = 0
+    btn:SetScript("OnUpdate", function(_, elapsed)
+        r3PollElapsed = r3PollElapsed + (elapsed or 0)
+        if r3PollElapsed < 0.05 then return end
+        r3PollElapsed = 0
         if ns.InCombat() or not ns.IsGamepadActive() or not ns.IsControllerButtonDown then
             r3Latched = false
             return

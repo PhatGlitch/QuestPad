@@ -276,7 +276,11 @@ local function CreateTrackerFrame()
     padFocusBtn:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         -- If Blizzard's GamepadHudMode (Big Center Button) was used to click this, close it cleanly before entering D-Pad scroll focus!
-        if GamepadHudMode and type(GamepadHudMode.IsShown) == "function" and GamepadHudMode:IsShown() and type(GamepadHudMode.Hide) == "function" and not ns.InCombat() then
+        if GamepadHudMode and not ns.InCombat()
+            and not (GamepadHudMode.IsForbidden and GamepadHudMode:IsForbidden())
+            and not (GamepadHudMode.IsProtected and GamepadHudMode:IsProtected())
+            and type(GamepadHudMode.IsShown) == "function" and GamepadHudMode:IsShown()
+            and type(GamepadHudMode.Hide) == "function" then
             pcall(GamepadHudMode.Hide, GamepadHudMode)
         end
         Tracker.ToggleFocus()
@@ -382,7 +386,7 @@ local function CreateTrackerFrame()
     f:EnableMouseWheel(true)
     f:SetScript("OnMouseWheel", function(_, delta)
         local cfg = ns.db and ns.db.tracker
-        local page = math.max(1, (cfg and cfg.maxQuests) or 6)
+        local page = math.max(1, ns.SafeNumber(cfg and cfg.maxQuests, 6))
         -- If collapsed and user scrolls down while hovered, auto-expand so wheel immediately shows more!
         if not expanded and delta < 0 and lastTotalQuests > page then
             expanded = true
@@ -460,16 +464,20 @@ local function CreateTrackerFrame()
 
     f._updateFocusVisuals = UpdateFocusVisuals
 
-    f:SetScript("OnGamePadButtonDown", function(self, button)
+    ns.AttachGamepadButtonHandler(f, function(self, button)
         if ns.InCombat() then return end
         if not isFocused or not self:IsShown() then
             ns.SetGamepadCapture(self, false)
-            if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+            if self.SetPropagateKeyboardInput and not ns.InCombat() then
+                pcall(self.SetPropagateKeyboardInput, self, true)
+            end
             return
         end
         -- Ignore chord buttons (L1/R1/Up) during the first 0.22s right after entering focus!
         if ((GetTime and GetTime() or 0) - focusEnteredAt) < 0.22 then
-            if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, false) end
+            if self.SetPropagateKeyboardInput and not ns.InCombat() then
+                pcall(self.SetPropagateKeyboardInput, self, false)
+            end
             return
         end
         local handled = true
@@ -528,7 +536,6 @@ local function CreateTrackerFrame()
             pcall(self.SetPropagateKeyboardInput, self, not handled)
         end
     end)
-    ns.RegisterGamepadCaptureFrame(f)
 
     f:SetScript("OnHide", function()
         if isFocused then Tracker.SetFocus(false) end
@@ -539,7 +546,9 @@ local function CreateTrackerFrame()
     local hudModeHooked = false
 
     local function TryRegisterNativeHudFocus()
-        if GamepadHudMode and not hudModeHooked then
+        if ns.InCombat() then return end
+        if GamepadHudMode and not hudModeHooked
+            and not (GamepadHudMode.IsForbidden and GamepadHudMode:IsForbidden()) then
             hudModeHooked = true
             -- Strictly HookScript (NEVER SetScript on Blizzard frames!)
             pcall(GamepadHudMode.HookScript, GamepadHudMode, "OnShow", function()
@@ -555,10 +564,12 @@ local function CreateTrackerFrame()
                 end
             end)
             -- Attempt safe native registration if Forever exposes a public registration method
-            for _, methodName in ipairs({ "RegisterFrame", "AddFrame", "AddHudFrame", "RegisterHUDFrame" }) do
-                if type(GamepadHudMode[methodName]) == "function" then
-                    pcall(GamepadHudMode[methodName], GamepadHudMode, frame)
-                    break
+            if not (GamepadHudMode.IsProtected and GamepadHudMode:IsProtected()) then
+                for _, methodName in ipairs({ "RegisterFrame", "AddFrame", "AddHudFrame", "RegisterHUDFrame" }) do
+                    if type(GamepadHudMode[methodName]) == "function" then
+                        pcall(GamepadHudMode[methodName], GamepadHudMode, frame)
+                        break
+                    end
                 end
             end
         end
@@ -575,7 +586,9 @@ local function CreateTrackerFrame()
         -- Auto-scroll if Blizzard's native SmartNavigation cursor (Big Center Button / SoftCursor) lands on a tracker row!
         if not isFocused and SmartNavigation and type(SmartNavigation.GetCurrentButton) == "function" and scrollFrame then
             local okS, curBtn = pcall(SmartNavigation.GetCurrentButton, SmartNavigation)
-            if okS and curBtn and not ns.IsSecret(curBtn) and curBtn.GetParent and curBtn:GetParent() == scrollChild then
+            if okS and type(curBtn) == "table" and not ns.IsSecret(curBtn)
+                and not (curBtn.IsForbidden and curBtn:IsForbidden())
+                and type(curBtn.GetParent) == "function" and curBtn:GetParent() == scrollChild then
                 if curBtn:GetTop() and curBtn:GetBottom() and scrollFrame:GetTop() and scrollFrame:GetBottom() then
                     local sfTop, sfBot = scrollFrame:GetTop(), scrollFrame:GetBottom()
                     local rTop, rBot = curBtn:GetTop(), curBtn:GetBottom()
@@ -606,7 +619,11 @@ local function CreateTrackerFrame()
                 if l1 and r1 and up then
                     if chordArmed then
                         chordArmed = false
-                        if GamepadHudMode and type(GamepadHudMode.IsShown) == "function" and GamepadHudMode:IsShown() and type(GamepadHudMode.Hide) == "function" then
+                        if GamepadHudMode and not ns.InCombat()
+                            and not (GamepadHudMode.IsForbidden and GamepadHudMode:IsForbidden())
+                            and not (GamepadHudMode.IsProtected and GamepadHudMode:IsProtected())
+                            and type(GamepadHudMode.IsShown) == "function" and GamepadHudMode:IsShown()
+                            and type(GamepadHudMode.Hide) == "function" then
                             pcall(GamepadHudMode.Hide, GamepadHudMode)
                         end
                         Tracker.ToggleFocus()
@@ -703,7 +720,7 @@ function Tracker.Refresh()
     end
 
     lastTotalQuests = #ordered
-    local pageSize = math.max(1, cfg.maxQuests or 6)
+    local pageSize = math.max(1, ns.SafeNumber(cfg.maxQuests, 6))
     if #ordered <= pageSize then
         expanded = false
     end
@@ -903,8 +920,9 @@ function Tracker.ApplySettings()
     ns.ApplyBackdropStyle(frame, ns.BACKDROP_CLASSIC_CARD, 0.05, 0.06, 0.09, bgA, 0.31, 0.82, 1.0, 0.80)
     frame:SetAlpha(a)
     frame:SetScale(ns.ClampScale(cfg.scale))
+    local pt = ns.SafePoint(cfg.point, "TOPRIGHT")
     frame:ClearAllPoints()
-    frame:SetPoint(cfg.point or "TOPRIGHT", UIParent, cfg.point or "TOPRIGHT", cfg.x or -14, cfg.y or -304)
+    frame:SetPoint(pt, UIParent, pt, ns.SafeNumber(cfg.x, -14), ns.SafeNumber(cfg.y, -304))
     Tracker.Refresh()
 end
 

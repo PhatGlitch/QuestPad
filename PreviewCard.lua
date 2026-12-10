@@ -84,6 +84,9 @@ local function CreateModelStage(parent, width, height)
                 -- Invisible/missing 3D creature model -> cleanly display crisp 2D fallback icon
                 self._verified = true
                 self._npcId = nil
+                if type(self.model.ClearModel) == "function" then
+                    pcall(self.model.ClearModel, self.model)
+                end
                 self.model:Hide()
                 self.iconTex:SetTexture(self._fallbackIcon or DEFAULT_QUEST_ICON)
                 self.iconHolder:Show()
@@ -285,13 +288,16 @@ GetOpenBlizzMenuFrame = function()
         local okM, mgr = pcall(Menu.GetManager)
         if okM and mgr and type(mgr.GetOpenMenu) == "function" then
             local okO, openMenu = pcall(mgr.GetOpenMenu, mgr)
-            if okO and openMenu and not ns.IsSecret(openMenu) and type(openMenu.IsShown) == "function" and openMenu:IsShown() then
+            if okO and openMenu and not ns.IsSecret(openMenu)
+                and not (openMenu.IsForbidden and openMenu:IsForbidden())
+                and type(openMenu.IsShown) == "function" and openMenu:IsShown() then
                 return openMenu
             end
         end
     end
     local dd = _G["DropDownList1"]
-    if dd and type(dd.IsShown) == "function" and dd:IsShown() then
+    if dd and not ns.IsSecret(dd) and not (dd.IsForbidden and dd:IsForbidden())
+        and type(dd.IsShown) == "function" and dd:IsShown() then
         return dd
     end
     return nil
@@ -313,7 +319,7 @@ DockCardToTooltip = function(card, anchorTooltip, opts)
     local openMenu = GetOpenBlizzMenuFrame()
     local ml, mr, mb, mt = SafeFrameRect(openMenu)
 
-    if tt and tt:IsShown() then
+    if tt and not (tt.IsForbidden and tt:IsForbidden()) and type(tt.IsShown) == "function" and tt:IsShown() then
         local ttLeft, ttRight, ttBottom, ttTop = SafeFrameRect(tt)
         ttLeft = ttLeft or 0
         ttRight = ttRight or 0
@@ -331,11 +337,11 @@ DockCardToTooltip = function(card, anchorTooltip, opts)
                     local cL, cR = wmR + 8, wmR + 8 + cardW
                     local cB, cT = wmB + 16, wmB + 16 + cardH
                     if ml and RectsOverlap(cL, cR, cB, cT, ml, mr, mb, mt, 4) then
-                        -- If a menu sits at the bottom-right too, dock beside the menu's right edge or above it
+                        -- Anchor via UIParent coordinates (never anchor directly to Blizzard's pooled menu frame)
                         if (uiRight - mr) >= (cardW + 10) then
-                            card:SetPoint("BOTTOMLEFT", openMenu, "BOTTOMRIGHT", 6, 0)
+                            card:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", mr + 6, mb)
                         elseif (wmT - mt) >= (cardH + 10) then
-                            card:SetPoint("BOTTOMLEFT", openMenu, "TOPLEFT", 0, 6)
+                            card:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", ml, mt + 6)
                         else
                             card:SetPoint("TOPRIGHT", WorldMapFrame, "TOPLEFT", -8, -36)
                         end
@@ -471,11 +477,23 @@ function PreviewCard.ShowForQuest(anchorTooltip, questId, opts)
         local fb = (firstItem and firstItem.icon) or (opts.kindHint == "PICKUP" and "Interface\\AddOns\\QuestPad\\Icons\\map_available.tga")
             or (opts.isComplete and "Interface\\AddOns\\QuestPad\\Icons\\map_turnin.tga")
             or "Interface\\AddOns\\QuestPad\\Icons\\map_objective.tga"
+        stickyOwner = opts.stickyOwner or nil
+        DockCardToTooltip(card, anchorTooltip, opts)
+        card:Show()
         PopulateTooltipCard(card, npc.role, npc.roleColor, npc.name, sub, npc.npcId, fb, vis.items)
+        return
     elseif firstItem then
+        stickyOwner = opts.stickyOwner or nil
+        DockCardToTooltip(card, anchorTooltip, opts)
+        card:Show()
         PopulateTooltipCard(card, firstItem.role or "QUEST ITEM", { 1.0, 0.83, 0.28 }, firstItem.name, "Quest Item", nil, firstItem.icon, vis.items)
+        return
     elseif obj then
+        stickyOwner = opts.stickyOwner or nil
+        DockCardToTooltip(card, anchorTooltip, opts)
+        card:Show()
         PopulateTooltipCard(card, obj.role or "OBJECT", { 1.0, 0.83, 0.28 }, obj.name, "World Object", nil, DEFAULT_OBJECT_ICON, vis.items)
+        return
     end
 
     stickyOwner = opts.stickyOwner or nil
@@ -497,10 +515,12 @@ function PreviewCard.ShowForSpawn(anchorTooltip, spawnData)
     end
 
     local isObj = (spawnData.spawnType == "object")
-    local role = isObj and "QUEST OBJECT" or (spawnData.isVendor and "VENDOR" or (spawnData.spawnType == "loot" and "DROPS ITEM" or "TARGET MOB"))
-    local col = isObj and { 1.0, 0.83, 0.28 }
+    local role = spawnData.badge
+        or (isObj and "QUEST OBJECT" or (spawnData.isVendor and "VENDOR" or (spawnData.spawnType == "loot" and "DROPS ITEM" or "TARGET MOB")))
+    local col = (type(spawnData.badgeColor) == "table" and spawnData.badgeColor)
+        or (isObj and { 1.0, 0.83, 0.28 }
         or (spawnData.isVendor and { 0.0, 1.0, 0.59 }
-        or (spawnData.spawnType == "loot" and { 0.31, 0.82, 1.0 } or { 1.0, 0.45, 0.36 }))
+        or (spawnData.spawnType == "loot" and { 0.31, 0.82, 1.0 } or { 1.0, 0.45, 0.36 })))
 
     local sub = spawnData.levelText or ""
     if spawnData.rankLabel and spawnData.rankLabel ~= "" then
@@ -508,10 +528,12 @@ function PreviewCard.ShowForSpawn(anchorTooltip, spawnData)
     end
     if sub == "" and isObj then sub = "Interactive Object" end
 
+    local displayName = spawnData.npcName or spawnData.name or "Quest Target"
+    local npcId = (not isObj and type(spawnData.npcId) == "number" and spawnData.npcId > 0) and spawnData.npcId or nil
     local fb = (items[1] and items[1].icon) or (isObj and DEFAULT_OBJECT_ICON or "Interface\\AddOns\\QuestPad\\Icons\\map_objective.tga")
-    PopulateTooltipCard(card, role, col, spawnData.npcName or "Quest Target", sub, (not isObj) and spawnData.npcId or nil, fb, items)
     DockCardToTooltip(card, anchorTooltip, { dockSide = "MAP_TOOLTIP" })
     card:Show()
+    PopulateTooltipCard(card, role, col, displayName, sub, npcId, fb, items)
 end
 
 function PreviewCard.Hide(force)
@@ -598,10 +620,12 @@ local function TooltipHasText(tooltip, needle)
 end
 
 local function ResolveQuestFromMapTooltip(tooltip)
-    if not tooltip or not tooltip:IsShown() then return nil, false, nil end
+    if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) or not tooltip:IsShown() then return nil, false, nil end
     if not (WorldMapFrame and WorldMapFrame:IsShown()) then return nil, false, nil end
-    local owner = (type(tooltip.GetOwner) == "function") and tooltip:GetOwner() or nil
-    if not owner or ns.IsSecret(owner) then return nil, false, nil end
+    local okO, owner = pcall(tooltip.GetOwner, tooltip)
+    if not okO or type(owner) ~= "table" or ns.IsSecret(owner) or (owner.IsForbidden and owner:IsForbidden()) then
+        return nil, false, nil
+    end
 
     -- Skip QuestPad's own map pins (they already render full QuestPad tooltip + 3D preview!)
     if owner._data and owner._data.questId then return nil, false, nil end
@@ -650,7 +674,16 @@ end
 local inEnhanceTooltip = false
 local function EnhanceNativeMapQuestTooltipBody(tooltip, qid, isComp, kindHint)
     -- 1) Append QuestPad's XP, Turn-In/Giver & Drop Rates onto Blizzard's crosshair/pin tooltip (keeping controller X/Square prompts intact!)
-    if ns.QuestData and not TooltipHasText(tooltip, "QuestPad:") and not TooltipHasText(tooltip, "Turn in:") and not TooltipHasText(tooltip, "Quest Giver:") then
+    local alreadyEnhanced = TooltipHasText(tooltip, "QuestPad:")
+        or TooltipHasText(tooltip, "Turn in:")
+        or TooltipHasText(tooltip, "Quest Giver:")
+        or TooltipHasText(tooltip, "Drops:")
+        or TooltipHasText(tooltip, "Heads up:")
+        or TooltipHasText(tooltip, "Escort Quest")
+        or TooltipHasText(tooltip, "Follows:")
+        or TooltipHasText(tooltip, "Leads to:")
+        or TooltipHasText(tooltip, "Location:")
+    if ns.QuestData and not alreadyEnhanced then
         local intel = ns.QuestData.GetQuestIntel and ns.QuestData.GetQuestIntel(qid) or nil
         if intel then
             local addedHeader = false
@@ -698,9 +731,11 @@ local function EnhanceNativeMapQuestTooltipBody(tooltip, qid, isComp, kindHint)
                 end
             end
             if intel.prevNames and #intel.prevNames > 0 then
+                EnsureSpacer()
                 tooltip:AddLine("|cff8899aaFollows:|r " .. table.concat(intel.prevNames, ", "), 0.78, 0.84, 0.90, true)
             end
             if intel.nextName and intel.nextName ~= "" then
+                EnsureSpacer()
                 tooltip:AddLine("|cff8899aaLeads to:|r " .. intel.nextName, 0.78, 0.84, 0.90, true)
             end
             if ns.QuestData and ns.QuestData.GetLocationContext and ns.QuestData.FormatLocationTooltipLine then
@@ -740,7 +775,8 @@ local function EnhanceNativeMapQuestTooltipBody(tooltip, qid, isComp, kindHint)
         })
         if C_Timer and type(C_Timer.After) == "function" then
             C_Timer.After(0, function()
-                if tooltipCard and tooltipCard:IsShown() and tooltip and tooltip:IsShown() then
+                if tooltipCard and tooltipCard:IsShown() and tooltip
+                    and not (tooltip.IsForbidden and tooltip:IsForbidden()) and tooltip:IsShown() then
                     DockCardToTooltip(tooltipCard, tooltip, { dockSide = "MAP_TOOLTIP" })
                 end
             end)
@@ -751,8 +787,8 @@ end
 local function EnhanceNativeMapQuestTooltip(tooltip)
     if inEnhanceTooltip or ns.InCombat() then return end
     if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
-    local qid, isComp, kindHint = ResolveQuestFromMapTooltip(tooltip)
-    if not qid then return end
+    local okR, qid, isComp, kindHint = pcall(ResolveQuestFromMapTooltip, tooltip)
+    if not okR or not qid then return end
     inEnhanceTooltip = true
     pcall(EnhanceNativeMapQuestTooltipBody, tooltip, qid, isComp, kindHint)
     inEnhanceTooltip = false
@@ -780,7 +816,7 @@ local function OnMapQuestRowEnter(btn)
     local qid = ExtractQuestIdFromFrame(btn)
     if qid <= 0 then return end
     local isComp = IsQuestCompleteSafe(qid)
-    local useTooltip = (GameTooltip and GameTooltip:IsShown())
+    local useTooltip = (GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) and GameTooltip:IsShown())
     local anchor = useTooltip and GameTooltip
         or (WorldMapFrame and WorldMapFrame.QuestLog and WorldMapFrame.QuestLog:IsShown() and WorldMapFrame.QuestLog)
         or (QuestMapFrame and QuestMapFrame:IsShown() and QuestMapFrame)
@@ -794,7 +830,8 @@ local function OnMapQuestRowEnter(btn)
     -- Re-check 1 frame later in case Blizzard opens/resizes GameTooltip right after SelectQuestButton!
     if C_Timer and type(C_Timer.After) == "function" then
         C_Timer.After(0, function()
-            if tooltipCard and tooltipCard:IsShown() and GameTooltip and GameTooltip:IsShown()
+            if tooltipCard and tooltipCard:IsShown() and GameTooltip
+                and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) and GameTooltip:IsShown()
                 and WorldMapFrame and WorldMapFrame:IsShown() then
                 DockCardToTooltip(tooltipCard, GameTooltip, { dockSide = "MAP_TOOLTIP" })
             end
