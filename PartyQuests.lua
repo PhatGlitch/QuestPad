@@ -656,6 +656,7 @@ local function SendPartyQuestSync(force)
 end
 
 local function HandleAddonMessage(prefix, msg, channel, sender)
+    prefix = ns.SafeString(prefix, "")
     if prefix ~= PREFIX then return end
     channel = ns.SafeString(channel, "")
     if channel ~= "PARTY" and channel ~= "INSTANCE_CHAT" then return end
@@ -1657,6 +1658,7 @@ local function CreatePartyFrame()
             local otherOpen = (WorldMapFrame and WorldMapFrame:IsShown())
                 or (GameMenuFrame and GameMenuFrame:IsShown())
                 or (_G["QuestPadHubFrame"] and _G["QuestPadHubFrame"]:IsShown())
+                or (_G["QuestPadDungeonMapFrame"] and _G["QuestPadDungeonMapFrame"]:IsShown())
             if not otherOpen then
                 local l1 = ns.IsControllerButtonDown("PADLSHOULDER")
                 local r1 = ns.IsControllerButtonDown("PADRSHOULDER")

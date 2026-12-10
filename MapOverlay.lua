@@ -980,9 +980,9 @@ local function ApplyBlizzardWorldMapPins()
         end
     end
 
-    local function HidePinList(iter)
-        if not iter then return end
-        for pin in iter do
+    local function HidePinList(iter, state, init)
+        if type(iter) ~= "function" then return end
+        for pin in iter, state, init do
             ApplyToPin(pin)
         end
     end
@@ -991,9 +991,9 @@ local function ApplyBlizzardWorldMapPins()
     if type(WorldMapFrame.pinPools) == "table" and type(WorldMapFrame.EnumeratePinsByTemplate) == "function" then
         for tpl in pairs(WorldMapFrame.pinPools) do
             if IsBlizzardQuestPinTemplate(tpl) then
-                local ok, iter = pcall(WorldMapFrame.EnumeratePinsByTemplate, WorldMapFrame, tpl)
-                if ok and iter then
-                    HidePinList(iter)
+                local ok, iter, state, init = pcall(WorldMapFrame.EnumeratePinsByTemplate, WorldMapFrame, tpl)
+                if ok and type(iter) == "function" then
+                    pcall(HidePinList, iter, state, init)
                 end
             end
         end
@@ -1002,33 +1002,35 @@ local function ApplyBlizzardWorldMapPins()
     -- 2) Explicit known template list (covers pools even if pinPools isn't directly iterable)
     if type(WorldMapFrame.EnumeratePinsByTemplate) == "function" then
         for i = 1, #BLIZZARD_QUEST_TEMPLATES do
-            local ok, iter = pcall(WorldMapFrame.EnumeratePinsByTemplate, WorldMapFrame, BLIZZARD_QUEST_TEMPLATES[i])
-            if ok and iter then
-                HidePinList(iter)
+            local ok, iter, state, init = pcall(WorldMapFrame.EnumeratePinsByTemplate, WorldMapFrame, BLIZZARD_QUEST_TEMPLATES[i])
+            if ok and type(iter) == "function" then
+                pcall(HidePinList, iter, state, init)
             end
         end
     end
 
     -- 3) Catch-all via EnumerateAllPins: catches any Blizzard quest pin with questID/GetQuestID (never blobs/units/flight points!)
     if type(WorldMapFrame.EnumerateAllPins) == "function" then
-        local okA, iter = pcall(WorldMapFrame.EnumerateAllPins, WorldMapFrame)
-        if okA and iter then
-            for pin in iter do
-                if pin and not seen[pin] and type(pin.SetAlpha) == "function" then
-                    local otype = (type(pin.GetObjectType) == "function") and ns.SafeString(pin:GetObjectType(), "") or ""
-                    local tpl = ns.SafeString(pin.pinTemplate, "")
-                    if otype ~= "QuestPOIFrame" and not string.find(string.lower(tpl), "blob", 1, true) then
-                        local qid = ns.SafeNumber(pin.questID or pin.questId, 0)
-                        if qid <= 0 and type(pin.GetQuestID) == "function" then
-                            local okQ, got = pcall(pin.GetQuestID, pin)
-                            if okQ then qid = ns.SafeNumber(got, 0) end
-                        end
-                        if qid > 0 or IsBlizzardQuestPinTemplate(tpl) then
-                            ApplyToPin(pin)
+        local okA, iter, state, init = pcall(WorldMapFrame.EnumerateAllPins, WorldMapFrame)
+        if okA and type(iter) == "function" then
+            pcall(function()
+                for pin in iter, state, init do
+                    if pin and not seen[pin] and type(pin.SetAlpha) == "function" then
+                        local otype = (type(pin.GetObjectType) == "function") and ns.SafeString(pin:GetObjectType(), "") or ""
+                        local tpl = ns.SafeString(pin.pinTemplate, "")
+                        if otype ~= "QuestPOIFrame" and not string.find(string.lower(tpl), "blob", 1, true) then
+                            local qid = ns.SafeNumber(pin.questID or pin.questId, 0)
+                            if qid <= 0 and type(pin.GetQuestID) == "function" then
+                                local okQ, got = pcall(pin.GetQuestID, pin)
+                                if okQ then qid = ns.SafeNumber(got, 0) end
+                            end
+                            if qid > 0 or IsBlizzardQuestPinTemplate(tpl) then
+                                ApplyToPin(pin)
+                            end
                         end
                     end
                 end
-            end
+            end)
         end
     end
 end
@@ -2310,7 +2312,20 @@ local function InitWorldMapOverlay()
         -- Controller 1-tap Pin (R1/RB) & Open Zone / Clear Custom Pin (L1/LB):
         -- • Over a QuestPad pin: R1 pins that quest, L1 opens its zone map.
         -- • Over open map terrain: R1 drops a Custom GPS Map Pin at the joystick crosshair! L1 clears an active Custom Pin!
-        if ns.IsControllerButtonDown then
+        local canMapPadPoll = (not ns.InCombat())
+            and (ns.IsGamepadActive and ns.IsGamepadActive())
+            and (ns.IsControllerButtonDown ~= nil)
+            and not (_G["QuestPadDungeonMapFrame"] and _G["QuestPadDungeonMapFrame"]:IsShown())
+            and not (_G["QuestPadHubFrame"] and _G["QuestPadHubFrame"]:IsShown())
+            and not (GameMenuFrame and GameMenuFrame:IsShown())
+        if canMapPadPoll and type(WorldMapFrame.IsMapFocused) == "function" then
+            local okF, focused = pcall(WorldMapFrame.IsMapFocused, WorldMapFrame)
+            if okF and focused == false then
+                canMapPadPoll = false
+            end
+        end
+
+        if canMapPadPoll then
             local r1Down = ns.IsControllerButtonDown("PADRSHOULDER")
             if r1Down then
                 if mapPinBtnArmed then
@@ -2435,7 +2450,7 @@ local function AcquireMMPin(idx)
     if btn then return btn end
     btn = CreateFrame("Button", nil, mmOverlay)
     btn:SetSize(16, 16)
-    btn:RegisterForClicks("LeftButtonUp")
+    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     -- Subtle opaque dark disc backing so QuestPad's minimap icon cleanly masks any C++-baked blip beneath it
     local disc = btn:CreateTexture(nil, "BACKGROUND", nil, 0)
@@ -3187,18 +3202,25 @@ local function UpdateTaxiFlightHighlight()
     local fmf = _G["FlightMapFrame"]
     if fmf and fmf:IsShown() and type(fmf.EnumeratePinsByTemplate) == "function" then
         local canvas = (type(fmf.GetCanvas) == "function") and fmf:GetCanvas() or fmf
-        local okE, iter = pcall(fmf.EnumeratePinsByTemplate, fmf, "FlightMap_FlightPointPinTemplate")
-        if okE and iter then
-            for pin in iter do
-                local nd = pin and pin.taxiNodeData
-                if type(nd) == "table" then
-                    local nid = ns.SafeNumber(nd.nodeID, nil)
-                    local nm = ns.NavRouter.NormTaxiName(ns.SafeString(nd.name, ""))
-                    if (rec.toTaxi and nid == rec.toTaxi) or (nm ~= "" and nm == rec.normToName) then
-                        PlaceMarker(canvas, pin, 0, 0, false)
-                        return
+        local okE, iter, state, init = pcall(fmf.EnumeratePinsByTemplate, fmf, "FlightMap_FlightPointPinTemplate")
+        if okE and type(iter) == "function" then
+            local matchedPin = nil
+            pcall(function()
+                for pin in iter, state, init do
+                    local nd = pin and pin.taxiNodeData
+                    if type(nd) == "table" then
+                        local nid = ns.SafeNumber(nd.nodeID, nil)
+                        local nm = ns.NavRouter.NormTaxiName(ns.SafeString(nd.name, ""))
+                        if (rec.toTaxi and nid == rec.toTaxi) or (nm ~= "" and nm == rec.normToName) then
+                            matchedPin = pin
+                            break
+                        end
                     end
                 end
+            end)
+            if matchedPin then
+                PlaceMarker(canvas, matchedPin, 0, 0, false)
+                return
             end
         end
     end

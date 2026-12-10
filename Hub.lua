@@ -126,20 +126,7 @@ local function CreateScrollArea(parent, width, height, tabIdx)
     return outer, content
 end
 
-local function ClearPool(container)
-    if container and container._pool then
-        for i = 1, #container._pool do
-            container._pool[i]:Hide()
-        end
-        container._pool = {}
-    end
-end
-
-local function TrackPool(container, w)
-    container._pool = container._pool or {}
-    table.insert(container._pool, w)
-    return w
-end
+-- Pooled UI helpers: Tabs 1-3 reuse persistent row/FontString pools (zero frame leaks!)
 
 --------------------------------------------------------------------------------
 -- Native Gamepad Navigation (Green Focus Ring + Auto-Scroll + Combat Release)
@@ -435,8 +422,114 @@ local function BuildActiveQuestsTab(panel)
     detailBody:SetJustifyV("TOP")
     detailBody:SetSpacing(2)
 
+    local emptyFS = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    emptyFS:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -12)
+    emptyFS:SetWidth(580)
+    emptyFS:SetJustifyH("LEFT")
+    emptyFS:SetText("No active quests in your log. Switch to |cffffd448Nearby Radar|r to find quests nearby!")
+    emptyFS:Hide()
+
+    local activeRowPool = {}
+    local function AcquireActiveRow(idx)
+        local row = activeRowPool[idx]
+        if row then return row end
+
+        row = CreateFrame("Frame", nil, content, "BackdropTemplate")
+        row:SetSize(606, 56)
+        row:EnableMouse(true)
+        row:SetScript("OnEnter", function(self)
+            local qid = self._qid
+            if qid and qid ~= selectedDetailQuestId then
+                selectedDetailQuestId = qid
+                if activeQuestDetailUpdater then activeQuestDetailUpdater() end
+            end
+        end)
+
+        local bar = row:CreateTexture(nil, "ARTWORK")
+        bar:SetSize(3, 56)
+        bar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+        row.bar = bar
+
+        local rightMeta = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        rightMeta:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -6)
+        rightMeta:SetWidth(148)
+        rightMeta:SetJustifyH("RIGHT")
+        ns.ClampFontString(rightMeta, true)
+        row.rightMeta = rightMeta
+
+        local titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        titleFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
+        titleFS:SetPoint("RIGHT", rightMeta, "LEFT", -6, 0)
+        titleFS:SetJustifyH("LEFT")
+        ns.ClampFontString(titleFS, true)
+        row.titleFS = titleFS
+
+        local objFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        objFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -23)
+        objFS:SetWidth(308)
+        objFS:SetJustifyH("LEFT")
+        objFS:SetTextColor(0.78, 0.84, 0.90, 1.0)
+        ns.ClampFontString(objFS, true)
+        row.objFS = objFS
+
+        local pinBtn = CreateBtn(row, nil, 64, 20, "Pin")
+        pinBtn:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -222, 6)
+        pinBtn:SetScript("OnClick", function(self)
+            local qid = self._previewQuestId
+            if not qid then return end
+            ns.PlayClickSound(true)
+            if ns.QuestData.GetPinnedQuestId() == qid then
+                ns.QuestData.ClearPin()
+            else
+                ns.QuestData.PinQuest(qid)
+            end
+            panel:Refresh()
+        end)
+        row.pinBtn = pinBtn
+
+        local detBtn = CreateBtn(row, nil, 66, 20, "Details")
+        detBtn:SetPoint("LEFT", pinBtn, "RIGHT", 4, 0)
+        detBtn:SetScript("OnClick", function(self)
+            local qid = self._previewQuestId
+            if not qid then return end
+            ns.PlayClickSound(true)
+            selectedDetailQuestId = qid
+            panel:Refresh()
+        end)
+        row.detBtn = detBtn
+
+        local shareBtn = CreateBtn(row, nil, 60, 20, "Share")
+        shareBtn:SetPoint("LEFT", detBtn, "RIGHT", 4, 0)
+        shareBtn:SetScript("OnClick", function(self)
+            local qid = self._previewQuestId
+            if not qid then return end
+            ns.PlayClickSound(true)
+            ns.QuestData.ShareQuest(qid)
+        end)
+        row.shareBtn = shareBtn
+
+        local abBtn = CreateBtn(row, nil, 76, 20, "Abandon")
+        abBtn:SetPoint("LEFT", shareBtn, "RIGHT", 4, 0)
+        abBtn:SetScript("OnClick", function(self)
+            local qid = self._previewQuestId
+            if not qid then return end
+            ns.PlayClickSound(true)
+            if abandonConfirmQuestId == qid then
+                abandonConfirmQuestId = nil
+                ns.QuestData.AbandonQuest(qid)
+            else
+                abandonConfirmQuestId = qid
+                abandonConfirmUntil = (GetTime and GetTime() or 0) + 4.5
+                panel:Refresh()
+            end
+        end)
+        row.abBtn = abBtn
+
+        activeRowPool[idx] = row
+        return row
+    end
+
     panel.Refresh = function()
-        ClearPool(content)
         ResetDynamicFocusables(1, staticCount)
 
         local quests = ns.QuestData.GetActiveQuests(true)
@@ -449,11 +542,8 @@ local function BuildActiveQuestsTab(panel)
             #quests, pinStatus, ns.QuestData.GetDataSourceLabel()))
 
         if #quests == 0 then
-            local empty = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
-            empty:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -12)
-            empty:SetWidth(580)
-            empty:SetJustifyH("LEFT")
-            empty:SetText("No active quests in your log. Switch to |cffffd448Nearby Radar|r to find quests nearby!")
+            for i = 1, #activeRowPool do activeRowPool[i]:Hide() end
+            emptyFS:Show()
             content:SetHeight(50)
             if detailPreview then detailPreview:Hide() end
             if detailItems then detailItems:Hide() end
@@ -466,6 +556,7 @@ local function BuildActiveQuestsTab(panel)
             detailBody:SetText("|cff8899aaSelect any active quest to inspect objectives and turn-in details.|r")
             return
         end
+        emptyFS:Hide()
 
         if not selectedDetailQuestId or not ns.QuestData.GetQuestById(selectedDetailQuestId) then
             selectedDetailQuestId = pinnedId or quests[1].questId
@@ -479,53 +570,34 @@ local function BuildActiveQuestsTab(panel)
         local y = 0
         for i = 1, #quests do
             local q = quests[i]
-            local isPinned = (q.questId == pinnedId)
+            local qid = q.questId
+            local isPinned = (qid == pinnedId)
 
-            local row = TrackPool(content, CreateFrame("Frame", nil, content, "BackdropTemplate"))
-            row:SetSize(606, 56)
+            local row = AcquireActiveRow(i)
+            row._qid = qid
+            row:ClearAllPoints()
             row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
             ns.ApplyBackdropStyle(row, ns.BACKDROP_CLASSIC_CARD, 0.11, 0.13, 0.18, 0.92, 0.25, 0.45, 0.60, 0.70)
-            row:EnableMouse(true)
-            local rowQid = q.questId
-            row:SetScript("OnEnter", function()
-                if rowQid and rowQid ~= selectedDetailQuestId then
-                    selectedDetailQuestId = rowQid
-                    if activeQuestDetailUpdater then activeQuestDetailUpdater() end
-                end
-            end)
 
-            local bar = row:CreateTexture(nil, "ARTWORK")
-            bar:SetSize(3, 56)
-            bar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
             if isPinned then
-                bar:SetColorTexture(0.31, 0.82, 1.0, 1.0)
+                row.bar:SetColorTexture(0.31, 0.82, 1.0, 1.0)
             elseif q.isComplete then
-                bar:SetColorTexture(0.0, 1.0, 0.59, 0.95)
+                row.bar:SetColorTexture(0.0, 1.0, 0.59, 0.95)
             elseif q.isFailed then
-                bar:SetColorTexture(1.0, 0.35, 0.35, 0.95)
+                row.bar:SetColorTexture(1.0, 0.35, 0.35, 0.95)
             else
-                bar:SetColorTexture(0.45, 0.52, 0.62, 0.75)
+                row.bar:SetColorTexture(0.45, 0.52, 0.62, 0.75)
             end
 
-            local rightMeta = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            rightMeta:SetPoint("TOPRIGHT", row, "TOPRIGHT", -8, -6)
-            rightMeta:SetWidth(148)
-            rightMeta:SetJustifyH("RIGHT")
-            ns.ClampFontString(rightMeta, true)
             local distStr = ns.FormatYards(q.dist)
-            rightMeta:SetText(string.format("|cff8899aa%s|r  |cffffffff%s|r", ns.Truncate(q.zoneName, 14), distStr))
+            row.rightMeta:SetText(string.format("|cff8899aa%s|r  |cffffffff%s|r", ns.Truncate(q.zoneName, 14), distStr))
 
-            local titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            titleFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
-            titleFS:SetPoint("RIGHT", rightMeta, "LEFT", -6, 0)
-            titleFS:SetJustifyH("LEFT")
-            ns.ClampFontString(titleFS, true)
             local tColor = q.isComplete and "|cff00ff96" or (isPinned and "|cff4fd1ff" or "|cffffffff")
             local badge = isPinned and "|cff4fd1ff[PIN]|r " or (q.isComplete and "|cff00ff96[?]|r " or "")
             local locTag = ""
             if ns.QuestData and ns.QuestData.GetLocationContext and ns.QuestData.FormatLocationTag then
                 local qLoc = ns.QuestData.GetLocationContext({
-                    questId = q.questId,
+                    questId = qid,
                     kind = q.isComplete and "TURNIN" or "OBJECTIVE",
                     uiMapId = q.target and q.target.uiMapId,
                     x = q.target and q.target.x,
@@ -534,69 +606,30 @@ local function BuildActiveQuestsTab(panel)
                 local tStr = ns.QuestData.FormatLocationTag(qLoc)
                 if tStr ~= "" then locTag = " " .. tStr end
             end
-            titleFS:SetText(string.format("%s%s[%d] %s|r%s", badge, tColor, q.level or 0, q.title, locTag))
+            row.titleFS:SetText(string.format("%s%s[%d] %s|r%s", badge, tColor, q.level or 0, q.title, locTag))
+            row.objFS:SetText(q.progressSummary)
 
-            local objFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            objFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -23)
-            objFS:SetWidth(308)
-            objFS:SetJustifyH("LEFT")
-            objFS:SetTextColor(0.78, 0.84, 0.90, 1.0)
-            ns.ClampFontString(objFS, true)
-            objFS:SetText(q.progressSummary)
+            row.pinBtn._previewQuestId = qid
+            row.pinBtn:SetText(isPinned and "Unpin" or "Pin")
+            RegisterFocusable(1, row.pinBtn)
 
-            -- 4 Concise 1-Tap Action Buttons on the Right
-            local qid = q.questId
+            row.detBtn._previewQuestId = qid
+            RegisterFocusable(1, row.detBtn)
 
-            local pinBtn = CreateBtn(row, 1, 64, 20, isPinned and "Unpin" or "Pin")
-            pinBtn._previewQuestId = qid
-            pinBtn:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -222, 6)
-            pinBtn:SetScript("OnClick", function()
-                ns.PlayClickSound(true)
-                if ns.QuestData.GetPinnedQuestId() == qid then
-                    ns.QuestData.ClearPin()
-                else
-                    ns.QuestData.PinQuest(qid)
-                end
-                panel:Refresh()
-            end)
-
-            local detBtn = CreateBtn(row, 1, 66, 20, "Details")
-            detBtn._previewQuestId = qid
-            detBtn:SetPoint("LEFT", pinBtn, "RIGHT", 4, 0)
-            detBtn:SetScript("OnClick", function()
-                ns.PlayClickSound(true)
-                selectedDetailQuestId = qid
-                panel:Refresh()
-            end)
-
-            local shareBtn = CreateBtn(row, 1, 60, 20, "Share")
-            shareBtn._previewQuestId = qid
-            shareBtn:SetPoint("LEFT", detBtn, "RIGHT", 4, 0)
-            if not q.isPushable then
-                shareBtn:Disable()
-            end
-            shareBtn:SetScript("OnClick", function()
-                ns.PlayClickSound(true)
-                ns.QuestData.ShareQuest(qid)
-            end)
+            row.shareBtn._previewQuestId = qid
+            if q.isPushable then row.shareBtn:Enable() else row.shareBtn:Disable() end
+            RegisterFocusable(1, row.shareBtn)
 
             local isConfirming = (abandonConfirmQuestId == qid)
-            local abBtn = CreateBtn(row, 1, 76, 20, isConfirming and "|cffff5555Confirm?|r" or "Abandon")
-            abBtn._previewQuestId = qid
-            abBtn:SetPoint("LEFT", shareBtn, "RIGHT", 4, 0)
-            abBtn:SetScript("OnClick", function()
-                ns.PlayClickSound(true)
-                if abandonConfirmQuestId == qid then
-                    abandonConfirmQuestId = nil
-                    ns.QuestData.AbandonQuest(qid)
-                else
-                    abandonConfirmQuestId = qid
-                    abandonConfirmUntil = (GetTime and GetTime() or 0) + 4.5
-                    panel:Refresh()
-                end
-            end)
+            row.abBtn._previewQuestId = qid
+            row.abBtn:SetText(isConfirming and "|cffff5555Confirm?|r" or "Abandon")
+            RegisterFocusable(1, row.abBtn)
 
+            row:Show()
             y = y - 60
+        end
+        for i = #quests + 1, #activeRowPool do
+            activeRowPool[i]:Hide()
         end
 
         content:SetHeight(math.max(20, math.abs(y)))
@@ -696,48 +729,157 @@ local function BuildPartyTab(panel)
     local scrollOuter, content = CreateScrollArea(panel, 650, 394, 2)
     scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -32)
 
+    local emptyFS = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    emptyFS:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -14)
+    emptyFS:SetWidth(580)
+    emptyFS:SetJustifyH("LEFT")
+    emptyFS:SetText("Join a party or raid to view your teammates' active quests, drop rates, and pin their objectives straight to your Compass & Map with your controller.")
+    emptyFS:Hide()
+
+    local memberHdrPool = {}
+    local memberNonePool = {}
+    local partyRowPool = {}
+
+    local function AcquireMemberHdr(idx)
+        local fs = memberHdrPool[idx]
+        if not fs then
+            fs = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            fs:SetWidth(596)
+            fs:SetJustifyH("LEFT")
+            ns.ClampFontString(fs, true)
+            memberHdrPool[idx] = fs
+        end
+        return fs
+    end
+
+    local function AcquireMemberNone(idx)
+        local fs = memberNonePool[idx]
+        if not fs then
+            fs = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            fs:SetWidth(580)
+            fs:SetJustifyH("LEFT")
+            fs:SetText("|cff778899No quests detected yet — target a nearby mob or press Rescan Group.|r")
+            memberNonePool[idx] = fs
+        end
+        return fs
+    end
+
+    local function AcquirePartyRow(idx)
+        local row = partyRowPool[idx]
+        if row then return row end
+
+        row = CreateFrame("Frame", nil, content, "BackdropTemplate")
+        row:SetSize(606, 56)
+        row:EnableMouse(true)
+
+        local stripe = row:CreateTexture(nil, "ARTWORK")
+        stripe:SetSize(3, 56)
+        stripe:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+        row.stripe = stripe
+
+        local pinBtn = CreateBtn(row, nil, 74, 22, "Pin")
+        pinBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+        pinBtn:SetScript("OnClick", function()
+            local q = row._quest
+            if not q then return end
+            ns.PlayClickSound(true)
+            if ns.PartyQuests and ns.PartyQuests.PinQuestEntry then
+                ns.PartyQuests.PinQuestEntry(q, row._memberName)
+            end
+            panel:Refresh()
+        end)
+        row.pinBtn = pinBtn
+
+        local function ShowPartyRowPreview()
+            local q = row._quest
+            if q and q.questId and q.questId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForQuest then
+                ns.PreviewCard.ShowForQuest(mainFrame, q.questId, { isComplete = q.isComplete })
+            end
+        end
+        local function HidePartyRowPreview()
+            if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+        end
+        row:SetScript("OnEnter", ShowPartyRowPreview)
+        row:SetScript("OnLeave", HidePartyRowPreview)
+        pinBtn:HookScript("OnEnter", ShowPartyRowPreview)
+        pinBtn:HookScript("OnLeave", HidePartyRowPreview)
+
+        local metaFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        metaFS:SetPoint("TOPRIGHT", pinBtn, "TOPLEFT", -8, 10)
+        metaFS:SetWidth(120)
+        metaFS:SetJustifyH("RIGHT")
+        ns.ClampFontString(metaFS, true)
+        row.metaFS = metaFS
+
+        local tFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        tFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
+        tFS:SetPoint("RIGHT", metaFS, "LEFT", -6, 0)
+        tFS:SetJustifyH("LEFT")
+        ns.ClampFontString(tFS, true)
+        row.tFS = tFS
+
+        local sub1 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sub1:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -23)
+        sub1:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
+        sub1:SetJustifyH("LEFT")
+        sub1:SetTextColor(0.80, 0.86, 0.92, 1.0)
+        ns.ClampFontString(sub1, true)
+        row.sub1 = sub1
+
+        local sub2 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sub2:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -38)
+        sub2:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
+        sub2:SetJustifyH("LEFT")
+        sub2:SetTextColor(0.66, 0.74, 0.84, 1.0)
+        ns.ClampFontString(sub2, true)
+        row.sub2 = sub2
+
+        partyRowPool[idx] = row
+        return row
+    end
+
     panel.Refresh = function()
-        ClearPool(content)
         ResetDynamicFocusables(2, staticCount)
 
         local members = (ns.PartyQuests and ns.PartyQuests.GetMembers) and ns.PartyQuests.GetMembers() or {}
         if #members == 0 then
+            for i = 1, #memberHdrPool do memberHdrPool[i]:Hide() end
+            for i = 1, #memberNonePool do memberNonePool[i]:Hide() end
+            for i = 1, #partyRowPool do partyRowPool[i]:Hide() end
             hdrInfo:SetText("|cff8899aaNot currently in a party or raid.|r")
-            local empty = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
-            empty:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -14)
-            empty:SetWidth(580)
-            empty:SetJustifyH("LEFT")
-            empty:SetText("Join a party or raid to view your teammates' active quests, drop rates, and pin their objectives straight to your Compass & Map with your controller.")
+            emptyFS:Show()
             content:SetHeight(64)
             return
         end
+        emptyFS:Hide()
 
         hdrInfo:SetText(string.format("|cffb49bffGroup Members:|r %d  |cff8899aa(D-Pad + Select to Pin to Compass & Map)|r", #members))
 
         local pinnedId = ns.QuestData.GetPinnedQuestId()
         local pinnedWp = ns.QuestData.GetPinnedWaypoint()
         local y = 0
+        local hdrIdx, noneIdx, rowIdx = 0, 0, 0
 
         for m = 1, #members do
             local mem = members[m]
-            local mHdr = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontNormal"))
+            hdrIdx = hdrIdx + 1
+            local mHdr = AcquireMemberHdr(hdrIdx)
+            mHdr:ClearAllPoints()
             mHdr:SetPoint("TOPLEFT", content, "TOPLEFT", 4, y - 4)
-            mHdr:SetWidth(596)
-            mHdr:SetJustifyH("LEFT")
-            ns.ClampFontString(mHdr, true)
             local hexPrefix = (type(mem.classHex) == "string" and mem.classHex ~= "")
                 and (string.sub(mem.classHex, 1, 4) == "|cff" and mem.classHex or ("|cff" .. mem.classHex))
                 or "|cffffffff"
             mHdr:SetText(string.format("%s%s|r  |cff8899aa(Lv %d — %d quests)|r",
                 hexPrefix, mem.name, mem.level or 0, #mem.quests))
+            mHdr:Show()
             y = y - 22
 
             if #mem.quests == 0 then
-                local noneFS = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"))
+                noneIdx = noneIdx + 1
+                local noneFS = AcquireMemberNone(noneIdx)
+                noneFS:ClearAllPoints()
                 noneFS:SetPoint("TOPLEFT", content, "TOPLEFT", 14, y - 2)
-                noneFS:SetWidth(580)
-                noneFS:SetJustifyH("LEFT")
-                noneFS:SetText("|cff778899No quests detected yet — target a nearby mob or press Rescan Group.|r")
+                noneFS:Show()
                 y = y - 22
             else
                 for qi = 1, #mem.quests do
@@ -747,86 +889,44 @@ local function BuildPartyTab(panel)
                             or (pinnedWp.title and q.title and string.find(pinnedWp.title, q.title, 1, true))))
                     local intel = (q.questId and q.questId > 0 and ns.QuestData.GetQuestIntel) and ns.QuestData.GetQuestIntel(q.questId) or nil
 
-                    local row = TrackPool(content, CreateFrame("Frame", nil, content, "BackdropTemplate"))
-                    row:SetSize(606, 56)
+                    rowIdx = rowIdx + 1
+                    local row = AcquirePartyRow(rowIdx)
+                    row._quest = q
+                    row._memberName = mem.name
+                    row:ClearAllPoints()
                     row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
                     ns.ApplyBackdropStyle(row, ns.BACKDROP_CLASSIC_CARD, 0.10, 0.10, 0.16, 0.94, 0.62, 0.48, 1.0, 0.70)
 
-                    local stripe = row:CreateTexture(nil, "ARTWORK")
-                    stripe:SetSize(3, 56)
-                    stripe:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
                     if isPinned then
-                        stripe:SetColorTexture(0.76, 0.56, 1.0, 1.0)
+                        row.stripe:SetColorTexture(0.76, 0.56, 1.0, 1.0)
                     elseif q.isComplete then
-                        stripe:SetColorTexture(0.0, 1.0, 0.59, 0.95)
+                        row.stripe:SetColorTexture(0.0, 1.0, 0.59, 0.95)
                     else
-                        stripe:SetColorTexture(0.55, 0.44, 0.88, 0.85)
+                        row.stripe:SetColorTexture(0.55, 0.44, 0.88, 0.85)
                     end
 
-                    local pinBtn = CreateBtn(row, 2, 74, 22, isPinned and "Unpin" or "Pin")
-                    pinBtn._previewQuestId = q.questId
-                    pinBtn._previewIsComplete = q.isComplete
-                    pinBtn._previewKind = q.isComplete and "TURNIN" or "OBJECTIVE"
-                    pinBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-                    pinBtn:SetScript("OnClick", function()
-                        ns.PlayClickSound(true)
-                        if ns.PartyQuests and ns.PartyQuests.PinQuestEntry then
-                            ns.PartyQuests.PinQuestEntry(q, mem.name)
-                        end
-                        panel:Refresh()
-                    end)
-                    local function ShowPartyRowPreview()
-                        if q.questId and q.questId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForQuest then
-                            ns.PreviewCard.ShowForQuest(mainFrame, q.questId, { isComplete = q.isComplete })
-                        end
-                    end
-                    local function HidePartyRowPreview()
-                        if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
-                    end
-                    row:EnableMouse(true)
-                    row:SetScript("OnEnter", ShowPartyRowPreview)
-                    row:SetScript("OnLeave", HidePartyRowPreview)
-                    pinBtn:HookScript("OnEnter", ShowPartyRowPreview)
-                    pinBtn:HookScript("OnLeave", HidePartyRowPreview)
+                    row.pinBtn._previewQuestId = q.questId
+                    row.pinBtn._previewIsComplete = q.isComplete
+                    row.pinBtn._previewKind = q.isComplete and "TURNIN" or "OBJECTIVE"
+                    row.pinBtn:SetText(isPinned and "Unpin" or "Pin")
+                    RegisterFocusable(2, row.pinBtn)
 
-                    local metaFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                    metaFS:SetPoint("TOPRIGHT", pinBtn, "TOPLEFT", -8, 10)
-                    metaFS:SetWidth(120)
-                    metaFS:SetJustifyH("RIGHT")
-                    ns.ClampFontString(metaFS, true)
                     local xpPart = (intel and intel.xp and intel.xp > 0) and ("|cff00ff96+" .. ns.QuestData.FormatXP(intel.xp) .. "|r ") or ""
                     local distPart = (q.dist and q.dist < 900000) and ns.FormatYards(q.dist) or ns.SafeString(q.progressText, "")
-                    metaFS:SetText(xpPart .. "|cffffffff" .. distPart .. "|r")
+                    row.metaFS:SetText(xpPart .. "|cffffffff" .. distPart .. "|r")
 
-                    local tFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-                    tFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
-                    tFS:SetPoint("RIGHT", metaFS, "LEFT", -6, 0)
-                    tFS:SetJustifyH("LEFT")
-                    ns.ClampFontString(tFS, true)
                     local lvStr = (q.level and q.level > 0) and string.format("[%d] ", q.level) or ""
                     local pinTag = isPinned and "|cffb49bff[PIN]|r " or ""
-                    tFS:SetText(pinTag .. "|cffffffff" .. lvStr .. ns.SafeString(q.title, "Quest") .. "|r")
+                    row.tFS:SetText(pinTag .. "|cffffffff" .. lvStr .. ns.SafeString(q.title, "Quest") .. "|r")
 
-                    local sub1 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                    sub1:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -23)
-                    sub1:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
-                    sub1:SetJustifyH("LEFT")
-                    sub1:SetTextColor(0.80, 0.86, 0.92, 1.0)
-                    ns.ClampFontString(sub1, true)
                     if q.isComplete then
-                        sub1:SetText("|cff00ff96? Ready to Turn In: " .. ns.SafeString(q.finisherName or (intel and intel.finisherName), "Quest Giver") .. "|r")
+                        row.sub1:SetText("|cff00ff96? Ready to Turn In: " .. ns.SafeString(q.finisherName or (intel and intel.finisherName), "Quest Giver") .. "|r")
                     elseif q.objectiveLines and q.objectiveLines[1] then
-                        sub1:SetText("- " .. q.objectiveLines[1].text)
+                        row.sub1:SetText("- " .. q.objectiveLines[1].text)
                     else
-                        sub1:SetText(ns.SafeString(q.progressText, "Active"))
+                        row.sub1:SetText(ns.SafeString(q.progressText, "Active"))
                     end
 
-                    local sub2 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                    sub2:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -38)
-                    sub2:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
-                    sub2:SetJustifyH("LEFT")
-                    sub2:SetTextColor(0.66, 0.74, 0.84, 1.0)
-                    ns.ClampFontString(sub2, true)
                     if intel and not q.isComplete and intel.itemDrops and #intel.itemDrops > 0 then
                         local idr = intel.itemDrops[1]
                         local dParts = {}
@@ -835,16 +935,21 @@ local function BuildPartyTab(panel)
                             local rStr = s.isVendor and "|cff00ff96Vendor|r" or (type(s.rate) == "number" and ns.QuestData.FormatDropRate(s.rate) or "Object")
                             table.insert(dParts, s.name .. " (" .. rStr .. ")")
                         end
-                        sub2:SetText("|cff4fd1ffDrops:|r " .. table.concat(dParts, ", "))
+                        row.sub2:SetText("|cff4fd1ffDrops:|r " .. table.concat(dParts, ", "))
                     else
-                        sub2:SetText(q.zoneName and q.zoneName ~= "" and q.zoneName or (q.isShared and "|cff00ff96Shared with you|r" or "|cff8899aaParty member quest|r"))
+                        row.sub2:SetText(q.zoneName and q.zoneName ~= "" and q.zoneName or (q.isShared and "|cff00ff96Shared with you|r" or "|cff8899aaParty member quest|r"))
                     end
 
+                    row:Show()
                     y = y - 60
                 end
             end
             y = y - 6
         end
+
+        for i = hdrIdx + 1, #memberHdrPool do memberHdrPool[i]:Hide() end
+        for i = noneIdx + 1, #memberNonePool do memberNonePool[i]:Hide() end
+        for i = rowIdx + 1, #partyRowPool do partyRowPool[i]:Hide() end
 
         content:SetHeight(math.max(20, math.abs(y)))
     end
@@ -895,8 +1000,85 @@ local function BuildRadarTab(panel)
     local scrollOuter, content = CreateScrollArea(panel, 650, 394, 3)
     scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -32)
 
+    local emptyFS = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    emptyFS:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -12)
+    emptyFS:SetWidth(580)
+    emptyFS:SetJustifyH("LEFT")
+    emptyFS:Hide()
+
+    local radarRowPool = {}
+    local function AcquireRadarRow(idx)
+        local row = radarRowPool[idx]
+        if row then return row end
+
+        row = CreateFrame("Frame", nil, content, "BackdropTemplate")
+        row:SetSize(606, 44)
+        row:EnableMouse(true)
+
+        local stripe = row:CreateTexture(nil, "ARTWORK")
+        stripe:SetSize(3, 44)
+        stripe:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+        row.stripe = stripe
+
+        local pinBtn = CreateBtn(row, nil, 74, 22, "Pin")
+        pinBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+        pinBtn:SetScript("OnClick", function()
+            local it = row._item
+            if not it then return end
+            ns.PlayClickSound(true)
+            if it.kind == "PICKUP" then
+                ns.QuestData.PinWaypoint(it)
+            else
+                ns.QuestData.PinQuest(it.questId)
+            end
+            panel:Refresh()
+        end)
+        row.pinBtn = pinBtn
+
+        local function ShowRadarRowPreview()
+            local it = row._item
+            if it and it.questId and it.questId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForQuest then
+                ns.PreviewCard.ShowForQuest(mainFrame, it.questId, {
+                    isComplete = (it.kind == "TURNIN"),
+                    kindHint = it.kind,
+                })
+            end
+        end
+        local function HideRadarRowPreview()
+            if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+        end
+        row:SetScript("OnEnter", ShowRadarRowPreview)
+        row:SetScript("OnLeave", HideRadarRowPreview)
+        pinBtn:HookScript("OnEnter", ShowRadarRowPreview)
+        pinBtn:HookScript("OnLeave", HideRadarRowPreview)
+
+        local distFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        distFS:SetPoint("RIGHT", pinBtn, "LEFT", -8, 6)
+        distFS:SetWidth(116)
+        distFS:SetJustifyH("RIGHT")
+        ns.ClampFontString(distFS, true)
+        row.distFS = distFS
+
+        local titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        titleFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
+        titleFS:SetPoint("RIGHT", distFS, "LEFT", -6, 0)
+        titleFS:SetJustifyH("LEFT")
+        ns.ClampFontString(titleFS, true)
+        row.titleFS = titleFS
+
+        local subFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        subFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -24)
+        subFS:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
+        subFS:SetJustifyH("LEFT")
+        subFS:SetTextColor(0.76, 0.82, 0.88, 1.0)
+        ns.ClampFontString(subFS, true)
+        row.subFS = subFS
+
+        radarRowPool[idx] = row
+        return row
+    end
+
     panel.Refresh = function()
-        ClearPool(content)
         ResetDynamicFocusables(3, staticCount)
 
         for key, btn in pairs(filterBtns) do
@@ -917,20 +1099,19 @@ local function BuildRadarTab(panel)
         end
 
         if #items == 0 then
-            local empty = TrackPool(content, content:CreateFontString(nil, "OVERLAY", "GameFontHighlight"))
-            empty:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -12)
-            empty:SetWidth(580)
-            empty:SetJustifyH("LEFT")
+            for i = 1, #radarRowPool do radarRowPool[i]:Hide() end
             if not pos then
-                empty:SetText("Nearby Radar is paused inside dungeons/raids where player coordinates are unavailable.")
+                emptyFS:SetText("Nearby Radar is paused inside dungeons/raids where player coordinates are unavailable.")
             elseif not ns.QuestData.IsQuestieReady() then
-                empty:SetText("QuestieDB is not loaded or still initializing. Active quests will appear once coordinates are found.")
+                emptyFS:SetText("QuestieDB is not loaded or still initializing. Active quests will appear once coordinates are found.")
             else
-                empty:SetText("No matching quests or objectives found in this zone. Try switching filter to |cffffffffAll|r.")
+                emptyFS:SetText("No matching quests or objectives found in this zone. Try switching filter to |cffffffffAll|r.")
             end
+            emptyFS:Show()
             content:SetHeight(60)
             return
         end
+        emptyFS:Hide()
 
         local pinnedQuestId = ns.QuestData.GetPinnedQuestId()
         local pinnedWp = ns.QuestData.GetPinnedWaypoint()
@@ -941,70 +1122,33 @@ local function BuildRadarTab(panel)
             local isPinned = (it.kind ~= "PICKUP" and pinnedQuestId == it.questId)
                 or (pinnedWp and pinnedWp.questId == it.questId and pinnedWp.kind == it.kind)
 
-            local row = TrackPool(content, CreateFrame("Frame", nil, content, "BackdropTemplate"))
-            row:SetSize(606, 44)
+            local row = AcquireRadarRow(i)
+            row._item = it
+            row:ClearAllPoints()
             row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
             ns.ApplyBackdropStyle(row, ns.BACKDROP_CLASSIC_CARD, 0.10, 0.12, 0.16, 0.92, 0.25, 0.45, 0.60, 0.70)
 
-            local stripe = row:CreateTexture(nil, "ARTWORK")
-            stripe:SetSize(3, 44)
-            stripe:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
             local tagText
             if it.kind == "PICKUP" then
-                stripe:SetColorTexture(1.0, 0.83, 0.28, 0.95)
+                row.stripe:SetColorTexture(1.0, 0.83, 0.28, 0.95)
                 tagText = "|cffffd448[!]|r"
             elseif it.kind == "TURNIN" then
-                stripe:SetColorTexture(0.0, 1.0, 0.59, 0.95)
+                row.stripe:SetColorTexture(0.0, 1.0, 0.59, 0.95)
                 tagText = "|cff00ff96[?]|r"
             else
-                stripe:SetColorTexture(0.31, 0.82, 1.0, 0.95)
+                row.stripe:SetColorTexture(0.31, 0.82, 1.0, 0.95)
                 tagText = "|cff4fd1ff[O]|r"
             end
 
-            local pinBtn = CreateBtn(row, 3, 74, 22, isPinned and "Pinned" or "Pin")
-            pinBtn._previewQuestId = it.questId
-            pinBtn._previewIsComplete = (it.kind == "TURNIN")
-            pinBtn._previewKind = it.kind
-            pinBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-            pinBtn:SetScript("OnClick", function()
-                ns.PlayClickSound(true)
-                if it.kind == "PICKUP" then
-                    ns.QuestData.PinWaypoint(it)
-                else
-                    ns.QuestData.PinQuest(it.questId)
-                end
-                panel:Refresh()
-            end)
-            local function ShowRadarRowPreview()
-                if it.questId and it.questId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForQuest then
-                    ns.PreviewCard.ShowForQuest(mainFrame, it.questId, {
-                        isComplete = (it.kind == "TURNIN"),
-                        kindHint = it.kind,
-                    })
-                end
-            end
-            local function HideRadarRowPreview()
-                if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
-            end
-            row:EnableMouse(true)
-            row:SetScript("OnEnter", ShowRadarRowPreview)
-            row:SetScript("OnLeave", HideRadarRowPreview)
-            pinBtn:HookScript("OnEnter", ShowRadarRowPreview)
-            pinBtn:HookScript("OnLeave", HideRadarRowPreview)
+            row.pinBtn._previewQuestId = it.questId
+            row.pinBtn._previewIsComplete = (it.kind == "TURNIN")
+            row.pinBtn._previewKind = it.kind
+            row.pinBtn:SetText(isPinned and "Pinned" or "Pin")
+            RegisterFocusable(3, row.pinBtn)
 
-            local distFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            distFS:SetPoint("RIGHT", pinBtn, "LEFT", -8, 6)
-            distFS:SetWidth(116)
-            distFS:SetJustifyH("RIGHT")
-            ns.ClampFontString(distFS, true)
             local xpMeta = (it.xp and it.xp > 0) and ("|cff00ff96+" .. ns.QuestData.FormatXP(it.xp) .. "|r  ") or ""
-            distFS:SetText(xpMeta .. "|cffffffff" .. ns.FormatYards(it.dist) .. "|r")
+            row.distFS:SetText(xpMeta .. "|cffffffff" .. ns.FormatYards(it.dist) .. "|r")
 
-            local titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            titleFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -6)
-            titleFS:SetPoint("RIGHT", distFS, "LEFT", -6, 0)
-            titleFS:SetJustifyH("LEFT")
-            ns.ClampFontString(titleFS, true)
             local rLocTag = ""
             if ns.QuestData and ns.QuestData.GetLocationContext and ns.QuestData.FormatLocationTag then
                 local rLoc = ns.QuestData.GetLocationContext({
@@ -1021,17 +1165,14 @@ local function BuildRadarTab(panel)
             if ns.QuestData and ns.QuestData.IsEscortQuest and ns.QuestData.IsEscortQuest(it.questId) then
                 rLocTag = rLocTag .. " |cffffa834[Escort]|r"
             end
-            titleFS:SetText(string.format("%s [%d] %s%s", tagText, it.level or 0, it.title, rLocTag))
+            row.titleFS:SetText(string.format("%s [%d] %s%s", tagText, it.level or 0, it.title, rLocTag))
+            row.subFS:SetText(string.format("%s  |cff778899(%s)|r", ns.SafeString(it.subtext, ""), ns.Truncate(it.zoneName, 16)))
 
-            local subFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            subFS:SetPoint("TOPLEFT", row, "TOPLEFT", 10, -24)
-            subFS:SetPoint("RIGHT", pinBtn, "LEFT", -8, 0)
-            subFS:SetJustifyH("LEFT")
-            subFS:SetTextColor(0.76, 0.82, 0.88, 1.0)
-            ns.ClampFontString(subFS, true)
-            subFS:SetText(string.format("%s  |cff778899(%s)|r", ns.SafeString(it.subtext, ""), ns.Truncate(it.zoneName, 16)))
-
+            row:Show()
             y = y - 48
+        end
+        for i = #items + 1, #radarRowPool do
+            radarRowPool[i]:Hide()
         end
 
         content:SetHeight(math.max(20, math.abs(y)))

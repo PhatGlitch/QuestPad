@@ -123,7 +123,7 @@ local function PickBestDefaultDungeon()
     local bestD, bestCount = nil, 0
     for i = 1, #list do
         local d = list[i]
-        local snap = DD.BuildDungeonSnapshot(d)
+        local snap = DD.BuildDungeonSnapshot(d, { skipAvailable = true })
         local cnt = #(snap.active or {}) + #(snap.turnins or {})
         if cnt > bestCount then
             bestCount = cnt
@@ -889,8 +889,14 @@ local function EnsureMainFrame()
 
     -- Zero-Taint Gamepad Navigation (registered via SecureHandlerStateTemplate combat auto-release!)
     f:SetScript("OnGamePadButtonDown", function(self, btn)
-        if not self:IsShown() or ns.InCombat() then return end
+        if ns.InCombat() then return end
+        if not self:IsShown() then
+            ns.SetGamepadCapture(self, false)
+            if self.SetPropagateKeyboardInput then pcall(self.SetPropagateKeyboardInput, self, true) end
+            return
+        end
         local list = ns.DungeonData and ns.DungeonData.GetAll() or {}
+        local handled = true
         if btn == "PAD2" or btn == "PADRSTICK" then
             ns.PlayClickSound(false)
             DungeonMap.Hide()
@@ -966,6 +972,11 @@ local function EnsureMainFrame()
             local nextA = (cur > 0.88 and 0.80) or (cur > 0.68 and 0.60) or (cur > 0.48 and 0.40) or 1.00
             ns.PlayClickSound(true)
             DungeonMap.SetAlpha(nextA)
+        else
+            handled = false
+        end
+        if self.SetPropagateKeyboardInput and not ns.InCombat() then
+            pcall(self.SetPropagateKeyboardInput, self, not handled)
         end
     end)
     ns.RegisterGamepadCaptureFrame(f)

@@ -1253,7 +1253,7 @@ local function CollectQuestTargetNpcIds(qObj, db)
     return npcSet
 end
 
-function DungeonData.BuildDungeonSnapshot(dungeon)
+function DungeonData.BuildDungeonSnapshot(dungeon, opts)
     local snap = {
         dungeon = dungeon,
         active = {},
@@ -1399,6 +1399,7 @@ function DungeonData.BuildDungeonSnapshot(dungeon)
     end
 
     -- 2) Available (!) Quests for this dungeon that the player does NOT have yet
+    if not (opts and opts.skipAvailable) then
     local idx = BuildDungeonAvailableIndex()
     local candIds = idx and idx[dungeon.id] or nil
     local playerLv = (type(UnitLevel) == "function") and ns.SafeNumber(UnitLevel("player"), 60) or 60
@@ -1500,6 +1501,7 @@ function DungeonData.BuildDungeonSnapshot(dungeon)
                 end
             end
         end
+    end
     end
 
     table.sort(snap.active, function(a, b) return (a.level or 0) < (b.level or 0) end)

@@ -124,6 +124,7 @@ function ns.FormatCopper(copper)
 end
 
 function ns.Clamp(v, lo, hi)
+    if type(v) ~= "number" or v ~= v then return lo end
     if v < lo then return lo end
     if v > hi then return hi end
     return v
@@ -574,8 +575,23 @@ function ns.FormatKeybind(keyStr, iconSize)
     local hasPadKey = string.find(string.upper(keyStr), "PAD", 1, true) ~= nil
     local usePadMods = hasPadKey or ns.IsGamepadActive()
 
+    local tokens = {}
+    if keyStr == "-" then
+        tokens[1] = "-"
+    elseif string.sub(keyStr, -2) == "--" then
+        for tok in string.gmatch(string.sub(keyStr, 1, -2), "[^%-]+") do
+            tokens[#tokens + 1] = tok
+        end
+        tokens[#tokens + 1] = "-"
+    else
+        for tok in string.gmatch(keyStr, "[^%-]+") do
+            tokens[#tokens + 1] = tok
+        end
+    end
+
     local parts = {}
-    for tok in string.gmatch(keyStr, "[^%-]+") do
+    for i = 1, #tokens do
+        local tok = tokens[i]
         local up = string.upper(tok)
         if usePadMods and (up == "SHIFT" or up == "CTRL" or up == "ALT") then
             local emu = GetGamepadEmulatedModButton(up)

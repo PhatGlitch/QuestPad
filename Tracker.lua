@@ -597,6 +597,7 @@ local function CreateTrackerFrame()
             local otherOpen = (WorldMapFrame and WorldMapFrame:IsShown())
                 or (GameMenuFrame and GameMenuFrame:IsShown())
                 or (_G["QuestPadHubFrame"] and _G["QuestPadHubFrame"]:IsShown())
+                or (_G["QuestPadDungeonMapFrame"] and _G["QuestPadDungeonMapFrame"]:IsShown())
             if not otherOpen then
                 local l1 = ns.IsControllerButtonDown("PADLSHOULDER")
                 local r1 = ns.IsControllerButtonDown("PADRSHOULDER")
