@@ -25,6 +25,7 @@ local syncedByPlayer = {}
 local nativeByGuid = {}
 
 local lastBroadcastAt = 0
+local lastReqSentAt = 0
 local lastZoneProbeAt = 0
 local tooltipHooked = false
 
@@ -598,10 +599,39 @@ end
 --------------------------------------------------------------------------------
 -- Source C: Lightweight QuestPad Party Addon Comms
 --------------------------------------------------------------------------------
+local function GetPartyAddonChannel()
+    if type(IsInGroup) ~= "function" or not IsInGroup() then return nil end
+    if type(IsInRaid) == "function" and IsInRaid() then return nil end
+    if LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then
+        return "INSTANCE_CHAT"
+    end
+    return "PARTY"
+end
+
+local function IsSenderInParty(sender)
+    sender = ns.SafeString(sender, "")
+    if sender == "" then return false, "" end
+    local shortSender = StripRealm(sender)
+    if shortSender == "" or shortSender == StripRealm(UnitName("player")) then
+        return false, ""
+    end
+    for i = 1, 4 do
+        local unit = "party" .. i
+        if UnitExists(unit) then
+            local disp = GetPartyDisplayName(unit)
+            local full = (type(GetUnitName) == "function") and ns.SafeString(GetUnitName(unit, true), "") or disp
+            if (full ~= "" and full == sender) or (disp ~= "" and (disp == sender or StripRealm(disp) == shortSender)) then
+                return true, shortSender
+            end
+        end
+    end
+    return false, ""
+end
+
 local function SendPartyQuestSync(force)
     if not (C_ChatInfo and type(C_ChatInfo.SendAddonMessage) == "function") then return end
-    if not (type(IsInGroup) == "function" and IsInGroup()) then return end
-    if type(IsInRaid) == "function" and IsInRaid() then return end
+    local channel = GetPartyAddonChannel()
+    if not channel then return end
 
     local now = GetTime and GetTime() or 0
     if not force and (now - lastBroadcastAt) < 4.0 then return end
@@ -609,36 +639,50 @@ local function SendPartyQuestSync(force)
 
     local quests = ns.QuestData and ns.QuestData.GetActiveQuests(false) or {}
     local parts = {}
-    for i = 1, math.min(18, #quests) do
+    local curLen = 2 -- "Q|"
+    for i = 1, #quests do
         local q = quests[i]
-        table.insert(parts, string.format("%d:%d:%d:%d",
-            q.questId, q.doneCount or 0, q.totalCount or 0, q.isComplete and 1 or 0))
+        local entry = string.format("%d:%d:%d:%d",
+            q.questId, q.doneCount or 0, q.totalCount or 0, q.isComplete and 1 or 0)
+        local addLen = (#parts > 0 and 1 or 0) + #entry
+        if (curLen + addLen) > 250 then
+            break
+        end
+        parts[#parts + 1] = entry
+        curLen = curLen + addLen
     end
     local payload = "Q|" .. table.concat(parts, ",")
-    if #payload <= 250 then
-        local channel = (type(IsInGroup) == "function" and LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE))
-            and "INSTANCE_CHAT" or "PARTY"
-        pcall(C_ChatInfo.SendAddonMessage, PREFIX, payload, channel)
-    end
+    pcall(C_ChatInfo.SendAddonMessage, PREFIX, payload, channel)
 end
 
-local function HandleAddonMessage(prefix, msg, _, sender)
+local function HandleAddonMessage(prefix, msg, channel, sender)
     if prefix ~= PREFIX then return end
+    channel = ns.SafeString(channel, "")
+    if channel ~= "PARTY" and channel ~= "INSTANCE_CHAT" then return end
+    if type(IsInGroup) ~= "function" or not IsInGroup() then return end
+    if type(IsInRaid) == "function" and IsInRaid() then return end
+
+    local inParty, shortSender = IsSenderInParty(sender)
+    if not inParty then return end
+
     msg = ns.SafeString(msg, "")
-    local shortSender = StripRealm(sender)
-    if shortSender == "" or shortSender == StripRealm(UnitName("player")) then return end
+    if msg == "" or #msg > 255 then return end
 
     if msg == "REQ" then
-        SendPartyQuestSync(true)
+        -- Enforce outbound cooldown (never force=true) to prevent REQ-flood amplification
+        SendPartyQuestSync(false)
         return
     end
 
     if string.sub(msg, 1, 2) == "Q|" then
         local body = string.sub(msg, 3)
         local map = {}
+        local count = 0
         for qidStr, doneStr, totStr, compStr in string.gmatch(body, "(%d+):(%d+):(%d+):(%d+)") do
             local qid = tonumber(qidStr)
-            if qid then
+            if qid and qid > 0 then
+                count = count + 1
+                if count > 40 then break end
                 map[qid] = {
                     questId = qid,
                     done = tonumber(doneStr) or 0,
@@ -1967,9 +2011,12 @@ ns.RegisterEvent("GROUP_ROSTER_UPDATE", function()
         nativeByGuid = {}
         SaveNativeCache()
     else
-        SendPartyQuestSync(true)
-        if C_ChatInfo and type(C_ChatInfo.SendAddonMessage) == "function" then
-            pcall(C_ChatInfo.SendAddonMessage, PREFIX, "REQ", "PARTY")
+        SendPartyQuestSync(false)
+        local channel = GetPartyAddonChannel()
+        local now = GetTime and GetTime() or 0
+        if channel and (now - lastReqSentAt) >= 3.0 and C_ChatInfo and type(C_ChatInfo.SendAddonMessage) == "function" then
+            lastReqSentAt = now
+            pcall(C_ChatInfo.SendAddonMessage, PREFIX, "REQ", channel)
         end
         ScanNearbyUnitsForPartyQuests()
         ProbeZonePartyQuests(true)

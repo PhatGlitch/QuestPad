@@ -1051,7 +1051,7 @@ function DungeonData.GetDungeonForQuest(questId)
     if not questId or not ns.QuestData then return nil end
     local db = ns.QuestData.GetDB and ns.QuestData.GetDB()
     if db and type(db.GetQuest) == "function" then
-        local ok, q = pcall(db.GetQuest, db, questId)
+        local ok, q = pcall(db.GetQuest, questId)
         if ok and q then
             local zos = ns.SafeNumber(q.zoneOrSort, 0)
             if zos > 0 and byAreaId[zos] then
@@ -1080,10 +1080,10 @@ local dungeonAvailableIndex = nil
 
 local function BuildDungeonAvailableIndex()
     if dungeonAvailableIndex then return dungeonAvailableIndex end
-    dungeonAvailableIndex = {}
     local db = ns.QuestData and ns.QuestData.GetDB and ns.QuestData.GetDB()
-    if not db or type(db.GetQuest) ~= "function" then return dungeonAvailableIndex end
+    if not db or type(db.GetQuest) ~= "function" then return {} end
 
+    local index = {}
     -- Scan LibQuestieDB / QuestieDB quest IDs once and bucket dungeon quests by instanceId
     local rawIds = nil
     local lib = _G.LibQuestieDB or (_G.LibStub and _G.LibStub("LibQuestieDB-1.0", true))
@@ -1103,25 +1103,23 @@ local function BuildDungeonAvailableIndex()
             rawIds[#rawIds + 1] = qid
         end
     end
-    if not rawIds and lib and lib.Quest and type(lib.Quest.Get) == "function" then
-        -- Fallback scan using NPCs if GetAllIds isn't exposed
-        rawIds = {}
+    if not rawIds or #rawIds == 0 then
+        return index
     end
 
-    if rawIds then
-        for i = 1, #rawIds do
-            local qid = rawIds[i]
-            local ok, q = pcall(db.GetQuest, db, qid)
-            if ok and q and q.name then
-                local zos = ns.SafeNumber(q.zoneOrSort, 0)
-                local dung = (zos > 0) and byAreaId[zos] or nil
-                if dung then
-                    dungeonAvailableIndex[dung.id] = dungeonAvailableIndex[dung.id] or {}
-                    dungeonAvailableIndex[dung.id][#dungeonAvailableIndex[dung.id] + 1] = qid
-                end
+    for i = 1, #rawIds do
+        local qid = rawIds[i]
+        local ok, q = pcall(db.GetQuest, qid)
+        if ok and q and q.name then
+            local zos = ns.SafeNumber(q.zoneOrSort, 0)
+            local dung = (zos > 0) and byAreaId[zos] or nil
+            if dung then
+                index[dung.id] = index[dung.id] or {}
+                index[dung.id][#index[dung.id] + 1] = qid
             end
         end
     end
+    dungeonAvailableIndex = index
     return dungeonAvailableIndex
 end
 
@@ -1293,7 +1291,7 @@ function DungeonData.BuildDungeonSnapshot(dungeon)
         local aq = activeList[i]
         if aq and aq.questId then
             activeSet[aq.questId] = true
-            local qDB = (db and type(db.GetQuest) == "function") and select(2, pcall(db.GetQuest, db, aq.questId)) or nil
+            local qDB = (db and type(db.GetQuest) == "function") and select(2, pcall(db.GetQuest, aq.questId)) or nil
             local zos = qDB and ns.SafeNumber(qDB.zoneOrSort, 0) or 0
             local matched = areaSet[zos] and true or false
 
@@ -1418,7 +1416,7 @@ function DungeonData.BuildDungeonSnapshot(dungeon)
         for i = 1, #candIds do
             local qid = candIds[i]
             if not activeSet[qid] and not IsQuestCompletedSafe(qid) then
-                local okQ, q = pcall(db.GetQuest, db, qid)
+                local okQ, q = pcall(db.GetQuest, qid)
                 if okQ and q and q.name then
                     local okAvail = true
                     if type(isDoable) == "function" then
@@ -1484,7 +1482,11 @@ function DungeonData.BuildDungeonSnapshot(dungeon)
                     end
 
                     if okAvail and starterInfo then
-                        local xp = (ns.QuestData.GetQuestXP) and ns.QuestData.GetQuestXP(qid) or 0
+                        local xp = 0
+                        if ns.QuestData and ns.QuestData.GetQuestXP then
+                            local _, scaled = ns.QuestData.GetQuestXP(qid)
+                            xp = scaled or 0
+                        end
                         snap.available[#snap.available + 1] = {
                             questId = qid,
                             title = q.name,

@@ -733,7 +733,8 @@ local function UpdateCooldown()
         local start, dur, enable = C_Container.GetItemCooldown(activeItem.itemId)
         start = ns.SafeNumber(start, 0)
         dur = ns.SafeNumber(dur, 0)
-        if start > 0 and dur > 0 and enable then
+        local enOk = (not ns.IsSecret(enable)) and enable and enable ~= 0
+        if start > 0 and dur > 0 and enOk then
             cdFrame:SetCooldown(start, dur)
         else
             cdFrame:Clear()
@@ -758,6 +759,10 @@ local function CreateItemHelperFrame()
         end
     end)
     f:SetScript("OnDragStop", function(self)
+        if ns.InCombat() then
+            pendingSecureUpdate = true
+            return
+        end
         self:StopMovingOrSizing()
         local pt, _, _, x, y = self:GetPoint()
         if ns.db and ns.db.itemHelper then
@@ -888,10 +893,12 @@ function QuestItemHelper.ApplySettings()
     local bgA = (a >= 0.99) and 1.0 or math.max(0.90, a)
     ns.ApplyBackdropStyle(frame, ns.BACKDROP_CLASSIC_CARD, 0.05, 0.06, 0.09, bgA, 1.0, 0.83, 0.28, 0.85)
     frame:SetAlpha(a)
-    frame:SetScale(ns.ClampScale(cfg.scale))
     if not ns.InCombat() then
+        frame:SetScale(ns.ClampScale(cfg.scale))
         frame:ClearAllPoints()
         frame:SetPoint(cfg.point or "TOPRIGHT", UIParent, cfg.point or "TOPRIGHT", cfg.x or -294, cfg.y or -304)
+    else
+        pendingSecureUpdate = true
     end
     QuestItemHelper.Refresh()
 end
@@ -915,7 +922,7 @@ ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
     end
     if pendingSecureUpdate then
         pendingSecureUpdate = false
-        QuestItemHelper.Refresh()
+        QuestItemHelper.ApplySettings()
     end
 end)
 

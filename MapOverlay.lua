@@ -3001,14 +3001,19 @@ end
 --------------------------------------------------------------------------------
 -- Public Refresh & Lifecycle
 --------------------------------------------------------------------------------
-function MapOverlay.ApplySettings()
-    MapOverlay.InvalidateCache()
-    MapOverlay.ApplyBlizzardIconReplacement()
+function MapOverlay.RefreshAll()
+    wmLastRouteRev = -1
     wmDirty = true
     if WorldMapFrame and WorldMapFrame:IsShown() then
         RefreshWorldMap()
     end
     mmElapsed = 10
+end
+
+function MapOverlay.ApplySettings()
+    MapOverlay.InvalidateCache()
+    MapOverlay.ApplyBlizzardIconReplacement()
+    MapOverlay.RefreshAll()
 end
 
 ns.RegisterCallback("PLAYER_LOGIN", function()

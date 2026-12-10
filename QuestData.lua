@@ -32,6 +32,9 @@ local function DecodeLuaTableString(val)
     if type(loader) ~= "function" then return {} end
     local fn = loader(val)
     if type(fn) ~= "function" then return {} end
+    if type(setfenv) == "function" then
+        pcall(setfenv, fn, {})
+    end
     local ok, tbl = pcall(fn)
     return (ok and type(tbl) == "table") and tbl or {}
 end

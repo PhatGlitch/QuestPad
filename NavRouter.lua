@@ -34,6 +34,7 @@ local adjDist = {}       -- [idx] = { yardsOrSec, ... }
 local adjKind = {}       -- [idx] = { "ROAD"|"CONN"|"FLIGHT"|"BOAT"|"ZEPPELIN"|"TRAM"|"PORTAL", ... }
 local adjMeta = {}       -- [idx] = { extra table or nil, ... }
 local spatialBuckets = { [0] = {}, [1] = {} }
+local transitNodesByMap = {}
 local teleportGraphNodes = {}
 local totalNodes = 0
 
@@ -813,6 +814,13 @@ local function AddNode(contId, wx, wy, kind, ref)
             spatialBuckets[contId][bk] = list
         end
         list[#list + 1] = id
+    elseif kind == "DOCK" or kind == "TAXI" or kind == "PORTAL" then
+        local tList = transitNodesByMap[contId]
+        if not tList then
+            tList = {}
+            transitNodesByMap[contId] = tList
+        end
+        tList[#tList + 1] = id
     end
     return id
 end
@@ -952,6 +960,29 @@ local function FindNearestRoadNodes(contId, wx, wy, maxRadius, maxCount, ignoreB
     return found
 end
 
+local function FindNearestTransitNodes(contId, wx, wy, maxRadius, maxCount)
+    local list = transitNodesByMap[contId]
+    if not list or #list == 0 then return {} end
+    local maxR2 = (maxRadius or 6000) * (maxRadius or 6000)
+    local found = {}
+    for i = 1, #list do
+        local id = list[i]
+        local dx = wx - nodeX[id]
+        local dy = wy - nodeY[id]
+        local d2 = dx * dx + dy * dy
+        if d2 <= maxR2 then
+            found[#found + 1] = { id = id, dist = math.sqrt(d2) }
+        end
+    end
+    table.sort(found, function(a, b) return a.dist < b.dist end)
+    if maxCount and #found > maxCount then
+        local trimmed = {}
+        for i = 1, maxCount do trimmed[i] = found[i] end
+        return trimmed
+    end
+    return found
+end
+
 local function EnsureGraphBuilt()
     if graphBuilt then return true end
     local R = ns.NavRoadData
@@ -1054,6 +1085,7 @@ local function EnsureGraphBuilt()
 
     -- 3) Add Boat, Zeppelin & Airship Docks + Routes (Eastern Kingdoms, Kalimdor & Zephras Isle!)
     local dockGraphId = {}
+    local noRoadDocks = {}
     for did, dk in pairs(T.docks or {}) do
         if dk.map == 0 or dk.map == 1 or dk.map == 2991 then
             local gid = AddNode(dk.map, dk.x, dk.y, "DOCK", did)
@@ -1062,6 +1094,21 @@ local function EnsureGraphBuilt()
             for i = 1, #near do
                 AddDirectedEdge(gid, near[i].id, near[i].dist, "CONN", nil)
                 AddDirectedEdge(near[i].id, gid, near[i].dist, "CONN", nil)
+            end
+            if #near == 0 then
+                noRoadDocks[dk.map] = noRoadDocks[dk.map] or {}
+                noRoadDocks[dk.map][#noRoadDocks[dk.map] + 1] = gid
+            end
+        end
+    end
+    -- Connect docks on roadless islands (e.g. Zephras Isle 2991) to each other so players can walk between piers
+    for _, gids in pairs(noRoadDocks) do
+        for i = 1, #gids do
+            for j = i + 1, #gids do
+                local u, v = gids[i], gids[j]
+                local d = math.sqrt((nodeX[u] - nodeX[v]) ^ 2 + (nodeY[u] - nodeY[v]) ^ 2)
+                AddDirectedEdge(u, v, d, "CONN", nil)
+                AddDirectedEdge(v, u, d, "CONN", nil)
             end
         end
     end
@@ -1190,6 +1237,12 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
 
     local startNear = FindNearestRoadNodes(startMap, startX, startY, 1600, 4)
     local goalNear = FindNearestRoadNodes(goalMap, goalX, goalY, 1600, 4)
+    if #startNear == 0 then
+        startNear = FindNearestTransitNodes(startMap, startX, startY, 6000, 4)
+    end
+    if #goalNear == 0 then
+        goalNear = FindNearestTransitNodes(goalMap, goalX, goalY, 6000, 4)
+    end
     if startInCity then startNear = FilterCitySnapNodes(startNear) end
     if goalInCity then goalNear = FilterCitySnapNodes(goalNear) end
     if #startNear == 0 or #goalNear == 0 then

@@ -620,6 +620,7 @@ ns.RegisterEvent("PLAYER_LEVEL_UP", function()
 end)
 
 ns.RegisterEvent("UNIT_HEALTH", function(unit)
+    if type(unit) ~= "string" or ns.IsSecret(unit) then return end
     if unit ~= "player" and unit ~= "target" and unit ~= "pet" then return end
     local now = GetTime and GetTime() or 0
     if (now - lastOddsTick) < 0.35 then return end

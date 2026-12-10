@@ -843,7 +843,7 @@ ns.DEFAULT_DB = {
         hideBlizzardTracker = true,
         integrateHumanTank = true,
     },
-    layoutVersion = 3,
+    layoutVersion = 4,
     minimap = {
         show = true,
         angle = 245,
@@ -927,6 +927,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
             end
             ns.FireCallback("ADDON_READY")
         end
+        ns.FireCallback("ADDON_LOADED", ...)
     elseif event == "PLAYER_LOGIN" then
         ns.FireCallback("PLAYER_LOGIN")
         local pad = ns.GetPadIcons(16)
@@ -952,6 +953,9 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
     elseif event == "PLAYER_REGEN_ENABLED" then
         if ns.FlushPendingGamepadRegs then ns.FlushPendingGamepadRegs() end
         ns.FireCallback(event, ...)
+    elseif event == "GAME_PAD_ACTIVE_CHANGED" or event == "GAME_PAD_CONNECTED" or event == "GAME_PAD_DISCONNECTED" then
+        ns.FireCallback(event, ...)
+        ns.FireCallback("GAMEPAD_STATE_CHANGED", event, ...)
     else
         ns.FireCallback(event, ...)
     end
@@ -1055,10 +1059,16 @@ local MOVABLE_BLIZZ_SPECS = {
 }
 
 local blizzDragHandles = {}
+local blizzHandlesByFrame = {}
+local pendingBlizzDragApply = false
 
 local function AttachBlizzWindowDragHandle(frameName, leftPad, rightPad, height)
+    if ns.InCombat() then
+        pendingBlizzDragApply = true
+        return
+    end
     local frame = _G[frameName]
-    if type(frame) ~= "table" or ns.IsSecret(frame) or frame._qpadDragHandle then return end
+    if type(frame) ~= "table" or ns.IsSecret(frame) or blizzHandlesByFrame[frame] then return end
     if type(frame.StartMoving) ~= "function" or type(frame.HookScript) ~= "function" then return end
 
     local h = CreateFrame("Frame", nil, frame)
@@ -1070,27 +1080,39 @@ local function AttachBlizzWindowDragHandle(frameName, leftPad, rightPad, height)
     h:EnableMouse(true)
     h:RegisterForDrag("LeftButton")
 
+    local isDragging = false
     h:SetScript("OnDragStart", function()
         if ns.InCombat() or not (ns.db and ns.db.style and ns.db.style.movableBlizzFrames ~= false) then return end
+        isDragging = true
         pcall(frame.SetMovable, frame, true)
         pcall(frame.SetClampedToScreen, frame, true)
         pcall(frame.StartMoving, frame)
     end)
     h:SetScript("OnDragStop", function()
-        pcall(frame.StopMovingOrSizing, frame)
+        if not isDragging then return end
+        isDragging = false
         if not ns.InCombat() then
-            pcall(frame.SetUserPlaced, frame, true)
+            pcall(frame.StopMovingOrSizing, frame)
         end
     end)
     frame:HookScript("OnHide", function()
-        pcall(frame.StopMovingOrSizing, frame)
+        if not isDragging then return end
+        isDragging = false
+        if not ns.InCombat() then
+            pcall(frame.StopMovingOrSizing, frame)
+        end
     end)
 
-    frame._qpadDragHandle = h
+    blizzHandlesByFrame[frame] = h
     blizzDragHandles[#blizzDragHandles + 1] = h
 end
 
 function ns.ApplyMovableBlizzFrames()
+    if ns.InCombat() then
+        pendingBlizzDragApply = true
+        return
+    end
+    pendingBlizzDragApply = false
     local enabled = not (ns.db and ns.db.style and ns.db.style.movableBlizzFrames == false)
     if enabled then
         for i = 1, #MOVABLE_BLIZZ_SPECS do
@@ -1108,6 +1130,12 @@ end
 
 ns.RegisterCallback("PLAYER_LOGIN", function()
     ns.ApplyMovableBlizzFrames()
+end)
+
+ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+    if pendingBlizzDragApply then
+        ns.ApplyMovableBlizzFrames()
+    end
 end)
 
 ns.RegisterEvent("ADDON_LOADED", function()

@@ -629,8 +629,8 @@ local function ResolveQuestFromMapTooltip(tooltip)
                         end
                     end
                     -- Fallback to QuestieDB title lookup (covers available '!' quests too!)
-                    if qid <= 0 and ns.QuestData.FindQuestByTitle then
-                        local foundId = ns.QuestData.FindQuestByTitle(clean)
+                    if qid <= 0 and ns.QuestData.FindQuestIdByTitle then
+                        local foundId = ns.QuestData.FindQuestIdByTitle(clean)
                         if type(foundId) == "number" and foundId > 0 then
                             qid = foundId
                         end
@@ -648,13 +648,7 @@ local function ResolveQuestFromMapTooltip(tooltip)
 end
 
 local inEnhanceTooltip = false
-local function EnhanceNativeMapQuestTooltip(tooltip)
-    if inEnhanceTooltip or ns.InCombat() then return end
-    if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
-    local qid, isComp, kindHint = ResolveQuestFromMapTooltip(tooltip)
-    if not qid then return end
-    inEnhanceTooltip = true
-
+local function EnhanceNativeMapQuestTooltipBody(tooltip, qid, isComp, kindHint)
     -- 1) Append QuestPad's XP, Turn-In/Giver & Drop Rates onto Blizzard's crosshair/pin tooltip (keeping controller X/Square prompts intact!)
     if ns.QuestData and not TooltipHasText(tooltip, "QuestPad:") and not TooltipHasText(tooltip, "Turn in:") and not TooltipHasText(tooltip, "Quest Giver:") then
         local intel = ns.QuestData.GetQuestIntel and ns.QuestData.GetQuestIntel(qid) or nil
@@ -752,6 +746,15 @@ local function EnhanceNativeMapQuestTooltip(tooltip)
             end)
         end
     end
+end
+
+local function EnhanceNativeMapQuestTooltip(tooltip)
+    if inEnhanceTooltip or ns.InCombat() then return end
+    if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
+    local qid, isComp, kindHint = ResolveQuestFromMapTooltip(tooltip)
+    if not qid then return end
+    inEnhanceTooltip = true
+    pcall(EnhanceNativeMapQuestTooltipBody, tooltip, qid, isComp, kindHint)
     inEnhanceTooltip = false
 end
 

@@ -1611,7 +1611,7 @@ function DungeonMap.Initialize()
         end)
     end
 
-    ns.RegisterCallback("QUEST_DATA_UPDATED", function()
+    ns.RegisterCallback("QUESTDATA_UPDATED", function()
         if mainFrame and mainFrame:IsShown() then
             DungeonMap.Refresh()
         end
