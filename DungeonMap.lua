@@ -1066,7 +1066,10 @@ end
 
 local function RebuildSidebar(f, snap)
     local items = BuildSidebarItems(snap)
-    for i = 1, #sidebarRows do sidebarRows[i]:Hide() end
+    for i = 1, #sidebarRows do
+        sidebarRows[i]._item = nil
+        sidebarRows[i]:Hide()
+    end
 
     local y = 0
     local rowW = SIDEBAR_W - 36
@@ -1208,7 +1211,8 @@ local function RebuildSidebar(f, snap)
     end
 
     f.content:SetHeight(math.max(y + 10, 380))
-    if firstSelectable and (not sidebarRows[selectedRowIdx] or not sidebarRows[selectedRowIdx]._item
+    if firstSelectable and (not sidebarRows[selectedRowIdx] or not sidebarRows[selectedRowIdx]:IsShown()
+        or not sidebarRows[selectedRowIdx]._item
         or sidebarRows[selectedRowIdx]._item.isHeader or sidebarRows[selectedRowIdx]._item.isInfo) then
         selectedRowIdx = firstSelectable
     end
@@ -1381,6 +1385,7 @@ function DungeonMap.Open(queryOrDungeon)
     local f = EnsureMainFrame()
     currentDungeon = target
     currentFloor = 1
+    selectedRowIdx = 1
     highlightBossIdx = nil
     DungeonMap.ApplyLayoutMode()
     f:Show()
@@ -1523,8 +1528,8 @@ local function EnsureWorldMapButton()
             r3Latched = false
             return
         end
-        if mainFrame and mainFrame:IsShown() then
-            -- DungeonMap handles its own R3/B close when open
+        if mainFrame and mainFrame:IsShown() and not IsCompactOverlay() then
+            -- Full DungeonMap captures its own R3/B close when open
             r3Latched = ns.IsControllerButtonDown("PADRSTICK")
             return
         end
@@ -1532,8 +1537,13 @@ local function EnsureWorldMapButton()
         if down then
             if not r3Latched then
                 r3Latched = true
-                ns.PlayClickSound(true)
-                DungeonMap.Open(ResolveContextDungeonForWorldMap())
+                if mainFrame and mainFrame:IsShown() then
+                    ns.PlayClickSound(false)
+                    DungeonMap.Hide()
+                else
+                    ns.PlayClickSound(true)
+                    DungeonMap.Open(ResolveContextDungeonForWorldMap())
+                end
             end
         else
             r3Latched = false

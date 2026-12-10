@@ -327,12 +327,36 @@ local function OnUnitTooltip(tooltip, data)
 
             if e.kind == "loot" then
                 local rateStr = ""
+                local rateTag = nil
                 if e.isVendor then
                     rateStr = " |cff00ff96(Vendor)|r"
+                    rateTag = "(Vendor)"
                 elseif type(e.dropRate) == "number" then
                     rateStr = " (" .. ns.QuestData.FormatDropRate(e.dropRate) .. " drop)"
+                    rateTag = "drop)"
                 end
-                if not TooltipAlreadyHas(tooltip, e.text) then
+                -- Only skip if a line already shows BOTH this item text and its drop/vendor tag
+                -- (or if there is no drop/vendor info and Blizzard/Questie already printed e.text).
+                local alreadyShown = false
+                if rateTag then
+                    local tName = tooltip.GetName and tooltip:GetName()
+                    local nLines = (type(tooltip.NumLines) == "function") and ns.SafeNumber(tooltip:NumLines(), 0) or 0
+                    if type(tName) == "string" and not ns.IsSecret(tName) then
+                        for li = 1, nLines do
+                            local fs = _G[tName .. "TextLeft" .. li]
+                            if fs and type(fs.GetText) == "function" then
+                                local txt = ns.SafeString(fs:GetText(), "")
+                                if txt ~= "" and string.find(txt, e.text, 1, true) and string.find(txt, rateTag, 1, true) then
+                                    alreadyShown = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                else
+                    alreadyShown = TooltipAlreadyHas(tooltip, e.text)
+                end
+                if not alreadyShown then
                     tooltip:AddLine("  |cffffffff- " .. e.text .. "|r" .. rateStr, 0.92, 0.95, 1.0)
                     addedHeader = true
                 end

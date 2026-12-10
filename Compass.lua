@@ -313,11 +313,12 @@ local function CreateCompassFrame()
     end)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        local pt, _, _, x, y = self:GetPoint()
+        local pt, _, relPt, x, y = self:GetPoint()
         if ns.db and ns.db.compass then
-            ns.db.compass.point = pt or "TOP"
-            ns.db.compass.x = math.floor((x or 0) + 0.5)
-            ns.db.compass.y = math.floor((y or 0) + 0.5)
+            ns.db.compass.point = ns.SafePoint(pt, "TOP")
+            ns.db.compass.relPoint = ns.SafePoint(relPt, ns.db.compass.point)
+            ns.db.compass.x = math.floor(ns.SafeNumber(x, 0) + 0.5)
+            ns.db.compass.y = math.floor(ns.SafeNumber(y, -18) + 0.5)
         end
     end)
     f:SetScript("OnMouseUp", function(_, button)
@@ -540,8 +541,9 @@ function Compass.ApplySettings()
     frame:SetAlpha(a)
     frame:SetScale(ns.ClampScale(cfg.scale))
     local pt = ns.SafePoint(cfg.point, "TOP")
+    local relPt = ns.SafePoint(cfg.relPoint, pt)
     frame:ClearAllPoints()
-    frame:SetPoint(pt, UIParent, pt, ns.SafeNumber(cfg.x, 0), ns.SafeNumber(cfg.y, -18))
+    frame:SetPoint(pt, UIParent, relPt, ns.SafeNumber(cfg.x, 0), ns.SafeNumber(cfg.y, -18))
 
     if not cfg.enabled then
         frame:Hide()

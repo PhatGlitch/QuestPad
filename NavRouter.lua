@@ -1005,7 +1005,6 @@ local function EnsureGraphBuilt()
     local R = ns.NavRoadData
     local T = ns.NavTransit
     if not (R and T) then return false end
-    graphBuilt = true
 
     -- 1) Load Road Graph for Eastern Kingdoms (0) and Kalimdor (1)
     for _, contId in ipairs({ 0, 1 }) do
@@ -1056,7 +1055,8 @@ local function EnsureGraphBuilt()
     end
 
     -- Compute connected-component sizes on the loaded road graph so transit nodes
-    -- never get trapped on isolated 1-4 node town/pier stubs.
+    -- never get trapped on isolated 1-4 node town/pier stubs (while respecting island
+    -- & plateau components like Feathermoon [16] and Rut'theran [10]).
     local roadCompSize = {}
     local compVisited = {}
     local bfsQ = {}
@@ -1068,10 +1068,10 @@ local function EnsureGraphBuilt()
             while head <= tail do
                 local u = bfsQ[head]
                 head = head + 1
-                local edges = adj[u]
+                local edges = adjTo[u]
                 if edges then
                     for ei = 1, #edges do
-                        local v = edges[ei].to
+                        local v = edges[ei]
                         if not compVisited[v] and nodeKind[v] == "ROAD" then
                             compVisited[v] = true
                             tail = tail + 1
@@ -1086,21 +1086,26 @@ local function EnsureGraphBuilt()
         end
     end
 
-    local function ConnectTransitToRoads(gid, contId, wx, wy, baseRadius)
+    local function ConnectTransitToRoads(gid, contId, wx, wy, baseRadius, stubFallbackRadius)
         local near = FindNearestRoadNodes(contId, wx, wy, baseRadius, 2)
         local linked = {}
         local hasMainRoad = false
+        local maxLocalComp = 0
         for i = 1, #near do
             local nid = near[i].id
             linked[nid] = true
             AddDirectedEdge(gid, nid, near[i].dist, "CONN", nil)
             AddDirectedEdge(nid, gid, near[i].dist, "CONN", nil)
-            if (roadCompSize[nid] or 0) >= 50 then
+            local cs = roadCompSize[nid] or 0
+            if cs > maxLocalComp then maxLocalComp = cs end
+            if cs >= 50 then
                 hasMainRoad = true
             end
         end
-        if not hasMainRoad then
-            local wide = FindNearestRoadNodes(contId, wx, wy, 2200, nil)
+        -- Only bridge past tiny 1-4 node local pier/town stubs (NEVER bridge across islands/cliffs like
+        -- Feathermoon comp=16 or Rut'theran comp=10, and stay within safe terrain radius!).
+        if not hasMainRoad and maxLocalComp <= 4 and stubFallbackRadius and stubFallbackRadius > 0 then
+            local wide = FindNearestRoadNodes(contId, wx, wy, stubFallbackRadius, nil)
             for i = 1, #wide do
                 local nid = wide[i].id
                 if not linked[nid] and (roadCompSize[nid] or 0) >= 50 then
@@ -1121,7 +1126,7 @@ local function EnsureGraphBuilt()
         if tn.map == 0 or tn.map == 1 then
             local gid = AddNode(tn.map, tn.x, tn.y, "TAXI", tid)
             taxiGraphId[tid] = gid
-            ConnectTransitToRoads(gid, tn.map, tn.x, tn.y, 650)
+            ConnectTransitToRoads(gid, tn.map, tn.x, tn.y, 650, 650)
             if tn.faction and not NEUTRAL_TOWNS[NormTaxiName(tn.name)] then
                 nodeFaction[gid] = tn.faction
                 local guardNear = FindNearestRoadNodes(tn.map, tn.x, tn.y, 95, 8)
@@ -1151,7 +1156,7 @@ local function EnsureGraphBuilt()
         if dk.map == 0 or dk.map == 1 or dk.map == 2991 then
             local gid = AddNode(dk.map, dk.x, dk.y, "DOCK", did)
             dockGraphId[did] = gid
-            local connected = ConnectTransitToRoads(gid, dk.map, dk.x, dk.y, 750)
+            local connected = ConnectTransitToRoads(gid, dk.map, dk.x, dk.y, 750, 1050)
             if not connected then
                 noRoadDocks[dk.map] = noRoadDocks[dk.map] or {}
                 noRoadDocks[dk.map][#noRoadDocks[dk.map] + 1] = gid
@@ -1229,6 +1234,7 @@ local function EnsureGraphBuilt()
         end
     end
 
+    graphBuilt = true
     return true
 end
 
@@ -1977,8 +1983,12 @@ local function BuildStepSummary(route, pCont, px, py)
             end
         end
     elseif curLeg.kind == "FLIGHT" then
-        steerX, steerY, steerMap = curLeg.fromX, curLeg.fromY, curLeg.map
         local onTaxi = (type(UnitOnTaxi) == "function") and ns.SafeBool(UnitOnTaxi("player"), false) or false
+        if onTaxi and curLeg.toX and curLeg.toY then
+            steerX, steerY, steerMap = curLeg.toX, curLeg.toY, curLeg.map
+        else
+            steerX, steerY, steerMap = curLeg.fromX, curLeg.fromY, curLeg.map
+        end
         local legSec = curLeg.sec or 60
         if onTaxi and curLeg.toX and curLeg.toY and curLeg.fromX and curLeg.fromY then
             local totD = math.sqrt((curLeg.toX - curLeg.fromX) ^ 2 + (curLeg.toY - curLeg.fromY) ^ 2)
@@ -2895,9 +2905,15 @@ function NavRouter.GetMinimapPolyline(playerPos)
                 end
             end
         end
-    elseif (leg.fromMap or leg.map) == pCont and leg.fromX and leg.fromY then
-        pts[1] = { x = px, y = py }
-        pts[2] = { x = leg.fromX, y = leg.fromY }
+    elseif (leg.fromMap or leg.map) == pCont then
+        local onTaxi = (leg.kind == "FLIGHT") and (type(UnitOnTaxi) == "function") and ns.SafeBool(UnitOnTaxi("player"), false) or false
+        if onTaxi and leg.toX and leg.toY then
+            pts[1] = { x = px, y = py }
+            pts[2] = { x = leg.toX, y = leg.toY }
+        elseif leg.fromX and leg.fromY then
+            pts[1] = { x = px, y = py }
+            pts[2] = { x = leg.fromX, y = leg.fromY }
+        end
     end
 
     if #pts < 2 then return nil end

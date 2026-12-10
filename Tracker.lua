@@ -30,8 +30,8 @@ local function GetTrackerShortcutLabel(iconSize)
         if ok then
             local k = nil
             if ns.IsGamepadActive() then
-                if type(k1) == "string" and string.find(string.upper(k1), "PAD", 1, true) then k = k1
-                elseif type(k2) == "string" and string.find(string.upper(k2), "PAD", 1, true) then k = k2 end
+                if ns.IsGamepadBindingKey(k1) then k = k1
+                elseif ns.IsGamepadBindingKey(k2) then k = k2 end
             end
             k = k or (type(k1) == "string" and k1 ~= "" and k1) or (type(k2) == "string" and k2 ~= "" and k2)
             if k and ns.FormatKeybind then
@@ -221,11 +221,12 @@ local function CreateTrackerFrame()
     end)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        local pt, _, _, x, y = self:GetPoint()
+        local pt, _, relPt, x, y = self:GetPoint()
         if ns.db and ns.db.tracker then
-            ns.db.tracker.point = pt or "TOPRIGHT"
-            ns.db.tracker.x = math.floor((x or 0) + 0.5)
-            ns.db.tracker.y = math.floor((y or 0) + 0.5)
+            ns.db.tracker.point = ns.SafePoint(pt, "TOPRIGHT")
+            ns.db.tracker.relPoint = ns.SafePoint(relPt, ns.db.tracker.point)
+            ns.db.tracker.x = math.floor(ns.SafeNumber(x, -14) + 0.5)
+            ns.db.tracker.y = math.floor(ns.SafeNumber(y, -304) + 0.5)
         end
         if ns.PartyQuests and ns.PartyQuests.UpdatePosition then
             ns.PartyQuests.UpdatePosition()
@@ -921,8 +922,9 @@ function Tracker.ApplySettings()
     frame:SetAlpha(a)
     frame:SetScale(ns.ClampScale(cfg.scale))
     local pt = ns.SafePoint(cfg.point, "TOPRIGHT")
+    local relPt = ns.SafePoint(cfg.relPoint, pt)
     frame:ClearAllPoints()
-    frame:SetPoint(pt, UIParent, pt, ns.SafeNumber(cfg.x, -14), ns.SafeNumber(cfg.y, -304))
+    frame:SetPoint(pt, UIParent, relPt, ns.SafeNumber(cfg.x, -14), ns.SafeNumber(cfg.y, -304))
     Tracker.Refresh()
 end
 

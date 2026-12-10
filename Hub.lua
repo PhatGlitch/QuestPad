@@ -134,13 +134,28 @@ end
 local function ScrollFocusedIntoView(widget)
     local sf = tabScrollFrames[activeTab]
     if not sf or not widget then return end
+    -- Strictly verify widget is a descendant of this ScrollFrame's scroll child
+    local sc = (type(sf.GetScrollChild) == "function") and sf:GetScrollChild() or nil
+    if not sc then return end
+    local isInScroll = false
+    local p = widget
+    local depth = 0
+    while p and depth < 12 do
+        if p == sc then
+            isInScroll = true
+            break
+        end
+        p = (type(p.GetParent) == "function") and p:GetParent() or nil
+        depth = depth + 1
+    end
+    if not isInScroll then return end
+
     local sfTop = sf:GetTop()
     local sfBot = sf:GetBottom()
     local wTop = widget:GetTop()
     local wBot = widget:GetBottom()
     if not (sfTop and sfBot and wTop and wBot) then return end
 
-    -- Only adjust if widget belongs to scroll child hierarchy
     local cur = sf:GetVerticalScroll() or 0
     local maxS = (type(sf.GetVerticalScrollRange) == "function" and sf:GetVerticalScrollRange()) or 0
     if maxS <= 0 then return end
@@ -535,13 +550,28 @@ local function BuildActiveQuestsTab(panel)
             local qid = self._previewQuestId
             if not qid then return end
             ns.PlayClickSound(true)
-            if abandonConfirmQuestId == qid then
+            local now = GetTime and GetTime() or 0
+            if abandonConfirmQuestId == qid and now <= (abandonConfirmUntil or 0) then
                 abandonConfirmQuestId = nil
+                abandonConfirmUntil = 0
                 ns.QuestData.AbandonQuest(qid)
             else
                 abandonConfirmQuestId = qid
-                abandonConfirmUntil = (GetTime and GetTime() or 0) + 4.5
+                abandonConfirmUntil = now + 4.5
                 panel:Refresh()
+                if C_Timer and type(C_Timer.After) == "function" then
+                    local expectedQid = qid
+                    local expectedUntil = abandonConfirmUntil
+                    C_Timer.After(4.6, function()
+                        if abandonConfirmQuestId == expectedQid and abandonConfirmUntil == expectedUntil then
+                            abandonConfirmQuestId = nil
+                            abandonConfirmUntil = 0
+                            if mainFrame and mainFrame:IsShown() and activeTab == 1 and panel and panel.Refresh then
+                                panel:Refresh()
+                            end
+                        end
+                    end)
+                end
             end
         end)
         row.abBtn = abBtn
@@ -1628,9 +1658,11 @@ local function BuildSettingsTab(panel)
     AddRefresh(CreateSliderRow(fogAlphaHolder, 4, -2, "Fog See-Through", 25, 100, 5,
         function() return math.floor((ns.db.map.fogRevealAlpha or 0.40) * 100 + 0.5) end,
         function(v)
+            local wasEnabled = (ns.db.map.revealFog ~= false)
             ns.db.map.revealFog = true
             ns.db.map.fogRevealAlpha = ns.Clamp(v / 100.0, 0.25, 1.00)
             if ns.MapReveal and ns.MapReveal.ApplySettings then ns.MapReveal.ApplySettings() end
+            if not wasEnabled and panel and panel.Refresh then panel:Refresh() end
         end))
 
     local dAlphaHolder = CreateFrame("Frame", nil, c5)
@@ -1830,8 +1862,10 @@ end
 
 function Hub.ResetPosition()
     if not mainFrame or not (ns.db and ns.db.hub) then return end
+    local hubPt = ns.SafePoint(ns.db.hub.point, "CENTER")
+    local hubRel = ns.SafePoint(ns.db.hub.relPoint, hubPt)
     mainFrame:ClearAllPoints()
-    mainFrame:SetPoint(ns.db.hub.point or "CENTER", UIParent, ns.db.hub.point or "CENTER", ns.db.hub.x or 0, ns.db.hub.y or 0)
+    mainFrame:SetPoint(hubPt, UIParent, hubRel, ns.SafeNumber(ns.db.hub.x, 0), ns.SafeNumber(ns.db.hub.y, 0))
 end
 
 function Hub.RefreshActiveTab()
@@ -1865,7 +1899,8 @@ local function CreateMainFrame()
     local f = CreateFrame("Frame", "QuestPadHubFrame", UIParent, "BackdropTemplate")
     f:SetSize(680, 520)
     local hubPt = ns.SafePoint(ns.db and ns.db.hub and ns.db.hub.point, "CENTER")
-    f:SetPoint(hubPt, UIParent, hubPt, ns.SafeNumber(ns.db and ns.db.hub and ns.db.hub.x, 0), ns.SafeNumber(ns.db and ns.db.hub and ns.db.hub.y, 0))
+    local hubRel = ns.SafePoint(ns.db and ns.db.hub and ns.db.hub.relPoint, hubPt)
+    f:SetPoint(hubPt, UIParent, hubRel, ns.SafeNumber(ns.db and ns.db.hub and ns.db.hub.x, 0), ns.SafeNumber(ns.db and ns.db.hub and ns.db.hub.y, 0))
     ns.ApplyBackdropStyle(f, ns.BACKDROP_CLASSIC_FRAME, 0.05, 0.06, 0.09, 0.96, 0.31, 0.82, 1.0, 0.90)
     f:SetFrameStrata("DIALOG")
     f:SetClampedToScreen(true)
@@ -1876,11 +1911,12 @@ local function CreateMainFrame()
     f:SetScript("OnDragStart", function(self) self:StartMoving() end)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        local pt, _, _, x, y = self:GetPoint()
+        local pt, _, relPt, x, y = self:GetPoint()
         if ns.db and ns.db.hub then
-            ns.db.hub.point = pt or "CENTER"
-            ns.db.hub.x = math.floor((x or 0) + 0.5)
-            ns.db.hub.y = math.floor((y or 0) + 0.5)
+            ns.db.hub.point = ns.SafePoint(pt, "CENTER")
+            ns.db.hub.relPoint = ns.SafePoint(relPt, ns.db.hub.point)
+            ns.db.hub.x = math.floor(ns.SafeNumber(x, 0) + 0.5)
+            ns.db.hub.y = math.floor(ns.SafeNumber(y, 0) + 0.5)
         end
     end)
 

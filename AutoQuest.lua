@@ -579,3 +579,9 @@ end)
 ns.RegisterCallback("PLAYER_REGEN_DISABLED", function()
     SetRewardGamepadCapture(false)
 end)
+
+ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+    if rewardBar and rewardBar:IsShown() and currentRec and currentRec.index then
+        SetRewardGamepadCapture(true)
+    end
+end)

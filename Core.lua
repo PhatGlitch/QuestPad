@@ -595,12 +595,19 @@ local function GetGamepadEmulatedModButton(modUpper)
     return nil
 end
 
+function ns.IsGamepadBindingKey(keyStr)
+    if type(keyStr) ~= "string" or ns.IsSecret(keyStr) or keyStr == "" then return false end
+    local up = string.upper(keyStr)
+    -- Match token-bounded PAD* (e.g. "PAD1", "CTRL-PAD3") without matching keyboard "NUMPAD*" keys!
+    return (string.find(up, "^PAD") ~= nil) or (string.find(up, "%-PAD") ~= nil)
+end
+
 function ns.FormatKeybind(keyStr, iconSize)
     if type(keyStr) ~= "string" or ns.IsSecret(keyStr) or keyStr == "" then return nil end
     local sz = iconSize or 16
     local pad = ns.GetPadIcons(sz)
     local isPS = not (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle == "XBOX")
-    local hasPadKey = string.find(string.upper(keyStr), "PAD", 1, true) ~= nil
+    local hasPadKey = ns.IsGamepadBindingKey(keyStr)
     local usePadMods = hasPadKey or ns.IsGamepadActive()
 
     local tokens = {}
@@ -1290,11 +1297,11 @@ end
 --------------------------------------------------------------------------------
 function ns.ResetPositions()
     if not ns.db then return end
-    ns.db.compass.point, ns.db.compass.x, ns.db.compass.y = "TOP", 0, -18
-    ns.db.tracker.point, ns.db.tracker.x, ns.db.tracker.y = "TOPRIGHT", -14, -304
-    ns.db.itemHelper.point, ns.db.itemHelper.x, ns.db.itemHelper.y = "TOPRIGHT", -294, -304
-    ns.db.party.point, ns.db.party.x, ns.db.party.y = "TOPLEFT", 16, -24
-    ns.db.hub.point, ns.db.hub.x, ns.db.hub.y = "CENTER", 0, 0
+    ns.db.compass.point, ns.db.compass.relPoint, ns.db.compass.x, ns.db.compass.y = "TOP", "TOP", 0, -18
+    ns.db.tracker.point, ns.db.tracker.relPoint, ns.db.tracker.x, ns.db.tracker.y = "TOPRIGHT", "TOPRIGHT", -14, -304
+    ns.db.itemHelper.point, ns.db.itemHelper.relPoint, ns.db.itemHelper.x, ns.db.itemHelper.y = "TOPRIGHT", "TOPRIGHT", -294, -304
+    ns.db.party.point, ns.db.party.relPoint, ns.db.party.x, ns.db.party.y = "TOPLEFT", "TOPLEFT", 16, -24
+    ns.db.hub.point, ns.db.hub.relPoint, ns.db.hub.x, ns.db.hub.y = "CENTER", "CENTER", 0, 0
     if ns.db.map then
         ns.db.map.dungeonMapPoint, ns.db.map.dungeonMapX, ns.db.map.dungeonMapY = nil, nil, nil
     end

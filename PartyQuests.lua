@@ -400,13 +400,20 @@ local function ProbeZonePartyQuests(force)
     end
 
     -- 2) Re-probe any already-discovered party quests so their counts update live!
+    -- Snapshot keys before calling ProbeQuestPartyProgress to avoid mutating nativeByGuid/qTable during pairs().
+    local toProbe = {}
     for _, qTable in pairs(nativeByGuid) do
-        for key, entry in pairs(qTable) do
-            if type(entry.questId) == "number" and entry.questId > 0 and not probed[entry.questId] then
-                probed[entry.questId] = true
-                ProbeQuestPartyProgress(entry.questId, entry.title)
+        if type(qTable) == "table" then
+            for _, entry in pairs(qTable) do
+                if type(entry) == "table" and type(entry.questId) == "number" and entry.questId > 0 and not probed[entry.questId] then
+                    probed[entry.questId] = true
+                    toProbe[#toProbe + 1] = { questId = entry.questId, title = entry.title }
+                end
             end
         end
+    end
+    for i = 1, #toProbe do
+        ProbeQuestPartyProgress(toProbe[i].questId, toProbe[i].title)
     end
 
     -- 3) Probe quests in the player's current zone from QuestieDB (discovers quests you DON'T have!)
@@ -618,13 +625,52 @@ end
 local lastQRecvAt = {}
 local pendingSyncRefresh = false
 
-local function NormalizeUnitSyncKey(unit)
-    local full = (type(GetUnitName) == "function") and ns.SafeString(GetUnitName(unit, true), "") or ""
-    if full ~= "" then
-        return string.gsub(full, "%s*%(%*%)$", "")
+local function GetNormalizedOwnRealm()
+    if type(GetNormalizedRealmName) == "function" then
+        local ok, r = pcall(GetNormalizedRealmName)
+        if ok then
+            r = ns.SafeString(r, "")
+            if r ~= "" then return r end
+        end
     end
-    local disp = GetPartyDisplayName(unit)
-    return string.gsub(disp, "%s*%(%*%)$", "")
+    if type(GetRealmName) == "function" then
+        local ok, r = pcall(GetRealmName)
+        if ok then
+            r = string.gsub(ns.SafeString(r, ""), "[%s%-']", "")
+            if r ~= "" then return r end
+        end
+    end
+    return ""
+end
+
+local function NormalizeUnitSyncKey(unit)
+    local name, realm = "", ""
+    if type(UnitFullName) == "function" then
+        local ok, n, r = pcall(UnitFullName, unit)
+        if ok then
+            name = ns.SafeString(n, "")
+            realm = ns.SafeString(r, "")
+        end
+    end
+    if name == "" then
+        local raw = (type(GetUnitName) == "function") and ns.SafeString(GetUnitName(unit, true), "") or GetPartyDisplayName(unit)
+        raw = string.gsub(raw, "%s*%(%*%)$", "")
+        local nPart, rPart = string.match(raw, "^([^%-]+)%-(.+)$")
+        if nPart then
+            name = nPart
+            realm = string.gsub(rPart, "[%s%-']", "")
+        else
+            name = raw
+        end
+    end
+    if name == "" then return "" end
+    if realm == "" then
+        realm = GetNormalizedOwnRealm()
+    end
+    if realm ~= "" then
+        return name .. "-" .. realm
+    end
+    return name
 end
 
 local function IsSenderInParty(sender)
@@ -633,9 +679,9 @@ local function IsSenderInParty(sender)
     local shortSender = StripRealm(sender)
     if shortSender == "" then return false, "" end
 
-    local selfShort = StripRealm(ns.SafeString(UnitName and UnitName("player"), ""))
-    local selfFull = NormalizeUnitSyncKey("player")
-    if (selfFull ~= "" and sender == selfFull) or (sender == shortSender and shortSender == selfShort) then
+    local selfKey = NormalizeUnitSyncKey("player")
+    local selfShort = StripRealm(selfKey)
+    if (selfKey ~= "" and sender == selfKey) or (sender == shortSender and shortSender == selfShort) then
         return false, ""
     end
 
@@ -643,10 +689,8 @@ local function IsSenderInParty(sender)
         local unit = "party" .. i
         if UnitExists(unit) then
             local key = NormalizeUnitSyncKey(unit)
-            local disp = string.gsub(GetPartyDisplayName(unit), "%s*%(%*%)$", "")
             if (key ~= "" and key == sender)
-                or (disp ~= "" and disp == sender)
-                or (sender == shortSender and disp ~= "" and StripRealm(disp) == shortSender) then
+                or (sender == shortSender and key ~= "" and StripRealm(key) == shortSender) then
                 return true, (key ~= "" and key or shortSender)
             end
         end
@@ -1370,17 +1414,18 @@ local function CreatePartyFrame()
             end
         end
 
-        local pt, _, _, x, y = self:GetPoint()
-        ns.db.party.point = pt or "TOPLEFT"
-        ns.db.party.x = math.floor((x or 0) + 0.5)
-        ns.db.party.y = math.floor((y or 0) + 0.5)
+        local pt, _, relPt, x, y = self:GetPoint()
+        ns.db.party.point = ns.SafePoint(pt, "TOPLEFT")
+        ns.db.party.relPoint = ns.SafePoint(relPt, ns.db.party.point)
+        ns.db.party.x = math.floor(ns.SafeNumber(x, 0) + 0.5)
+        ns.db.party.y = math.floor(ns.SafeNumber(y, 0) + 0.5)
         if snapBtn then snapBtn.UpdateLabel() end
         if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
     end)
     f:SetScript("OnMouseUp", function(_, button)
         if button == "RightButton" then
             ns.PlayClickSound(true)
-            if ns.Hub and ns.Hub.OpenToTab then ns.Hub.OpenToTab(3) end
+            if ns.Hub and ns.Hub.OpenToTab then ns.Hub.OpenToTab(2) end
         end
     end)
 
@@ -1727,7 +1772,11 @@ local function CreatePartyFrame()
                 if l1 and r1 and xBtn then
                     if not f._partyChordLocked then
                         f._partyChordLocked = true
-                        if GamepadHudMode and type(GamepadHudMode.IsShown) == "function" and GamepadHudMode:IsShown() and type(GamepadHudMode.Hide) == "function" then
+                        if GamepadHudMode and not ns.InCombat()
+                            and not (GamepadHudMode.IsForbidden and GamepadHudMode:IsForbidden())
+                            and not (GamepadHudMode.IsProtected and GamepadHudMode:IsProtected())
+                            and type(GamepadHudMode.IsShown) == "function" and GamepadHudMode:IsShown()
+                            and type(GamepadHudMode.Hide) == "function" then
                             pcall(GamepadHudMode.Hide, GamepadHudMode)
                         end
                         PartyQuests.ToggleFocus(true)
@@ -1833,7 +1882,7 @@ function PartyQuests.Refresh()
     if scrollFrame then scrollFrame:Show() end
     local rowIdx = 0
     local yOff = -2
-    local maxPerMember = cfg.maxPerMember or 4
+    local maxPerMember = math.max(1, ns.SafeNumber(cfg.maxPerMember, 4))
 
     local pinnedId = ns.QuestData and ns.QuestData.GetPinnedQuestId() or nil
     local pinnedWp = ns.QuestData and ns.QuestData.GetPinnedWaypoint() or nil
@@ -2019,11 +2068,15 @@ function PartyQuests.UpdatePosition()
             frame:SetPoint("TOPLEFT", trackerFrame, "BOTTOMLEFT", 0, -6)
         else
             local tCfg = ns.db.tracker or {}
-            frame:SetPoint(tCfg.point or "TOPRIGHT", UIParent, tCfg.point or "TOPRIGHT", tCfg.x or -14, tCfg.y or -304)
+            local tPt = ns.SafePoint(tCfg.point, "TOPRIGHT")
+            local tRel = ns.SafePoint(tCfg.relPoint, tPt)
+            frame:SetPoint(tPt, UIParent, tRel, ns.SafeNumber(tCfg.x, -14), ns.SafeNumber(tCfg.y, -304))
         end
     else
         frame:SetScale(ns.ClampScale(cfg.scale))
-        frame:SetPoint(cfg.point or "TOPLEFT", UIParent, cfg.point or "TOPLEFT", cfg.x or 16, cfg.y or -24)
+        local pPt = ns.SafePoint(cfg.point, "TOPLEFT")
+        local pRel = ns.SafePoint(cfg.relPoint, pPt)
+        frame:SetPoint(pPt, UIParent, pRel, ns.SafeNumber(cfg.x, 16), ns.SafeNumber(cfg.y, -24))
     end
     if snapBtn and snapBtn.UpdateLabel then
         snapBtn.UpdateLabel()

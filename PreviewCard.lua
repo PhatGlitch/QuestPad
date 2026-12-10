@@ -100,7 +100,7 @@ local function CreateModelStage(parent, width, height)
             self:ShowIcon(self._fallbackIcon)
             return
         end
-        if self._npcId == npcId and self._verified and self.model:IsShown() then
+        if self._npcId == npcId and self.model:IsShown() then
             return
         end
         self._npcId = npcId
@@ -231,7 +231,7 @@ local function EnsureTooltipCard()
         if not cL then return end
 
         -- 1) If GameTooltip is shown and overlaps PreviewCard (e.g. SelectQuestButton fired 1 frame before GameTooltip:Show or tooltip grew taller), re-dock beside GameTooltip!
-        if GameTooltip and GameTooltip:IsShown() then
+        if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) and GameTooltip:IsShown() then
             local tL, tR, tB, tT = SafeFrameRect(GameTooltip)
             if tL and RectsOverlap(cL, cR, cB, cT, tL, tR, tB, tT, 2) then
                 DockCardToTooltip(self, GameTooltip, { dockSide = "MAP_TOOLTIP" })
@@ -478,27 +478,27 @@ function PreviewCard.ShowForQuest(anchorTooltip, questId, opts)
             or (opts.isComplete and "Interface\\AddOns\\QuestPad\\Icons\\map_turnin.tga")
             or "Interface\\AddOns\\QuestPad\\Icons\\map_objective.tga"
         stickyOwner = opts.stickyOwner or nil
-        DockCardToTooltip(card, anchorTooltip, opts)
         card:Show()
         PopulateTooltipCard(card, npc.role, npc.roleColor, npc.name, sub, npc.npcId, fb, vis.items)
+        DockCardToTooltip(card, anchorTooltip, opts)
         return
     elseif firstItem then
         stickyOwner = opts.stickyOwner or nil
-        DockCardToTooltip(card, anchorTooltip, opts)
         card:Show()
         PopulateTooltipCard(card, firstItem.role or "QUEST ITEM", { 1.0, 0.83, 0.28 }, firstItem.name, "Quest Item", nil, firstItem.icon, vis.items)
+        DockCardToTooltip(card, anchorTooltip, opts)
         return
     elseif obj then
         stickyOwner = opts.stickyOwner or nil
-        DockCardToTooltip(card, anchorTooltip, opts)
         card:Show()
         PopulateTooltipCard(card, obj.role or "OBJECT", { 1.0, 0.83, 0.28 }, obj.name, "World Object", nil, DEFAULT_OBJECT_ICON, vis.items)
+        DockCardToTooltip(card, anchorTooltip, opts)
         return
     end
 
     stickyOwner = opts.stickyOwner or nil
-    DockCardToTooltip(card, anchorTooltip, opts)
     card:Show()
+    DockCardToTooltip(card, anchorTooltip, opts)
 end
 
 function PreviewCard.ShowForSpawn(anchorTooltip, spawnData)
@@ -531,9 +531,9 @@ function PreviewCard.ShowForSpawn(anchorTooltip, spawnData)
     local displayName = spawnData.npcName or spawnData.name or "Quest Target"
     local npcId = (not isObj and type(spawnData.npcId) == "number" and spawnData.npcId > 0) and spawnData.npcId or nil
     local fb = (items[1] and items[1].icon) or (isObj and DEFAULT_OBJECT_ICON or "Interface\\AddOns\\QuestPad\\Icons\\map_objective.tga")
-    DockCardToTooltip(card, anchorTooltip, { dockSide = "MAP_TOOLTIP" })
     card:Show()
     PopulateTooltipCard(card, role, col, displayName, sub, npcId, fb, items)
+    DockCardToTooltip(card, anchorTooltip, { dockSide = "MAP_TOOLTIP" })
 end
 
 function PreviewCard.Hide(force)

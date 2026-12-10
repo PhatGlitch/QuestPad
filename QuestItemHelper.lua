@@ -36,7 +36,7 @@ local function PickBestBindingKey(cmd)
 
     local wantPad = ns.IsGamepadActive()
     for i = 1, #keys do
-        local isPad = string.find(string.upper(keys[i]), "PAD", 1, true) ~= nil
+        local isPad = ns.IsGamepadBindingKey(keys[i])
         if (wantPad and isPad) or (not wantPad and not isPad) then
             return keys[i]
         end
@@ -770,11 +770,12 @@ local function CreateItemHelperFrame()
         end
         pendingDragStop = false
         self:StopMovingOrSizing()
-        local pt, _, _, x, y = self:GetPoint()
+        local pt, _, relPt, x, y = self:GetPoint()
         if ns.db and ns.db.itemHelper then
-            ns.db.itemHelper.point = pt or "BOTTOM"
-            ns.db.itemHelper.x = math.floor((x or 0) + 0.5)
-            ns.db.itemHelper.y = math.floor((y or 0) + 0.5)
+            ns.db.itemHelper.point = ns.SafePoint(pt, "TOPRIGHT")
+            ns.db.itemHelper.relPoint = ns.SafePoint(relPt, ns.db.itemHelper.point)
+            ns.db.itemHelper.x = math.floor(ns.SafeNumber(x, -294) + 0.5)
+            ns.db.itemHelper.y = math.floor(ns.SafeNumber(y, -304) + 0.5)
         end
     end)
 
@@ -901,9 +902,10 @@ function QuestItemHelper.ApplySettings()
     frame:SetAlpha(a)
     if not ns.InCombat() then
         local pt = ns.SafePoint(cfg.point, "TOPRIGHT")
+        local relPt = ns.SafePoint(cfg.relPoint, pt)
         frame:SetScale(ns.ClampScale(cfg.scale))
         frame:ClearAllPoints()
-        frame:SetPoint(pt, UIParent, pt, ns.SafeNumber(cfg.x, -294), ns.SafeNumber(cfg.y, -304))
+        frame:SetPoint(pt, UIParent, relPt, ns.SafeNumber(cfg.x, -294), ns.SafeNumber(cfg.y, -304))
     else
         pendingSecureUpdate = true
     end
@@ -936,6 +938,13 @@ ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
     if pendingDragStop and frame then
         pendingDragStop = false
         pcall(frame.StopMovingOrSizing, frame)
+        local okP, pt, _, relPt, x, y = pcall(frame.GetPoint, frame)
+        if okP and ns.db and ns.db.itemHelper then
+            ns.db.itemHelper.point = ns.SafePoint(pt, "TOPRIGHT")
+            ns.db.itemHelper.relPoint = ns.SafePoint(relPt, ns.db.itemHelper.point)
+            ns.db.itemHelper.x = math.floor(ns.SafeNumber(x, -294) + 0.5)
+            ns.db.itemHelper.y = math.floor(ns.SafeNumber(y, -304) + 0.5)
+        end
     end
     if frame and ns.db and ns.db.itemHelper then
         frame:SetAlpha(ns.ClampAlpha(ns.db.itemHelper.alpha, 0.25))

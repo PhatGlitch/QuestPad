@@ -822,7 +822,9 @@ local function BuildStandaloneLibQuestieDBAdapter()
         return subToParent[areaId]
     end
     function adapterZone:GetDungeonLocation(areaId)
-        local d = dungeons[areaId]
+        if type(areaId) ~= "number" or areaId <= 0 then return nil end
+        local dId = dungeons[areaId] and areaId or altAreaToDungeon[areaId]
+        local d = dId and dungeons[dId] or nil
         return d and d[4] or nil
     end
 
@@ -1456,7 +1458,7 @@ local function EnsureDropTables()
 end
 
 local function EnsureQuestXPTable()
-    if questXPTable ~= nil then return questXPTable ~= false end
+    if type(questXPTable) == "table" then return true end
     if type(LibQuestieDB) == "table" and LibQuestieDB.Support and type(LibQuestieDB.Support.Get) == "function" then
         local xpSup = LibQuestieDB.Support.Get("QuestXP")
         if type(xpSup) == "table" and type(xpSup.db) == "table" then
@@ -1471,7 +1473,6 @@ local function EnsureQuestXPTable()
             return true
         end
     end
-    questXPTable = false
     return false
 end
 
@@ -1844,8 +1845,8 @@ function QuestData.EstimateMobKillXP(mobLevel, isElite)
     local teammates = {}
 
     if inRaid then
-        -- Classic raid XP penalty (50% of solo/group base)
-        xp = math.floor((soloXP * 0.5) + 0.5)
+        -- Classic raid XP penalty (50% of solo/group base; 0 at max level)
+        xp = isMyMax and 0 or math.floor((soloXP * 0.5) + 0.5)
     elseif partyCount > 1 and sumLv > 0 then
         local highestBase, highestGray = ClassicSoloMobXP(highestLv, mobLevel, isElite)
         local gMult = GROUP_XP_MULT[math.min(5, partyCount)] or 1.40
@@ -4759,6 +4760,8 @@ local function EnforceQuestieTrackerVisibility()
     end
 end
 
+local didHideBlizzardTracker = false
+
 local function EnforceBlizzardTrackerVisibility()
     local bFrame = _G["ObjectiveTrackerFrame"]
     if not bFrame then return end
@@ -4783,17 +4786,19 @@ local function EnforceBlizzardTrackerVisibility()
             pendingCoexistRestore = true
             return
         end
+        didHideBlizzardTracker = true
         if bFrame.GetAlpha and (bFrame:GetAlpha() or 1) > 0.01 then
             bFrame:SetAlpha(0)
         end
         if bFrame:IsShown() then
             bFrame:Hide()
         end
-    else
+    elseif didHideBlizzardTracker then
         if ns.InCombat() then
             pendingCoexistRestore = true
             return
         end
+        didHideBlizzardTracker = false
         if bFrame.GetAlpha and (bFrame:GetAlpha() or 0) < 0.99 then
             bFrame:SetAlpha(1)
         end

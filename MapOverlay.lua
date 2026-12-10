@@ -734,6 +734,7 @@ local function BuildMapFeatures(uiMapId)
     end
 
     -- 2) Available '!' Quest Pickups (and patrolling quest givers!) from QuestieDB
+    local pinnedWpEmitted = false
     if ns.db and ns.db.map and ns.db.map.showAvailable and hasQuestie and areaId then
         local zIds = EnsureAreaQuestIndex(areaId)
         local playerLv = ns.SafeNumber(UnitLevel("player"), 1)
@@ -808,6 +809,7 @@ local function BuildMapFeatures(uiMapId)
                                         cont = cont, wx = wx, wy = wy,
                                         isPinned = isPinWp,
                                     })
+                                    if isPinWp then pinnedWpEmitted = true end
                                     availCount = availCount + 1
                                 end
                             end
@@ -819,7 +821,7 @@ local function BuildMapFeatures(uiMapId)
     end
 
     -- 3) Pinned Party Quest or Radar Waypoint on Zone Map & Minimap (Full Exact Spawns, Organic Areas & Patrol Paths!)
-    if pinnedWp and (not pinnedWp.questId or not activeIds[pinnedWp.questId]) then
+    if pinnedWp and not pinnedWpEmitted and (not pinnedWp.questId or not activeIds[pinnedWp.questId]) then
         local pts = {}
         local pKind = pinnedWp.kind or "OBJECTIVE"
         local pTitle = pinnedWp.title or "Pinned Target"
@@ -1849,10 +1851,13 @@ end
 
 local function RefreshWorldMap()
     if not wmOverlay or not WorldMapFrame or not WorldMapFrame:IsShown() then return end
+    local cScale = (WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer.GetCanvasScale and WorldMapFrame.ScrollContainer:GetCanvasScale()) or 1.0
+    if cScale <= 0.1 then cScale = 1.0 end
     local cfg = ns.db and ns.db.map
     if not cfg or not cfg.enabled or not cfg.showWorldMap then
         wmDirty = false
         wmLastMapId = WorldMapFrame:GetMapID()
+        wmLastScale = cScale
         HideAllWorldMapElements()
         return
     end
@@ -1864,14 +1869,13 @@ local function RefreshWorldMap()
     if not canvas or not mapId or ns.IsSecret(mapId) or mapId <= 0 then
         wmDirty = false
         wmLastMapId = mapId
+        wmLastScale = cScale
         HideAllWorldMapElements()
         return
     end
 
     local w, h = canvas:GetWidth(), canvas:GetHeight()
     if not (w and h and w > 10 and h > 10) then return end
-    local cScale = (WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer.GetCanvasScale and WorldMapFrame.ScrollContainer:GetCanvasScale()) or 1.0
-    if cScale <= 0.1 then cScale = 1.0 end
 
     wmLastMapId = mapId
     wmLastScale = cScale
