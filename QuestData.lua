@@ -4771,6 +4771,7 @@ local function EnforceBlizzardTrackerVisibility()
         -- Strictly HookScript (NEVER SetScript on Blizzard frames!)
         pcall(bFrame.HookScript, bFrame, "OnShow", function(self)
             if ShouldHideBlizzardTracker() then
+                didHideBlizzardTracker = true
                 self:SetAlpha(0)
                 if not ns.InCombat() then
                     self:Hide()

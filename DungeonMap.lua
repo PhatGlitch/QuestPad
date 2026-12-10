@@ -31,6 +31,8 @@ local curMapH = MAP_H
 local mainFrame = nil
 local worldMapBtn = nil
 local worldMapHooked = false
+local r3Latched = false
+local chordLatched = false
 local currentDungeon = nil
 local currentFloor = 1
 local currentSnap = nil
@@ -68,8 +70,11 @@ local function RestoreSavedPosition(f)
     if not f then return end
     f:ClearAllPoints()
     local m = ns.db and ns.db.map
-    if m and m.dungeonMapPoint and type(m.dungeonMapX) == "number" and type(m.dungeonMapY) == "number" then
-        f:SetPoint(m.dungeonMapPoint, UIParent, m.dungeonMapPoint, m.dungeonMapX, m.dungeonMapY)
+    if m and type(m.dungeonMapPoint) == "string" and type(m.dungeonMapX) == "number" and m.dungeonMapX == m.dungeonMapX
+        and type(m.dungeonMapY) == "number" and m.dungeonMapY == m.dungeonMapY then
+        local pt = ns.SafePoint(m.dungeonMapPoint, "CENTER")
+        local relPt = ns.SafePoint(m.dungeonMapRelPoint, pt)
+        f:SetPoint(pt, UIParent, relPt, ns.SafeNumber(m.dungeonMapX, 0), ns.SafeNumber(m.dungeonMapY, 12))
     else
         f:SetPoint("CENTER", UIParent, "CENTER", 0, 12)
     end
@@ -626,11 +631,12 @@ local function EnsureMainFrame()
     f:SetScript("OnDragStart", function(self) self:StartMoving() end)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        local pt, _, _, x, y = self:GetPoint()
+        local pt, _, relPt, x, y = self:GetPoint()
         if ns.db and ns.db.map then
-            ns.db.map.dungeonMapPoint = pt or "CENTER"
-            ns.db.map.dungeonMapX = math.floor((x or 0) + 0.5)
-            ns.db.map.dungeonMapY = math.floor((y or 0) + 0.5)
+            ns.db.map.dungeonMapPoint = ns.SafePoint(pt, "CENTER")
+            ns.db.map.dungeonMapRelPoint = ns.SafePoint(relPt, ns.db.map.dungeonMapPoint)
+            ns.db.map.dungeonMapX = math.floor(ns.SafeNumber(x, 0) + 0.5)
+            ns.db.map.dungeonMapY = math.floor(ns.SafeNumber(y, 12) + 0.5)
         end
     end)
     ns.ApplyBackdropStyle(f, ns.BACKDROP_CLASSIC_FRAME, 0.04, 0.06, 0.10, 0.96, 0.45, 0.35, 0.78, 0.90)
@@ -900,6 +906,10 @@ local function EnsureMainFrame()
         local list = ns.DungeonData and ns.DungeonData.GetAll() or {}
         local handled = true
         if btn == "PAD2" or btn == "PADRSTICK" then
+            if btn == "PADRSTICK" then
+                r3Latched = true
+                chordLatched = true
+            end
             ns.PlayClickSound(false)
             DungeonMap.Hide()
         elseif btn == "PADLTRIGGER" or btn == "PADDLEFT" then
@@ -1518,7 +1528,6 @@ local function EnsureWorldMapButton()
     end)
 
     -- Zero-taint R3 / RS watcher while WorldMapFrame is open (throttled to ~20 Hz to avoid per-frame C_GamePad allocs)
-    local r3Latched = false
     local r3PollElapsed = 0
     btn:SetScript("OnUpdate", function(_, elapsed)
         r3PollElapsed = r3PollElapsed + (elapsed or 0)
@@ -1578,32 +1587,31 @@ local chordWatcher = nil
 local function EnsureStandaloneChordWatcher()
     if chordWatcher then return end
     local w = CreateFrame("Frame", "QuestPadDungeonChordWatcher", UIParent)
-    local latched = false
     local elapsedAcc = 0
     w:SetScript("OnUpdate", function(_, elapsed)
         elapsedAcc = elapsedAcc + (elapsed or 0)
         if elapsedAcc < 0.05 then return end
         elapsedAcc = 0
         if ns.InCombat() or not ns.IsGamepadActive() or not ns.IsControllerButtonDown then
-            latched = false
+            chordLatched = false
             return
         end
         if WorldMapFrame and WorldMapFrame:IsShown() then
-            latched = false
+            chordLatched = false
             return
         end
         local l1 = ns.IsControllerButtonDown("PADLSHOULDER")
         local r1 = ns.IsControllerButtonDown("PADRSHOULDER")
         local r3 = ns.IsControllerButtonDown("PADRSTICK")
         if l1 and r1 and r3 then
-            if not latched then
-                latched = true
+            if not chordLatched then
+                chordLatched = true
                 ns.PlayClickSound(true)
                 autoOpenedForMap = false
                 DungeonMap.Toggle()
             end
         else
-            latched = false
+            chordLatched = false
         end
     end)
     chordWatcher = w
@@ -1644,6 +1652,14 @@ function DungeonMap.Initialize()
             DungeonMap.Refresh()
         end
     end)
+    local function SyncDungeonGamepadCapture()
+        UpdateWorldMapButtonLabel()
+        if mainFrame and mainFrame:IsShown() then
+            ns.SetGamepadCapture(mainFrame, (not IsCompactOverlay()) and ns.IsGamepadActive() and not ns.InCombat())
+        end
+    end
+    ns.RegisterCallback("PLAYER_REGEN_ENABLED", SyncDungeonGamepadCapture)
+    ns.RegisterCallback("GAMEPAD_STATE_CHANGED", SyncDungeonGamepadCapture)
     ns.RegisterEvent("ZONE_CHANGED_NEW_AREA", function()
         SyncCurrentInstanceDungeon(true)
     end)

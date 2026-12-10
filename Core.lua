@@ -652,7 +652,7 @@ local function ReadPadCursorCVar(cvarName)
         local ok, v = pcall(GetCVar, cvarName)
         if ok and type(v) == "string" and not ns.IsSecret(v) then val = v end
     end
-    if val and val ~= "" and string.upper(val) ~= "NONE" and string.find(string.upper(val), "PAD", 1, true) then
+    if val and val ~= "" and string.upper(val) ~= "NONE" and ns.IsGamepadBindingKey(val) then
         return string.upper(val)
     end
     return nil
@@ -1303,7 +1303,7 @@ function ns.ResetPositions()
     ns.db.party.point, ns.db.party.relPoint, ns.db.party.x, ns.db.party.y = "TOPLEFT", "TOPLEFT", 16, -24
     ns.db.hub.point, ns.db.hub.relPoint, ns.db.hub.x, ns.db.hub.y = "CENTER", "CENTER", 0, 0
     if ns.db.map then
-        ns.db.map.dungeonMapPoint, ns.db.map.dungeonMapX, ns.db.map.dungeonMapY = nil, nil, nil
+        ns.db.map.dungeonMapPoint, ns.db.map.dungeonMapRelPoint, ns.db.map.dungeonMapX, ns.db.map.dungeonMapY = nil, nil, nil, nil
     end
     ns.ApplyAllStyles()
     if ns.Hub and ns.Hub.ResetPosition then ns.Hub.ResetPosition() end

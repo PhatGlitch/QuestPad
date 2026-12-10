@@ -1800,8 +1800,8 @@ local function GetPartyShortcutLabel(iconSize)
         if ok then
             local k = nil
             if ns.IsGamepadActive() then
-                if type(k1) == "string" and string.find(string.upper(k1), "PAD", 1, true) then k = k1
-                elseif type(k2) == "string" and string.find(string.upper(k2), "PAD", 1, true) then k = k2 end
+                if ns.IsGamepadBindingKey(k1) then k = k1
+                elseif ns.IsGamepadBindingKey(k2) then k = k2 end
             end
             k = k or (type(k1) == "string" and k1 ~= "" and k1) or (type(k2) == "string" and k2 ~= "" and k2)
             if k and ns.FormatKeybind then
