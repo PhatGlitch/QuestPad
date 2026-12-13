@@ -17,6 +17,8 @@ ignore:
   - AGENTS.md
   - .vscode
   - .idea
+  - docs
+  - scripts
   - scratch
   - "*.bak"
   - "*.tmp"
