@@ -461,15 +461,17 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         mf:EnableMouse(false)
         mf:SetClipsChildren(true)
 
-        -- Deep sapphire ocean tint (MOD preserves Blizzard's Maelstrom whirlpool, sea monsters & ships!)
+        -- Midnight sapphire ocean backdrop: MOD keeps Blizzard's Maelstrom whirlpool, sea monsters & ships
+        -- visible in deep sapphire, while keeping water dark enough that ADD-blended terrain tiles make
+        -- all black (0,0,0) coastal ocean pixels 100% INVISIBLE (zero jagged black tile boxes!).
         local modBg = mf:CreateTexture(nil, "BACKGROUND", nil, 0)
         modBg:SetAllPoints(mf)
-        modBg:SetColorTexture(0.16, 0.42, 0.66, 1.0)
+        modBg:SetColorTexture(0.08, 0.24, 0.42, 1.0)
         modBg:SetBlendMode("MOD")
 
         local glazeBg = mf:CreateTexture(nil, "BACKGROUND", nil, 1)
         glazeBg:SetAllPoints(mf)
-        glazeBg:SetColorTexture(0.02, 0.11, 0.21, 0.34)
+        glazeBg:SetColorTexture(0.01, 0.06, 0.13, 0.45)
 
         mf._tiles = {}
         mf._labels = {}
@@ -533,11 +535,13 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
                         local tex = mf._tiles[tIdx]
                         if not tex then
                             tex = mf:CreateTexture(nil, "ARTWORK", nil, 1)
+                            tex:SetBlendMode("ADD")
                             mf._tiles[tIdx] = tex
                         end
                         tex:SetTexture(fileId)
                         tex:SetTexCoord(tcL, tcR, tcT, tcB)
-                        tex:SetVertexColor(1, 1, 1, 1)
+                        -- Warm-balanced tint compensates for the subtle midnight-blue ocean underneath
+                        tex:SetVertexColor(0.96, 0.94, 0.88, 1.0)
                         tex:ClearAllPoints()
                         tex:SetPoint("TOPLEFT", mf, "TOPLEFT", cu0 * cw, -cv0 * ch)
                         tex:SetSize((cu1 - cu0) * cw + 0.65, (cv1 - cv0) * ch + 0.65)
@@ -548,7 +552,7 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         end
     end
 
-    -- Crisp Zone Name + Level Range labels on Continent maps (1414/1415), and Continent banners on World map (947)
+    -- Crisp outlined Zone labels on Continent maps (1414/1415) & Continent banners on World map (947)
     local lIdx = 0
     local function PushMacroLabel(text, nx, ny, fontSize, r, g, b)
         if type(text) ~= "string" or text == "" then return end
@@ -556,38 +560,28 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         lIdx = lIdx + 1
         local fs = mf._labels[lIdx]
         if not fs then
-            local bg = mf:CreateTexture(nil, "OVERLAY", nil, 1)
-            bg:SetColorTexture(0.02, 0.05, 0.09, 0.64)
             fs = mf:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
             fs:SetShadowOffset(1, -1)
             fs:SetShadowColor(0, 0, 0, 1.0)
-            fs._bg = bg
             mf._labels[lIdx] = fs
         end
         local fp = fs:GetFont()
-        if fp then fs:SetFont(fp, fontSize or 10, "OUTLINE") end
+        if fp then fs:SetFont(fp, fontSize or 9, "OUTLINE") end
         fs:SetText(text)
-        fs:SetTextColor(r or 1.0, g or 0.92, b or 0.62, 0.96)
+        fs:SetTextColor(r or 1.0, g or 0.92, b or 0.62, 0.92)
         fs:ClearAllPoints()
         fs:SetPoint("CENTER", mf, "TOPLEFT", nx * cw, -ny * ch)
         fs:Show()
-        if fs._bg then
-            fs._bg:ClearAllPoints()
-            fs._bg:SetPoint("TOPLEFT", fs, "TOPLEFT", -4, 2)
-            fs._bg:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 4, -2)
-            fs._bg:Show()
-        end
     end
 
     if uiMapId == 947 then
-        PushMacroLabel("KALIMDOR", 0.255, 0.56, 13, 1.0, 0.90, 0.52)
-        PushMacroLabel("EASTERN KINGDOMS", 0.725, 0.52, 13, 1.0, 0.90, 0.52)
+        PushMacroLabel("KALIMDOR", 0.24, 0.89, 13, 1.0, 0.90, 0.56)
+        PushMacroLabel("EASTERN KINGDOMS", 0.74, 0.89, 13, 1.0, 0.90, 0.56)
     elseif C_Map and type(C_Map.GetMapChildrenInfo) == "function" and type(C_Map.GetMapRectOnMap) == "function" then
         local zType = (Enum and Enum.UIMapType and Enum.UIMapType.Zone) or 3
         local okCh, children = pcall(C_Map.GetMapChildrenInfo, uiMapId, zType, true)
         if okCh and type(children) == "table" and not ns.IsSecret(children) then
             local placed = {}
-            local zMeta = ns.NavTransit and ns.NavTransit.zones or nil
             for i = 1, #children do
                 local chInfo = children[i]
                 local zId = chInfo and ns.SafeNumber(chInfo.mapID, 0) or 0
@@ -602,19 +596,14 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
                         for pi = 1, #placed do
                             local dx = cx - placed[pi][1]
                             local dy = cy - placed[pi][2]
-                            if (dx * dx + dy * dy) < 0.0014 then
+                            if (dx * dx + dy * dy) < 0.0042 then
                                 tooClose = true
                                 break
                             end
                         end
                         if not tooClose then
                             placed[#placed + 1] = { cx, cy }
-                            local zm = zMeta and zMeta[zId] or nil
-                            local lbl = zName
-                            if zm and zm.low and zm.high and zm.low > 0 and zm.high > 0 then
-                                lbl = string.format("%s |cff9ee8ff(%d-%d)|r", zName, zm.low, zm.high)
-                            end
-                            PushMacroLabel(lbl, cx, cy, 10, 1.0, 0.93, 0.68)
+                            PushMacroLabel(zName, cx, cy, 9, 0.98, 0.93, 0.72)
                         end
                     end
                 end
@@ -1251,7 +1240,16 @@ local function EnsureWorldMapControls()
                 end
             end
             local cStr = "--, --"
-            if WorldMapFrame.ScrollContainer and type(WorldMapFrame.ScrollContainer.GetNormalizedCursorPosition) == "function" then
+            local gotC = false
+            if ns.IsGamepadActive() and type(WorldMapFrame.GetNormalizedGamepadCursorPosition) == "function" then
+                local okG, gx, gy = pcall(WorldMapFrame.GetNormalizedGamepadCursorPosition, WorldMapFrame)
+                if okG and type(gx) == "number" and type(gy) == "number" and not ns.IsSecret(gx) and not ns.IsSecret(gy)
+                    and gx > 0 and gx < 1 and gy > 0 and gy < 1 then
+                    cStr = string.format("%.1f, %.1f", gx * 100, gy * 100)
+                    gotC = true
+                end
+            end
+            if not gotC and WorldMapFrame.ScrollContainer and type(WorldMapFrame.ScrollContainer.GetNormalizedCursorPosition) == "function" then
                 local ok, cx, cy = pcall(WorldMapFrame.ScrollContainer.GetNormalizedCursorPosition, WorldMapFrame.ScrollContainer)
                 if ok and type(cx) == "number" and type(cy) == "number" and not ns.IsSecret(cx) and not ns.IsSecret(cy)
                     and cx >= 0 and cx <= 1 and cy >= 0 and cy <= 1 then
