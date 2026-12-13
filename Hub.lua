@@ -263,7 +263,7 @@ local function UpdateFocusRing()
     UpdatePadLegend(mainFrame and mainFrame:IsShown() and not ns.InCombat() and ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav and ns.IsGamepadActive())
 end
 
-local function MoveFocus(delta)
+local function MoveFocus(delta, playSound)
     local list = tabFocusables[activeTab]
     if not list or #list == 0 then return end
     local tries = 0
@@ -276,6 +276,9 @@ local function MoveFocus(delta)
         local w = list[idx]
         local enabled = (not w.IsEnabled) or w:IsEnabled()
         if w and w:IsShown() and enabled then
+            if playSound and idx ~= focusIndex then
+                ns.PlayClickSound(true)
+            end
             focusIndex = idx
             UpdateFocusRing()
             return
@@ -338,48 +341,50 @@ local function ScrollActiveTab(deltaPx)
     sf:SetVerticalScroll(ns.Clamp(cur + deltaPx, 0, math.max(0, maxScroll)))
 end
 
-function Hub.UpdateGamepadCapture()
-    if not mainFrame then return end
-    local allow = mainFrame:IsShown()
-        and (not ns.InCombat())
-        and ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav
-        and ns.IsGamepadActive()
+--------------------------------------------------------------------------------
+-- Zero-Taint Secure Override Gamepad Bindings (Beats Blizzard SmartNavigation!)
+--------------------------------------------------------------------------------
+-- In WoW: Forever 1.60.1, Blizzard's native Gamepad SmartNavigation / Cursor
+-- intercepts D-Pad & face buttons on UISpecialFrames DIALOG frames before
+-- OnGamePadButtonDown fires (leaving only L1/R1 unintercepted). Using a
+-- SecureHandlerStateTemplate priority override binding owner guarantees 100%
+-- responsive D-Pad/Cross/Circle/Square/Triangle/L1/R1/L2/R2/R3 navigation
+-- while securely clearing every binding automatically the instant combat starts!
+local HUB_PAD_KEYS = {
+    "PADDUP", "PADDDOWN", "PADDLEFT", "PADDRIGHT",
+    "PAD1", "PAD2", "PAD3", "PAD4",
+    "PADLSHOULDER", "PADRSHOULDER", "PADLTRIGGER", "PADRTRIGGER",
+    "PADRSTICK",
+}
+local hubPadOwner = nil
+local hubPadOwnerSecureReady = false
+local hubPadBindingActive = false
+local hubPadPendingClear = false
+local hubPadProxiesCreated = false
+local hubOpenedAt = 0
 
-    ns.SetGamepadCapture(mainFrame, allow and true or false)
-    UpdatePadLegend(allow)
-end
+local function DispatchHubPadButton(button)
+    if ns.InCombat() then return false end
+    if not (mainFrame and mainFrame:IsShown()) then return false end
+    if not (ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav) then return false end
 
-local function HandleGamePadButton(self, button)
-    if ns.InCombat() then return end
-    if not self:IsShown() then
-        ns.SetGamepadCapture(self, false)
-        if self.SetPropagateKeyboardInput and not ns.InCombat() then
-            pcall(self.SetPropagateKeyboardInput, self, true)
-        end
-        return
+    -- Brief opening debounce on PAD4 (Triangle/Y) so opening Hub from Tracker Focus never triggers a scroll
+    if button == "PAD4" and ((GetTime and GetTime() or 0) - hubOpenedAt) < 0.18 then
+        return true
     end
-    if not (ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav) then
-        ns.SetGamepadCapture(self, false)
-        if self.SetPropagateKeyboardInput and not ns.InCombat() then
-            pcall(self.SetPropagateKeyboardInput, self, true)
-        end
-        return
-    end
-    -- If user is actively typing into the Quick Find search box, let keyboard input pass freely
+
     if _G.QuestPadQuickFindSearchBox and type(_G.QuestPadQuickFindSearchBox.HasFocus) == "function"
         and _G.QuestPadQuickFindSearchBox:HasFocus() then
         if button == "PAD2" then
             _G.QuestPadQuickFindSearchBox:ClearFocus()
-        elseif self.SetPropagateKeyboardInput and not ns.InCombat() then
-            pcall(self.SetPropagateKeyboardInput, self, true)
-            return
+            return true
         end
+        return false
     end
 
     local list = tabFocusables[activeTab]
     local focused = (list and focusIndex >= 1 and focusIndex <= #list) and list[focusIndex] or nil
 
-    local handled = true
     if button == "PADLSHOULDER" then
         local nxt = activeTab - 1
         if nxt < 1 then nxt = #tabPanels end
@@ -395,9 +400,9 @@ local function HandleGamePadButton(self, button)
     elseif button == "PADDRIGHT" and focused and focused._isSlider then
         AdjustFocusedSlider(1)
     elseif button == "PADDUP" or button == "PADDLEFT" then
-        MoveFocus(-1)
+        MoveFocus(-1, true)
     elseif button == "PADDDOWN" or button == "PADDRIGHT" then
-        MoveFocus(1)
+        MoveFocus(1, true)
     elseif button == "PAD1" then
         ActivateFocusedWidget()
     elseif button == "PAD2" then
@@ -417,9 +422,149 @@ local function HandleGamePadButton(self, button)
             ns.DungeonMap.Toggle()
         end
     else
-        handled = false
+        return false
+    end
+    return true
+end
+
+local function EnsureHubPadOwner()
+    if not hubPadProxiesCreated then
+        hubPadProxiesCreated = true
+        for i = 1, #HUB_PAD_KEYS do
+            local key = HUB_PAD_KEYS[i]
+            local btn = CreateFrame("Button", "QuestPadHubPadKey_" .. key, UIParent)
+            btn:SetSize(1, 1)
+            btn:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -100, 100)
+            btn:RegisterForClicks("LeftButtonDown")
+            btn:SetScript("OnClick", function()
+                DispatchHubPadButton(key)
+            end)
+        end
+    end
+    if hubPadOwnerSecureReady then return hubPadOwner end
+    if ns.InCombat() then return hubPadOwner end
+    if not hubPadOwner then
+        local okSec, secFrame = pcall(CreateFrame, "Frame", "QuestPadHubPadOwner", UIParent, "SecureHandlerStateTemplate")
+        if okSec and secFrame then
+            hubPadOwner = secFrame
+        else
+            hubPadOwner = CreateFrame("Frame", "QuestPadHubPadOwner", UIParent)
+            return hubPadOwner
+        end
+    end
+    if type(hubPadOwner.Execute) == "function" then
+        local okAttr = pcall(hubPadOwner.SetAttribute, hubPadOwner, "_onstate-combat", [[
+            if newstate == "combat" then
+                self:ClearBindings()
+            end
+        ]])
+        local okDrv = (type(RegisterStateDriver) == "function")
+            and pcall(RegisterStateDriver, hubPadOwner, "combat", "[combat] combat; peace") or false
+        if okAttr and okDrv then
+            hubPadOwnerSecureReady = true
+        end
+    end
+    return hubPadOwner
+end
+
+local function ClearHubPadBindings()
+    if not hubPadBindingActive and not hubPadPendingClear then return end
+    if ns.InCombat() then
+        hubPadBindingActive = false
+        hubPadPendingClear = true
+        return
+    end
+    hubPadBindingActive = false
+    hubPadPendingClear = false
+    local owner = hubPadOwner
+    if not owner then return end
+    if type(owner.Execute) == "function" then
+        pcall(owner.Execute, owner, "self:ClearBindings()")
+    elseif type(ClearOverrideBindings) == "function" then
+        pcall(ClearOverrideBindings, owner)
+    end
+end
+
+local function ShouldCaptureHubPad()
+    if not (mainFrame and mainFrame:IsShown()) then return false end
+    if ns.InCombat() then return false end
+    if not (ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav) then return false end
+    if not ns.IsGamepadActive() then return false end
+    if _G.QuestPadQuickFindSearchBox and type(_G.QuestPadQuickFindSearchBox.HasFocus) == "function"
+        and _G.QuestPadQuickFindSearchBox:HasFocus() then
+        return false
+    end
+    if _G.QuestPadDungeonMapFrame and _G.QuestPadDungeonMapFrame:IsShown()
+        and not (ns.db and ns.db.map and ns.db.map.dungeonMapCompact) then
+        return false
+    end
+    if GameMenuFrame and GameMenuFrame:IsShown() then return false end
+    if StaticPopup1 and StaticPopup1:IsShown() then return false end
+    return true
+end
+
+function Hub.UpdateGamepadCapture()
+    if not mainFrame then return end
+    local allow = ShouldCaptureHubPad()
+    if not allow then
+        ClearHubPadBindings()
+        ns.SetGamepadCapture(mainFrame, false)
+        UpdatePadLegend(false)
+        return
     end
 
+    local owner = EnsureHubPadOwner()
+    local usedOverride = false
+    if owner and not hubPadBindingActive then
+        if type(owner.Execute) == "function" then
+            local lines = { "self:ClearBindings()" }
+            for i = 1, #HUB_PAD_KEYS do
+                local k = HUB_PAD_KEYS[i]
+                lines[#lines + 1] = string.format('self:SetBindingClick(true, "%s", "QuestPadHubPadKey_%s", "LeftButton")', k, k)
+            end
+            local okExec = pcall(owner.Execute, owner, table.concat(lines, "\n"))
+            if okExec then
+                hubPadBindingActive = true
+                hubPadPendingClear = false
+                usedOverride = true
+            end
+        elseif type(SetOverrideBindingClick) == "function" then
+            for i = 1, #HUB_PAD_KEYS do
+                local k = HUB_PAD_KEYS[i]
+                pcall(SetOverrideBindingClick, owner, true, k, "QuestPadHubPadKey_" .. k, "LeftButton")
+            end
+            hubPadBindingActive = true
+            hubPadPendingClear = false
+            usedOverride = true
+        end
+    elseif hubPadBindingActive then
+        usedOverride = true
+    end
+
+    -- Keep OnGamePadButtonDown disabled while priority override bindings handle input (prevents double-firing!)
+    ns.SetGamepadCapture(mainFrame, not usedOverride)
+    UpdatePadLegend(true)
+end
+
+local function HandleGamePadButton(self, button)
+    if ns.InCombat() then return end
+    if not self:IsShown() then
+        ClearHubPadBindings()
+        ns.SetGamepadCapture(self, false)
+        if self.SetPropagateKeyboardInput and not ns.InCombat() then
+            pcall(self.SetPropagateKeyboardInput, self, true)
+        end
+        return
+    end
+    if not (ns.db and ns.db.gamepad and ns.db.gamepad.enableGUINav) then
+        ClearHubPadBindings()
+        ns.SetGamepadCapture(self, false)
+        if self.SetPropagateKeyboardInput and not ns.InCombat() then
+            pcall(self.SetPropagateKeyboardInput, self, true)
+        end
+        return
+    end
+    local handled = DispatchHubPadButton(button)
     if self.SetPropagateKeyboardInput and not ns.InCombat() then
         pcall(self.SetPropagateKeyboardInput, self, not handled)
     end
@@ -1935,6 +2080,12 @@ local function BuildQuickFindTab(panel)
             panel:Refresh()
         end
     end)
+    searchBox:SetScript("OnEditFocusGained", function()
+        Hub.UpdateGamepadCapture()
+    end)
+    searchBox:SetScript("OnEditFocusLost", function()
+        Hub.UpdateGamepadCapture()
+    end)
     quickFindEditBox = searchBox
 
     local clearBtn = CreateBtn(panel, 5, 68, 22, "Clear")
@@ -2217,6 +2368,7 @@ local function CreateMainFrame()
 
     ns.AttachGamepadButtonHandler(f, HandleGamePadButton)
     f:SetScript("OnShow", function()
+        hubOpenedAt = GetTime and GetTime() or 0
         Hub.ApplyAlpha()
         Hub.ApplyStyle()
         Hub.UpdateGamepadCapture()
@@ -2225,10 +2377,18 @@ local function CreateMainFrame()
         end
     end)
     f:SetScript("OnHide", function(self)
+        ClearHubPadBindings()
         ns.SetGamepadCapture(self, false)
         if focusRing then focusRing:Hide() end
         if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
         abandonConfirmQuestId = nil
+    end)
+    local modalSyncAcc = 0
+    f:SetScript("OnUpdate", function(_, elapsed)
+        modalSyncAcc = modalSyncAcc + (elapsed or 0)
+        if modalSyncAcc < 0.10 then return end
+        modalSyncAcc = 0
+        Hub.UpdateGamepadCapture()
     end)
     f:Hide()
 
@@ -2368,12 +2528,17 @@ function Hub.OpenQuickFind(query)
     end
 end
 
--- SecureHandlerStateTemplate in Core.lua automatically releases gamepad capture on combat entry!
+-- SecureHandlerStateTemplate automatically releases Hub override bindings on combat entry!
 ns.RegisterCallback("PLAYER_REGEN_DISABLED", function()
+    hubPadBindingActive = false
+    hubPadPendingClear = true
     UpdatePadLegend(false)
 end)
 
 ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+    if hubPadPendingClear then
+        ClearHubPadBindings()
+    end
     if mainFrame and mainFrame:IsShown() then
         Hub.UpdateGamepadCapture()
     end
