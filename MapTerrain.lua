@@ -470,9 +470,9 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         oceanBg:SetAllPoints(mf)
         oceanBg:SetTexture(TEX_OCEAN)
         if uiMapId == 1415 then
-            oceanBg:SetTexCoord(0.45, 1.00, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
+            oceanBg:SetTexCoord(0.48, 1.00, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
         elseif uiMapId == 1414 then
-            oceanBg:SetTexCoord(0.00, 0.55, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
+            oceanBg:SetTexCoord(0.00, 0.52, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
         else
             oceanBg:SetTexCoord(0.00, 1.00, 0.00, OCEAN_V)
         end
@@ -916,7 +916,8 @@ function MapTerrain.Refresh(force)
         lastCanvasW = cw
         lastCanvasH = ch
         if mf then
-            mf:SetAlpha(alpha)
+            -- Keep macro ocean opaque at default 90%+ so old parchment sea text never ghosts through
+            mf:SetAlpha((alpha >= 0.88) and 1.0 or alpha)
             mf:Show()
             lastTileCount = 1
             f:Show()
