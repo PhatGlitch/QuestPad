@@ -330,11 +330,22 @@ local TERRAIN_TILES = {
 --------------------------------------------------------------------------------
 -- Reusable Frame & Tile Pool
 --------------------------------------------------------------------------------
+-- Macro Continent & World Maps rendered via cached satellite landmass mosaics + deep sapphire ocean tint
+local MACRO_MAPS = {
+    [1415] = { { contId = 0, contUiMapId = 1415, anchorZone = 1429 } }, -- Eastern Kingdoms
+    [1414] = { { contId = 1, contUiMapId = 1414, anchorZone = 1411 } }, -- Kalimdor
+    [947]  = {                                                          -- Azeroth World
+        { contId = 1, contUiMapId = 1414, anchorZone = 1411 },
+        { contId = 0, contUiMapId = 1415, anchorZone = 1429 },
+    },
+}
+
 local terrainFrame = nil
 local texPool = {}
 local texUsed = 0
 local labelPool = {}
 local labelUsed = 0
+local macroCache = {} -- [uiMapId] = { frame, cw, ch, built = true }
 local worldMapBtn = nil
 local coordFrame = nil
 local hookedWorldMap = false
@@ -371,6 +382,14 @@ local function AcquireTexture()
     return tex
 end
 
+local function HideAllMacroFrames()
+    for _, entry in pairs(macroCache) do
+        if entry and entry.frame then
+            entry.frame:Hide()
+        end
+    end
+end
+
 local function HideAllTextures()
     for i = 1, #texPool do
         if texPool[i] then
@@ -383,9 +402,228 @@ local function HideAllTextures()
             if labelPool[i]._bg then labelPool[i]._bg:Hide() end
         end
     end
+    HideAllMacroFrames()
     texUsed = 0
     labelUsed = 0
     lastTileCount = 0
+end
+
+local function ResolveContinentWorldBounds(contUiMapId, expectedContId, fallbackZoneId)
+    if not (C_Map and type(C_Map.GetWorldPosFromMapPos) == "function" and type(CreateVector2D) == "function") then
+        return nil
+    end
+    local okTL, c1, wTL = pcall(C_Map.GetWorldPosFromMapPos, contUiMapId, CreateVector2D(0, 0))
+    local okBR, c2, wBR = pcall(C_Map.GetWorldPosFromMapPos, contUiMapId, CreateVector2D(1, 1))
+    if okTL and okBR and c1 == expectedContId and c2 == expectedContId and wTL and wBR
+        and not ns.IsSecret(wTL) and not ns.IsSecret(wBR) then
+        local wN, wW = ns.SafeNumber(wTL.x, nil), ns.SafeNumber(wTL.y, nil)
+        local wS, wE = ns.SafeNumber(wBR.x, nil), ns.SafeNumber(wBR.y, nil)
+        if wN and wW and wS and wE and (wW - wE) > 500 and (wN - wS) > 500 then
+            return wN, wW, wS, wE
+        end
+    end
+    -- Exact mathematical fallback using a known child zone's world box + its rect on the continent map
+    if fallbackZoneId and type(C_Map.GetMapRectOnMap) == "function" then
+        local okR, rMinX, rMaxX, rMinY, rMaxY = pcall(C_Map.GetMapRectOnMap, fallbackZoneId, contUiMapId)
+        local okZ1, zc1, zTL = pcall(C_Map.GetWorldPosFromMapPos, fallbackZoneId, CreateVector2D(0, 0))
+        local okZ2, zc2, zBR = pcall(C_Map.GetWorldPosFromMapPos, fallbackZoneId, CreateVector2D(1, 1))
+        if okR and okZ1 and okZ2 and zc1 == expectedContId and zc2 == expectedContId
+            and type(rMinX) == "number" and type(rMaxX) == "number" and (rMaxX - rMinX) > 0.01
+            and type(rMinY) == "number" and type(rMaxY) == "number" and (rMaxY - rMinY) > 0.01
+            and zTL and zBR and not ns.IsSecret(zTL) and not ns.IsSecret(zBR) then
+            local zN, zW = ns.SafeNumber(zTL.x, nil), ns.SafeNumber(zTL.y, nil)
+            local zS, zE = ns.SafeNumber(zBR.x, nil), ns.SafeNumber(zBR.y, nil)
+            if zN and zW and zS and zE then
+                local spanW = (zW - zE) / (rMaxX - rMinX)
+                local spanH = (zN - zS) / (rMaxY - rMinY)
+                local cW = zW + rMinX * spanW
+                local cE = cW - spanW
+                local cN = zN + rMinY * spanH
+                local cS = cN - spanH
+                return cN, cW, cS, cE
+            end
+        end
+    end
+    return nil
+end
+
+local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
+    local cached = macroCache[uiMapId]
+    if cached and cached.frame and cached.built
+        and math.abs((cached.cw or 0) - cw) < 1 and math.abs((cached.ch or 0) - ch) < 1 then
+        return cached.frame
+    end
+
+    local mf = cached and cached.frame or nil
+    if not mf then
+        mf = CreateFrame("Frame", nil, parent)
+        mf:SetAllPoints(parent)
+        mf:EnableMouse(false)
+        mf:SetClipsChildren(true)
+
+        -- Deep sapphire ocean tint (MOD preserves Blizzard's Maelstrom whirlpool, sea monsters & ships!)
+        local modBg = mf:CreateTexture(nil, "BACKGROUND", nil, 0)
+        modBg:SetAllPoints(mf)
+        modBg:SetColorTexture(0.16, 0.42, 0.66, 1.0)
+        modBg:SetBlendMode("MOD")
+
+        local glazeBg = mf:CreateTexture(nil, "BACKGROUND", nil, 1)
+        glazeBg:SetAllPoints(mf)
+        glazeBg:SetColorTexture(0.02, 0.11, 0.21, 0.34)
+
+        mf._tiles = {}
+        mf._labels = {}
+    end
+
+    -- Hide any previously built tiles/labels before laying out at new canvas size
+    for i = 1, #mf._tiles do mf._tiles[i]:Hide() end
+    for i = 1, #mf._labels do
+        mf._labels[i]:Hide()
+        if mf._labels[i]._bg then mf._labels[i]._bg:Hide() end
+    end
+
+    local specs = MACRO_MAPS[uiMapId]
+    local tIdx = 0
+    for si = 1, #(specs or {}) do
+        local sp = specs[si]
+        local contTiles = TERRAIN_TILES[sp.contId]
+        local cN, cW, cS, cE = ResolveContinentWorldBounds(sp.contUiMapId, sp.contId, sp.anchorZone)
+        if contTiles and cN and cW and cS and cE then
+            local spanW = cW - cE
+            local spanH = cN - cS
+            -- Map continent [0..1] into target view rect (1:1 for Continent view, GetMapRectOnMap for World 947!)
+            local rL, rR, rT, rB = 0, 1, 0, 1
+            local okRect = true
+            if uiMapId ~= sp.contUiMapId then
+                okRect = false
+                if C_Map and type(C_Map.GetMapRectOnMap) == "function" then
+                    local okM, a, b, c, d = pcall(C_Map.GetMapRectOnMap, sp.contUiMapId, uiMapId)
+                    if okM and type(a) == "number" and type(b) == "number" and type(c) == "number" and type(d) == "number"
+                        and not ns.IsSecret(a) and b > a and d > c then
+                        rL, rR, rT, rB = a, b, c, d
+                        okRect = true
+                    end
+                end
+            end
+            if okRect and spanW > 100 and spanH > 100 then
+                local rW = rR - rL
+                local rH = rB - rT
+                for key, fileId in pairs(contTiles) do
+                    local tx = math.floor(key / 64)
+                    local ty = key % 64
+                    local tileW = (32 - tx) * TILE_SIZE
+                    local tileE = (31 - tx) * TILE_SIZE
+                    local tileN = (32 - ty) * TILE_SIZE
+                    local tileS = (31 - ty) * TILE_SIZE
+                    local u0 = rL + ((cW - tileW) / spanW) * rW
+                    local u1 = rL + ((cW - tileE) / spanW) * rW
+                    local v0 = rT + ((cN - tileN) / spanH) * rH
+                    local v1 = rT + ((cN - tileS) / spanH) * rH
+                    if u1 > 0 and u0 < 1 and v1 > 0 and v0 < 1 and u1 > u0 and v1 > v0 then
+                        local cu0 = (u0 < 0) and 0 or u0
+                        local cu1 = (u1 > 1) and 1 or u1
+                        local cv0 = (v0 < 0) and 0 or v0
+                        local cv1 = (v1 > 1) and 1 or v1
+                        local tcL = (cu0 - u0) / (u1 - u0)
+                        local tcR = (cu1 - u0) / (u1 - u0)
+                        local tcT = (cv0 - v0) / (v1 - v0)
+                        local tcB = (cv1 - v0) / (v1 - v0)
+
+                        tIdx = tIdx + 1
+                        local tex = mf._tiles[tIdx]
+                        if not tex then
+                            tex = mf:CreateTexture(nil, "ARTWORK", nil, 1)
+                            mf._tiles[tIdx] = tex
+                        end
+                        tex:SetTexture(fileId)
+                        tex:SetTexCoord(tcL, tcR, tcT, tcB)
+                        tex:SetVertexColor(1, 1, 1, 1)
+                        tex:ClearAllPoints()
+                        tex:SetPoint("TOPLEFT", mf, "TOPLEFT", cu0 * cw, -cv0 * ch)
+                        tex:SetSize((cu1 - cu0) * cw + 0.65, (cv1 - cv0) * ch + 0.65)
+                        tex:Show()
+                    end
+                end
+            end
+        end
+    end
+
+    -- Crisp Zone Name + Level Range labels on Continent maps (1414/1415), and Continent banners on World map (947)
+    local lIdx = 0
+    local function PushMacroLabel(text, nx, ny, fontSize, r, g, b)
+        if type(text) ~= "string" or text == "" then return end
+        if nx < 0.04 or nx > 0.96 or ny < 0.04 or ny > 0.96 then return end
+        lIdx = lIdx + 1
+        local fs = mf._labels[lIdx]
+        if not fs then
+            local bg = mf:CreateTexture(nil, "OVERLAY", nil, 1)
+            bg:SetColorTexture(0.02, 0.05, 0.09, 0.64)
+            fs = mf:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            fs:SetShadowOffset(1, -1)
+            fs:SetShadowColor(0, 0, 0, 1.0)
+            fs._bg = bg
+            mf._labels[lIdx] = fs
+        end
+        local fp = fs:GetFont()
+        if fp then fs:SetFont(fp, fontSize or 10, "OUTLINE") end
+        fs:SetText(text)
+        fs:SetTextColor(r or 1.0, g or 0.92, b or 0.62, 0.96)
+        fs:ClearAllPoints()
+        fs:SetPoint("CENTER", mf, "TOPLEFT", nx * cw, -ny * ch)
+        fs:Show()
+        if fs._bg then
+            fs._bg:ClearAllPoints()
+            fs._bg:SetPoint("TOPLEFT", fs, "TOPLEFT", -4, 2)
+            fs._bg:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 4, -2)
+            fs._bg:Show()
+        end
+    end
+
+    if uiMapId == 947 then
+        PushMacroLabel("KALIMDOR", 0.255, 0.56, 13, 1.0, 0.90, 0.52)
+        PushMacroLabel("EASTERN KINGDOMS", 0.725, 0.52, 13, 1.0, 0.90, 0.52)
+    elseif C_Map and type(C_Map.GetMapChildrenInfo) == "function" and type(C_Map.GetMapRectOnMap) == "function" then
+        local zType = (Enum and Enum.UIMapType and Enum.UIMapType.Zone) or 3
+        local okCh, children = pcall(C_Map.GetMapChildrenInfo, uiMapId, zType, true)
+        if okCh and type(children) == "table" and not ns.IsSecret(children) then
+            local placed = {}
+            local zMeta = ns.NavTransit and ns.NavTransit.zones or nil
+            for i = 1, #children do
+                local chInfo = children[i]
+                local zId = chInfo and ns.SafeNumber(chInfo.mapID, 0) or 0
+                local zName = chInfo and ns.SafeString(chInfo.name, "") or ""
+                if zId > 0 and zName ~= "" and not SKIP_TERRAIN_MAPS[zId] then
+                    local okR, a, b, c, d = pcall(C_Map.GetMapRectOnMap, zId, uiMapId)
+                    if okR and type(a) == "number" and type(b) == "number" and type(c) == "number" and type(d) == "number"
+                        and not ns.IsSecret(a) and b > a and d > c then
+                        local cx = (a + b) * 0.5
+                        local cy = (c + d) * 0.5
+                        local tooClose = false
+                        for pi = 1, #placed do
+                            local dx = cx - placed[pi][1]
+                            local dy = cy - placed[pi][2]
+                            if (dx * dx + dy * dy) < 0.0014 then
+                                tooClose = true
+                                break
+                            end
+                        end
+                        if not tooClose then
+                            placed[#placed + 1] = { cx, cy }
+                            local zm = zMeta and zMeta[zId] or nil
+                            local lbl = zName
+                            if zm and zm.low and zm.high and zm.low > 0 and zm.high > 0 then
+                                lbl = string.format("%s |cff9ee8ff(%d-%d)|r", zName, zm.low, zm.high)
+                            end
+                            PushMacroLabel(lbl, cx, cy, 10, 1.0, 0.93, 0.68)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    macroCache[uiMapId] = { frame = mf, cw = cw, ch = ch, built = (tIdx > 0) }
+    return (tIdx > 0) and mf or nil
 end
 
 local function RenderTerrainLabels(f, uiMapId, contId, worldN, worldW, spanW, spanH, cw, ch)
@@ -565,12 +803,13 @@ end
 
 local function CanRenderTerrainOnMap(uiMapId)
     if not uiMapId or SKIP_TERRAIN_MAPS[uiMapId] then return false end
+    if MACRO_MAPS[uiMapId] then return true end
     if not (C_Map and type(C_Map.GetMapInfo) == "function") then return false end
     local ok, info = pcall(C_Map.GetMapInfo, uiMapId)
     if not ok or type(info) ~= "table" or ns.IsSecret(info) then return false end
     local mt = info.mapType
     if Enum and Enum.UIMapType then
-        -- Render on outdoor Zones & outdoor Capital Cities (skip Cosmic/World/Continent/Dungeon/Micro caves)
+        -- Render on outdoor Zones, outdoor Capital Cities, plus MACRO_MAPS (EK, Kalimdor, Azeroth World)
         if mt == Enum.UIMapType.Cosmic or mt == Enum.UIMapType.World
             or mt == Enum.UIMapType.Continent or mt == Enum.UIMapType.Dungeon
             or mt == Enum.UIMapType.Micro then
@@ -661,6 +900,27 @@ function MapTerrain.Refresh(force)
         and math.abs(cw - lastCanvasW) < 1 and math.abs(ch - lastCanvasH) < 1 and lastTileCount > 0 then
         SyncTerrainFrameLevel()
         f:Show()
+        return
+    end
+
+    -- Macro Continent & World Satellite View (Eastern Kingdoms 1415, Kalimdor 1414, Azeroth World 947)
+    if MACRO_MAPS[uiMapId] then
+        HideAllTextures()
+        SyncTerrainFrameLevel()
+        local mf = EnsureMacroTerrainFrame(f, uiMapId, cw, ch)
+        lastMapId = uiMapId
+        lastAlpha = alpha
+        lastCanvasW = cw
+        lastCanvasH = ch
+        if mf then
+            mf:SetAlpha(alpha)
+            mf:Show()
+            lastTileCount = 1
+            f:Show()
+        else
+            lastTileCount = 0
+            f:Hide()
+        end
         return
     end
 
@@ -929,8 +1189,8 @@ local function EnsureWorldMapControls()
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
             GameTooltip:ClearLines()
             GameTooltip:AddLine("|cff00ff96QuestPad Satellite Terrain Map|r", 1, 1, 1)
-            GameTooltip:AddLine("Overlays WoW: Forever's native high-detail terrain tiles (roads, bridges, buildings, cliffs) directly under GPS routes and pins.", 0.85, 0.92, 1.0, true)
-            GameTooltip:AddLine("Auto-falls back to classic parchment on World/Continent views and underground cities (Ironforge, Undercity).", 0.68, 0.78, 0.88, true)
+            GameTooltip:AddLine("Overlays WoW: Forever's native high-detail satellite terrain on World, Continent, and Zone maps directly under GPS routes and pins.", 0.85, 0.92, 1.0, true)
+            GameTooltip:AddLine("Auto-falls back to classic interior maps for underground cities (Ironforge, Undercity).", 0.68, 0.78, 0.88, true)
             GameTooltip:AddLine(" ", 1, 1, 1)
             if ns.IsGamepadActive() then
                 local pad = ns.GetPadIcons(18)
