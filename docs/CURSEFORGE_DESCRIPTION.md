@@ -1,4 +1,4 @@
-# CurseForge Page Setup Kit — QuestPad v1.1.0
+# CurseForge Page Setup Kit — QuestPad
 
 Use the settings and Markdown below in your **CurseForge Author Dashboard → QuestPad → Edit Project**:
 
@@ -26,7 +26,7 @@ Use the settings and Markdown below in your **CurseForge Author Dashboard → Qu
 
 ![QuestPad — Satellite Maps, Real Azeroth GPS, Auto-Pilot Tours, 34 Dungeon Loot Maps & 1-Tap Quick Find](https://raw.githubusercontent.com/PhatGlitch/QuestPad/main/docs/showcase/01_hero_banner.png)
 
-> **World of Warcraft: Forever (`1.60.1` / Interface `16001`)**  
+> **Built for World of Warcraft: Forever**  
 > **Controller-First (PlayStation & Xbox) • Seamless Mouse & Keyboard • Zero Combat Taint • 100% Free & Open Source (`GPL-3.0`)**
 
 **QuestPad** turns Classic questing into a modern open-world RPG experience — combining **Native Satellite Terrain Maps**, **Real Turn-by-Turn Azeroth GPS**, **Auto-Pilot Multi-Quest Zone Tours**, a **34-Instance Classic & Forever Dungeon Loot Atlas**, **1-Tap Quick Find**, and **Party Quest Routing** in one fast, zero-taint addon.

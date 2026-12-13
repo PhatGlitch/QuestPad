@@ -4,13 +4,13 @@
 
 <p align="center">
   <a href="https://www.curseforge.com/wow/addons/questpad"><img src="https://img.shields.io/badge/CurseForge-Install%20QuestPad-F16436?style=for-the-badge&logo=curseforge&logoColor=white" alt="Install on CurseForge" /></a>
-  <a href="https://github.com/PhatGlitch/QuestPad/releases/latest"><img src="https://img.shields.io/badge/WoW%3A%20Forever-1.60.1%20(16001)-2B6CB0?style=for-the-badge" alt="WoW Forever 1.60.1" /></a>
+  <a href="https://github.com/PhatGlitch/QuestPad/releases/latest"><img src="https://img.shields.io/badge/WoW%3A%20Forever-Supported-2B6CB0?style=for-the-badge" alt="WoW Forever" /></a>
   <img src="https://img.shields.io/badge/Input-PlayStation%20%7C%20Xbox%20%7C%20M%26K-0EA5A4?style=for-the-badge" alt="Controller & M&K" />
   <img src="https://img.shields.io/badge/Combat%20Taint-Zero%20Taint-16A34A?style=for-the-badge" alt="Zero Combat Taint" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL%20v3.0-CA8A04?style=for-the-badge" alt="GPL-3.0-or-later" /></a>
 </p>
 
-**QuestPad** transforms Classic questing into a modern open-world RPG experience for **World of Warcraft: Forever (`1.60.1` / Interface `16001`)** — uniting **High-Detail Satellite Terrain Maps**, **Real Turn-by-Turn Azeroth GPS**, **Auto-Pilot Multi-Quest Zone Tours**, a **34-Instance Classic & Forever Dungeon Loot Atlas**, **1-Tap Quick Find**, and **Party Quest Routing** in one lightweight, **zero-taint**, **100% free & open-source** addon.
+**QuestPad** transforms Classic questing into a modern open-world RPG experience for **World of Warcraft: Forever** — uniting **High-Detail Satellite Terrain Maps**, **Real Turn-by-Turn Azeroth GPS**, **Auto-Pilot Multi-Quest Zone Tours**, a **34-Instance Classic & Forever Dungeon Loot Atlas**, **1-Tap Quick Find**, and **Party Quest Routing** in one lightweight, **zero-taint**, **100% free & open-source** addon.
 
 Built **controller-first** (native PlayStation & Xbox icons + combat-safe gamepad navigation) with **instant Mouse & Keyboard adaptation** — every tooltip, button legend, and window switches seamlessly the moment you touch your controller or mouse.
 
@@ -26,7 +26,7 @@ Built **controller-first** (native PlayStation & Xbox icons + combat-safe gamepa
 <details>
 <summary><strong>Alternative: Manual ZIP Install (GitHub Releases)</strong></summary>
 
-1. Download the latest release ZIP: **[QuestPad-v1.1.0-forever.zip](https://github.com/PhatGlitch/QuestPad/releases/latest/download/QuestPad-v1.1.0-forever.zip)** *(or browse [GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest))*.
+1. Download the latest release ZIP from **[GitHub Releases](https://github.com/PhatGlitch/QuestPad/releases/latest)**.
 2. Extract into `World of Warcraft\_forever_\Interface\AddOns\QuestPad\QuestPad.toc`.
 3. Install standalone **[QuestieDB](https://www.curseforge.com/wow/addons/questiedb)** *(QuestPad queries `LibQuestieDB-1.0` at runtime and never bundles QuestieDB files)*.
 4. Log in and **talk to any Flight Master once per continent** to sync your unlocked flight paths.

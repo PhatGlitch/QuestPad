@@ -219,7 +219,7 @@ def build_hero_banner(world_img_path=WORLD_SRC, out_name="01_hero_banner.png"):
     # Tagline right of divider
     draw.text((vx + 28, 34), "Satellite maps. Real Azeroth GPS.", font=f_head, fill=(240, 246, 255, 255))
     draw.text((vx + 28, 78), "Auto-Pilot tours, 34 dungeon loot maps & 1-tap Quick Find.", font=f_sub, fill=(168, 202, 228, 240))
-    draw.text((vx + 28, 106), "Built for WoW: Forever 1.60.1  •  PlayStation, Xbox & Mouse/Keyboard", font=f_fsub, fill=(92, 214, 255, 235))
+    draw.text((vx + 28, 106), "Built for WoW: Forever  •  PlayStation, Xbox & Mouse/Keyboard", font=f_fsub, fill=(92, 214, 255, 235))
 
     # Gold hairline dividers framing the map viewport
     draw_gold_divider(draw, 48, W - 48, 152, with_diamond=True)
