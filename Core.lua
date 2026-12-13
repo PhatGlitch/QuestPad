@@ -3,7 +3,7 @@ local addonName, ns = ...
 _G.QuestPad = ns
 ns.addonName = addonName
 ns.displayName = "|cff4fd1ffQuestPad|r"
-ns.version = "1.0.2"
+ns.version = "1.1.0"
 
 -- WoW Keybinding / Gamepad Binding Labels (Bindings.xml)
 BINDING_HEADER_QUESTPAD = "QuestPad (Gamepad Companion)"
@@ -1676,9 +1676,25 @@ SlashCmdList["QUESTPAD"] = function(msg)
         ns._debugTaint = not ns._debugTaint
         ns.Print("Taint debug logging: " .. (ns._debugTaint and "|cff00ff96ON|r" or "|cffffcc00OFF|r")
             .. (ns._lastTaintReport and ("  |cff8899aaLast: " .. ns._lastTaintReport .. "|r") or "  |cff8899aa(No blocked actions this session)|r"))
+    elseif cmd == "status" or cmd == "diag" or cmd == "debug" then
+        local dbSrc = (ns.QuestData and ns.QuestData.GetDataSourceLabel) and ns.QuestData.GetDataSourceLabel() or "Unknown"
+        local padOn = ns.IsGamepadActive()
+        local padStyle = (ns.db and ns.db.gamepad and ns.db.gamepad.iconStyle) or "PLAYSTATION"
+        local tOn = not (ns.db and ns.db.map and ns.db.map.terrainMap == false)
+        local tPct = math.floor(((ns.db and ns.db.map and tonumber(ns.db.map.terrainAlpha)) or 0.90) * 100 + 0.5)
+        local gpsMode = (ns.db and ns.db.gps and ns.db.gps.mode) or "SAFE"
+        local tourSt = (ns.QuestTour and ns.QuestTour.GetState) and ns.QuestTour.GetState() or nil
+        local pos = (ns.QuestData and ns.QuestData.GetPlayerPosition) and ns.QuestData.GetPlayerPosition() or nil
+        local mapTxt = pos and string.format("%s (#%d, %.1f, %.1f)", pos.mapName or "?", pos.uiMapId or 0, (pos.x or 0) * 100, (pos.y or 0) * 100) or "Instance/Unknown"
+        ns.Print(string.format("v%s | DB: %s | Pad: %s (%s) | Map: |cffffffff%s|r",
+            ns.version, dbSrc, padOn and "|cff00ff96ON|r" or "|cff8899aaOFF|r", padStyle, mapTxt))
+        ns.Print(string.format("Terrain: %s (%d%%) | GPS: |cff4fd1ff%s|r | Tour: %s | Taint: %s",
+            tOn and "|cff00ff96ON|r" or "|cffff5555OFF|r", tPct, gpsMode,
+            tourSt and string.format("|cff00ff96%d/%d|r", tourSt.index or 1, tourSt.total or 1) or "|cff8899aaOFF|r",
+            ns._lastTaintReport or "|cff00ff96Clean|r"))
     elseif cmd == "reset" then
         ns.ResetPositions()
     else
-        ns.Print("Commands: |cff4fd1ff/qpad|r, |cff4fd1ffdungeon [name]|r, |cff4fd1fffog [25-100]|r, |cff4fd1ffps|r / |cff4fd1ffxbox|r, |cff4fd1ffradar|r, |cff4fd1ffcompass|r, |cff4fd1fftracker|r, |cff4fd1ffborderless|r, |cff4fd1ffalpha 80|r, |cff4fd1ffunpin|r, |cff4fd1ffreset|r.")
+        ns.Print("Commands: |cff4fd1ff/qpad|r, |cff4fd1ffterrain [35-100]|r, |cff4fd1fftour|r, |cff4fd1fffind [query]|r, |cff4fd1ffrepair/inn/trainer/bank/ah/mail/rares|r, |cff4fd1ffdungeon [name]|r, |cff4fd1fffog|r, |cff4fd1ffgps [safe|fast]|r, |cff4fd1ffway <x> <y>|r, |cff4fd1ffps/xbox|r, |cff4fd1ffstatus|r, |cff4fd1ffreset|r.")
     end
 end

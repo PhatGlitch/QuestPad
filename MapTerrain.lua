@@ -1156,7 +1156,7 @@ function MapTerrain.ApplySettings()
 end
 
 --------------------------------------------------------------------------------
--- Zero-Taint Secure L3 Override Binding (Prevents Auto-Run while World Map Open!)
+-- Zero-Taint Secure L1 Override Binding (L1 Toggle Terrain, L2+L1 Opacity; leaves L3 for Blizzard!)
 --------------------------------------------------------------------------------
 local function EnsureTerrainPadOwner()
     if padOwnerSecureReady then return padOwner end
@@ -1285,7 +1285,7 @@ local function EnsureWorldMapControls()
             if GameTooltip then GameTooltip:Hide() end
         end)
 
-        -- Lightweight modal sync (~10Hz while World Map is shown) so Hub/DungeonMap/Esc cleanly releases L3
+        -- Lightweight modal sync (~10Hz while World Map is shown) so Hub/DungeonMap/Esc cleanly releases L1
         local syncAcc = 0
         btn:SetScript("OnUpdate", function(_, elapsed)
             syncAcc = syncAcc + (elapsed or 0)
