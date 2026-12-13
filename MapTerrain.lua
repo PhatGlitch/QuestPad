@@ -330,8 +330,22 @@ local TERRAIN_TILES = {
 --------------------------------------------------------------------------------
 -- Reusable Frame & Tile Pool
 --------------------------------------------------------------------------------
-local TEX_OCEAN = "Interface\\AddOns\\QuestPad\\Icons\\map_ocean.tga"
+local TEX_OCEAN = "Interface\\AddOns\\QuestPad\\Icons\\map_ocean_v2.tga"
 local OCEAN_V = 683 / 1024 -- Exact 3:2 active region inside 1024x1024 TGA
+
+-- Exact world-yard bounding boxes for per-continent coastline alpha masks & luminous coastal shallow-water glows
+local MACRO_CONTINENT_MASKS = {
+    [1] = { -- Kalimdor (contId 1)
+        mask = "Interface\\AddOns\\QuestPad\\Icons\\map_mask_kalimdor_v2.tga",
+        glow = "Interface\\AddOns\\QuestPad\\Icons\\map_glow_kalimdor_v2.tga",
+        N = 12800.0, S = -12800.0, W = 7466.6667, E = -9600.0,
+    },
+    [0] = { -- Eastern Kingdoms (contId 0)
+        mask = "Interface\\AddOns\\QuestPad\\Icons\\map_mask_ek_v2.tga",
+        glow = "Interface\\AddOns\\QuestPad\\Icons\\map_glow_ek_v2.tga",
+        N = 6933.3333, S = -16533.3333, W = 5333.3333, E = -8000.0,
+    },
+}
 
 -- Macro Continent & World Maps rendered via cached satellite landmass mosaics + original abyssal ocean backdrop
 local MACRO_MAPS = {
@@ -464,32 +478,39 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         mf:EnableMouse(false)
         mf:SetClipsChildren(true)
 
-        -- Original QuestPad hand-painted abyssal ocean, glowing Maelstrom, Kraken & Sea Serpent backdrop!
-        -- Framed per map so World shows the full panorama while EK/Kalimdor show their respective oceans.
+        -- Original QuestPad hand-painted luminous sapphire ocean, Maelstrom, Kraken & Sea Serpent backdrop
         local oceanBg = mf:CreateTexture(nil, "BACKGROUND", nil, 0)
         oceanBg:SetAllPoints(mf)
         oceanBg:SetTexture(TEX_OCEAN)
         if uiMapId == 1415 then
-            oceanBg:SetTexCoord(0.48, 1.00, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
+            oceanBg:SetTexCoord(0.44, 1.00, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
         elseif uiMapId == 1414 then
-            oceanBg:SetTexCoord(0.00, 0.52, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
+            oceanBg:SetTexCoord(0.00, 0.56, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
         else
             oceanBg:SetTexCoord(0.00, 1.00, 0.00, OCEAN_V)
         end
 
-        mf._tiles = {}
+        local lblLayer = CreateFrame("Frame", nil, mf)
+        lblLayer:SetAllPoints(mf)
+        lblLayer:EnableMouse(false)
+        lblLayer:SetFrameLevel(mf:GetFrameLevel() + 3)
+        mf._labelLayer = lblLayer
+        mf._contLayers = {}
         mf._labels = {}
     end
 
-    -- Hide any previously built tiles/labels before laying out at new canvas size
-    for i = 1, #mf._tiles do mf._tiles[i]:Hide() end
+    -- Hide any previously built tiles/glows/labels before laying out at new canvas size
+    for _, cl in pairs(mf._contLayers) do
+        if cl._glow then cl._glow:Hide() end
+        for i = 1, #(cl._tiles or {}) do cl._tiles[i]:Hide() end
+    end
     for i = 1, #mf._labels do
         mf._labels[i]:Hide()
         if mf._labels[i]._bg then mf._labels[i]._bg:Hide() end
     end
 
     local specs = MACRO_MAPS[uiMapId]
-    local tIdx = 0
+    local totalTiles = 0
     for si = 1, #(specs or {}) do
         local sp = specs[si]
         local contTiles = TERRAIN_TILES[sp.contId]
@@ -514,6 +535,55 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
             if okRect and spanW > 100 and spanH > 100 then
                 local rW = rR - rL
                 local rH = rB - rT
+
+                -- Dedicated per-continent sub-layer so each continent's coastline MaskTexture & turquoise coastal glow
+                -- lock to exact world-yard coordinates on World (947), Kalimdor (1414), and Eastern Kingdoms (1415)!
+                local cl = mf._contLayers[sp.contId]
+                local mb = MACRO_CONTINENT_MASKS[sp.contId]
+                if not cl then
+                    cl = CreateFrame("Frame", nil, mf)
+                    cl:SetAllPoints(mf)
+                    cl:EnableMouse(false)
+                    cl:SetFrameLevel(mf:GetFrameLevel() + 1)
+                    cl._tiles = {}
+                    if mb then
+                        local glow = cl:CreateTexture(nil, "BACKGROUND", nil, 1)
+                        glow:SetTexture(mb.glow)
+                        glow:SetBlendMode("BLEND")
+                        cl._glow = glow
+                        if type(cl.CreateMaskTexture) == "function" then
+                            local mask = cl:CreateMaskTexture()
+                            mask:SetTexture(mb.mask, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+                            cl._mask = mask
+                        end
+                    end
+                    mf._contLayers[sp.contId] = cl
+                end
+
+                local landMask = cl._mask
+                if mb then
+                    local mU0 = rL + ((cW - mb.W) / spanW) * rW
+                    local mU1 = rL + ((cW - mb.E) / spanW) * rW
+                    local mV0 = rT + ((cN - mb.N) / spanH) * rH
+                    local mV1 = rT + ((cN - mb.S) / spanH) * rH
+                    local mx0, my0 = mU0 * cw, mV0 * ch
+                    local mw, mh = (mU1 - mU0) * cw, (mV1 - mV0) * ch
+                    if mw > 4 and mh > 4 then
+                        if cl._glow then
+                            cl._glow:ClearAllPoints()
+                            cl._glow:SetPoint("TOPLEFT", cl, "TOPLEFT", mx0, -my0)
+                            cl._glow:SetSize(mw, mh)
+                            cl._glow:Show()
+                        end
+                        if landMask then
+                            landMask:ClearAllPoints()
+                            landMask:SetPoint("TOPLEFT", cl, "TOPLEFT", mx0, -my0)
+                            landMask:SetSize(mw, mh)
+                        end
+                    end
+                end
+
+                local tIdx = 0
                 for key, fileId in pairs(contTiles) do
                     local tx = math.floor(key / 64)
                     local ty = key % 64
@@ -521,60 +591,65 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
                     local tileE = (31 - tx) * TILE_SIZE
                     local tileN = (32 - ty) * TILE_SIZE
                     local tileS = (31 - ty) * TILE_SIZE
-                    local u0 = rL + ((cW - tileW) / spanW) * rW
-                    local u1 = rL + ((cW - tileE) / spanW) * rW
-                    local v0 = rT + ((cN - tileN) / spanH) * rH
-                    local v1 = rT + ((cN - tileS) / spanH) * rH
-                    if u1 > 0 and u0 < 1 and v1 > 0 and v0 < 1 and u1 > u0 and v1 > v0 then
-                        local cu0 = (u0 < 0) and 0 or u0
-                        local cu1 = (u1 > 1) and 1 or u1
-                        local cv0 = (v0 < 0) and 0 or v0
-                        local cv1 = (v1 > 1) and 1 or v1
-                        local tcL = (cu0 - u0) / (u1 - u0)
-                        local tcR = (cu1 - u0) / (u1 - u0)
-                        local tcT = (cv0 - v0) / (v1 - v0)
-                        local tcB = (cv1 - v0) / (v1 - v0)
+                    -- Skip GM Island / far off-continent tiles outside the coastline mask box
+                    local inMaskBounds = (not mb) or (tileE < mb.W and tileW > mb.E and tileS < mb.N and tileN > mb.S)
+                    if inMaskBounds then
+                        local u0 = rL + ((cW - tileW) / spanW) * rW
+                        local u1 = rL + ((cW - tileE) / spanW) * rW
+                        local v0 = rT + ((cN - tileN) / spanH) * rH
+                        local v1 = rT + ((cN - tileS) / spanH) * rH
+                        if u1 > 0 and u0 < 1 and v1 > 0 and v0 < 1 and u1 > u0 and v1 > v0 then
+                            local cu0 = (u0 < 0) and 0 or u0
+                            local cu1 = (u1 > 1) and 1 or u1
+                            local cv0 = (v0 < 0) and 0 or v0
+                            local cv1 = (v1 > 1) and 1 or v1
+                            local tcL = (cu0 - u0) / (u1 - u0)
+                            local tcR = (cu1 - u0) / (u1 - u0)
+                            local tcT = (cv0 - v0) / (v1 - v0)
+                            local tcB = (cv1 - v0) / (v1 - v0)
 
-                        local px0 = math.floor(cu0 * cw + 0.5)
-                        local px1 = math.floor(cu1 * cw + 0.5)
-                        local py0 = math.floor(cv0 * ch + 0.5)
-                        local py1 = math.floor(cv1 * ch + 0.5)
-                        local pw = px1 - px0
-                        local ph = py1 - py0
-                        if pw >= 1 and ph >= 1 then
-                            tIdx = tIdx + 1
-                            local tex = mf._tiles[tIdx]
-                            if not tex then
-                                tex = mf:CreateTexture(nil, "ARTWORK", nil, 1)
-                                tex:SetBlendMode("ADD")
-                                if tex.SetSnapToPixelGrid then tex:SetSnapToPixelGrid(true) end
-                                if tex.SetTexelSnappingBias then tex:SetTexelSnappingBias(0) end
-                                mf._tiles[tIdx] = tex
+                            local px0 = cu0 * cw
+                            local py0 = cv0 * ch
+                            local pw = (cu1 - cu0) * cw + 0.55
+                            local ph = (cv1 - cv0) * ch + 0.55
+                            if pw >= 1 and ph >= 1 then
+                                tIdx = tIdx + 1
+                                local tex = cl._tiles[tIdx]
+                                if not tex then
+                                    tex = cl:CreateTexture(nil, "ARTWORK", nil, 1)
+                                    tex:SetBlendMode("BLEND")
+                                    if landMask and type(tex.AddMaskTexture) == "function" then
+                                        tex:AddMaskTexture(landMask)
+                                    end
+                                    cl._tiles[tIdx] = tex
+                                end
+                                tex:SetTexture(fileId)
+                                tex:SetTexCoord(tcL, tcR, tcT, tcB)
+                                -- 100% opaque BLEND + coastline MaskTexture: vivid terrain, ZERO ocean bleed-through, ZERO tile boxes!
+                                tex:SetVertexColor(1.0, 1.0, 1.0, 1.0)
+                                tex:ClearAllPoints()
+                                tex:SetPoint("TOPLEFT", cl, "TOPLEFT", px0, -py0)
+                                tex:SetSize(pw, ph)
+                                tex:Show()
                             end
-                            tex:SetTexture(fileId)
-                            tex:SetTexCoord(tcL, tcR, tcT, tcB)
-                            -- Exact shared integer edges (0 overlap!) prevent ADD double-bright grid lines!
-                            tex:SetVertexColor(1.0, 0.98, 0.92, 1.0)
-                            tex:ClearAllPoints()
-                            tex:SetPoint("TOPLEFT", mf, "TOPLEFT", px0, -py0)
-                            tex:SetSize(pw, ph)
-                            tex:Show()
                         end
                     end
                 end
+                totalTiles = totalTiles + tIdx
             end
         end
     end
 
     -- Crisp outlined Zone labels on Continent maps (1414/1415) & Continent banners on World map (947)
     local lIdx = 0
+    local lblParent = mf._labelLayer or mf
     local function PushMacroLabel(text, nx, ny, fontSize, r, g, b)
         if type(text) ~= "string" or text == "" then return end
         if nx < 0.04 or nx > 0.96 or ny < 0.04 or ny > 0.96 then return end
         lIdx = lIdx + 1
         local fs = mf._labels[lIdx]
         if not fs then
-            fs = mf:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            fs = lblParent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
             fs:SetShadowOffset(1, -1)
             fs:SetShadowColor(0, 0, 0, 1.0)
             mf._labels[lIdx] = fs
@@ -584,7 +659,7 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         fs:SetText(text)
         fs:SetTextColor(r or 1.0, g or 0.92, b or 0.62, 0.92)
         fs:ClearAllPoints()
-        fs:SetPoint("CENTER", mf, "TOPLEFT", nx * cw, -ny * ch)
+        fs:SetPoint("CENTER", lblParent, "TOPLEFT", nx * cw, -ny * ch)
         fs:Show()
     end
 
@@ -625,8 +700,8 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         end
     end
 
-    macroCache[uiMapId] = { frame = mf, cw = cw, ch = ch, built = (tIdx > 0) }
-    return (tIdx > 0) and mf or nil
+    macroCache[uiMapId] = { frame = mf, cw = cw, ch = ch, built = (totalTiles > 0) }
+    return (totalTiles > 0) and mf or nil
 end
 
 local function RenderTerrainLabels(f, uiMapId, contId, worldN, worldW, spanW, spanH, cw, ch)
