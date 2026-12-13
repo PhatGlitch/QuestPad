@@ -461,17 +461,17 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         mf:EnableMouse(false)
         mf:SetClipsChildren(true)
 
-        -- Midnight sapphire ocean backdrop: MOD keeps Blizzard's Maelstrom whirlpool, sea monsters & ships
-        -- visible in deep sapphire, while keeping water dark enough that ADD-blended terrain tiles make
-        -- all black (0,0,0) coastal ocean pixels 100% INVISIBLE (zero jagged black tile boxes!).
+        -- Rich sapphire-teal ocean backdrop: MOD makes Blizzard's Maelstrom whirlpool, sea monsters & ships
+        -- glow in vibrant ocean blue, while keeping coastal water dark enough that ADD-blended terrain tiles
+        -- dissolve all black (0,0,0) coastal pixels seamlessly with ZERO black boxes!
         local modBg = mf:CreateTexture(nil, "BACKGROUND", nil, 0)
         modBg:SetAllPoints(mf)
-        modBg:SetColorTexture(0.08, 0.24, 0.42, 1.0)
+        modBg:SetColorTexture(0.11, 0.34, 0.56, 1.0)
         modBg:SetBlendMode("MOD")
 
         local glazeBg = mf:CreateTexture(nil, "BACKGROUND", nil, 1)
         glazeBg:SetAllPoints(mf)
-        glazeBg:SetColorTexture(0.01, 0.06, 0.13, 0.45)
+        glazeBg:SetColorTexture(0.01, 0.07, 0.16, 0.42)
 
         mf._tiles = {}
         mf._labels = {}
@@ -531,21 +531,31 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
                         local tcT = (cv0 - v0) / (v1 - v0)
                         local tcB = (cv1 - v0) / (v1 - v0)
 
-                        tIdx = tIdx + 1
-                        local tex = mf._tiles[tIdx]
-                        if not tex then
-                            tex = mf:CreateTexture(nil, "ARTWORK", nil, 1)
-                            tex:SetBlendMode("ADD")
-                            mf._tiles[tIdx] = tex
+                        local px0 = math.floor(cu0 * cw + 0.5)
+                        local px1 = math.floor(cu1 * cw + 0.5)
+                        local py0 = math.floor(cv0 * ch + 0.5)
+                        local py1 = math.floor(cv1 * ch + 0.5)
+                        local pw = px1 - px0
+                        local ph = py1 - py0
+                        if pw >= 1 and ph >= 1 then
+                            tIdx = tIdx + 1
+                            local tex = mf._tiles[tIdx]
+                            if not tex then
+                                tex = mf:CreateTexture(nil, "ARTWORK", nil, 1)
+                                tex:SetBlendMode("ADD")
+                                if tex.SetSnapToPixelGrid then tex:SetSnapToPixelGrid(true) end
+                                if tex.SetTexelSnappingBias then tex:SetTexelSnappingBias(0) end
+                                mf._tiles[tIdx] = tex
+                            end
+                            tex:SetTexture(fileId)
+                            tex:SetTexCoord(tcL, tcR, tcT, tcB)
+                            -- Exact shared integer edges (0 overlap!) prevent ADD double-bright grid lines!
+                            tex:SetVertexColor(1.0, 0.98, 0.92, 1.0)
+                            tex:ClearAllPoints()
+                            tex:SetPoint("TOPLEFT", mf, "TOPLEFT", px0, -py0)
+                            tex:SetSize(pw, ph)
+                            tex:Show()
                         end
-                        tex:SetTexture(fileId)
-                        tex:SetTexCoord(tcL, tcR, tcT, tcB)
-                        -- Warm-balanced tint compensates for the subtle midnight-blue ocean underneath
-                        tex:SetVertexColor(0.96, 0.94, 0.88, 1.0)
-                        tex:ClearAllPoints()
-                        tex:SetPoint("TOPLEFT", mf, "TOPLEFT", cu0 * cw, -cv0 * ch)
-                        tex:SetSize((cu1 - cu0) * cw + 0.65, (cv1 - cv0) * ch + 0.65)
-                        tex:Show()
                     end
                 end
             end
