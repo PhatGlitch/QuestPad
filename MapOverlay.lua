@@ -2681,6 +2681,7 @@ local function InitWorldMapOverlay()
             end
 
             if canMapPadPoll then
+                -- R1 pins hovered QuestPad pin, OR toggles a Custom Map Pin at the crosshair (L1 is owned by Terrain Map!)
                 local r1Down = ns.IsControllerButtonDown("PADRSHOULDER")
                 if r1Down then
                     if mapPinBtnArmed then
@@ -2694,33 +2695,22 @@ local function InitWorldMapOverlay()
                             if okG and type(gx) == "number" and type(gy) == "number"
                                 and not ns.IsSecret(gx) and not ns.IsSecret(gy)
                                 and gx > 0.005 and gx < 0.995 and gy > 0.005 and gy < 0.995 then
-                                ns.QuestData.SetCustomMapPin(curMap, gx, gy, "Map Pin")
+                                local pwp = ns.QuestData.GetPinnedWaypoint and ns.QuestData.GetPinnedWaypoint() or nil
+                                if pwp and pwp.kind == "CUSTOM" and pwp.uiMapId == curMap
+                                    and math.abs((pwp.x or 0) - gx) < 0.04 and math.abs((pwp.y or 0) - gy) < 0.04 then
+                                    ns.PlayClickSound(false)
+                                    ns.QuestData.ClearPin()
+                                    ns.Print("Custom Map Pin cleared — resuming quest navigation.")
+                                else
+                                    ns.QuestData.SetCustomMapPin(curMap, gx, gy, "Map Pin")
+                                end
                             end
                         end
                     end
                 else
                     mapPinBtnArmed = true
                 end
-
-                local l1Down = ns.IsControllerButtonDown("PADLSHOULDER")
-                if l1Down then
-                    if mapZoneBtnArmed then
-                        mapZoneBtnArmed = false
-                        if gamepadHoverBtn and gamepadHoverBtn:IsShown() then
-                            local onClick = gamepadHoverBtn:GetScript("OnClick")
-                            if onClick then pcall(onClick, gamepadHoverBtn, "RightButton") end
-                        elseif ns.QuestData and ns.QuestData.GetPinnedWaypoint then
-                            local pwp = ns.QuestData.GetPinnedWaypoint()
-                            if pwp and pwp.kind == "CUSTOM" then
-                                ns.PlayClickSound(false)
-                                ns.QuestData.ClearPin()
-                                ns.Print("Custom Map Pin cleared — resuming quest navigation.")
-                            end
-                        end
-                    end
-                else
-                    mapZoneBtnArmed = true
-                end
+                mapZoneBtnArmed = true
             else
                 mapPinBtnArmed = true
                 mapZoneBtnArmed = true

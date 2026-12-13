@@ -594,7 +594,7 @@ local function UpdateButtonVisual()
         if isPad then
             local pad = ns.GetPadIcons(16)
             worldMapBtn:SetWidth(116)
-            worldMapBtn._lbl:SetText(string.format("%s |cff00ff96Terrain %d%%|r", pad.LS or "L3", pct))
+            worldMapBtn._lbl:SetText(string.format("%s |cff00ff96Terrain %d%%|r", pad.LB or "L1", pct))
         else
             worldMapBtn:SetWidth(94)
             worldMapBtn._lbl:SetText(string.format("|cff00ff96Terrain %d%%|r", pct))
@@ -604,7 +604,7 @@ local function UpdateButtonVisual()
         if isPad then
             local pad = ns.GetPadIcons(16)
             worldMapBtn:SetWidth(100)
-            worldMapBtn._lbl:SetText(string.format("%s |cff9ec5e6Terrain|r", pad.LS or "L3"))
+            worldMapBtn._lbl:SetText(string.format("%s |cff9ec5e6Terrain|r", pad.LB or "L1"))
         else
             worldMapBtn:SetWidth(76)
             worldMapBtn._lbl:SetText("|cff9ec5e6Terrain|r")
@@ -886,12 +886,12 @@ local function SyncTerrainPadBinding()
     if type(owner.Execute) == "function" then
         pcall(owner.Execute, owner, [[
             self:ClearBindings()
-            self:SetBindingClick(true, "PADLSTICK", "QuestPadWorldMapTerrainBtn", "LeftButton")
-            self:SetBindingClick(true, "PADLSHOULDER-PADLSTICK", "QuestPadWorldMapTerrainBtn", "RightButton")
+            self:SetBindingClick(true, "PADLSHOULDER", "QuestPadWorldMapTerrainBtn", "LeftButton")
+            self:SetBindingClick(true, "PADLTRIGGER-PADLSHOULDER", "QuestPadWorldMapTerrainBtn", "RightButton")
         ]])
     elseif type(SetOverrideBindingClick) == "function" then
-        pcall(SetOverrideBindingClick, owner, true, "PADLSTICK", "QuestPadWorldMapTerrainBtn", "LeftButton")
-        pcall(SetOverrideBindingClick, owner, true, "PADLSHOULDER-PADLSTICK", "QuestPadWorldMapTerrainBtn", "RightButton")
+        pcall(SetOverrideBindingClick, owner, true, "PADLSHOULDER", "QuestPadWorldMapTerrainBtn", "LeftButton")
+        pcall(SetOverrideBindingClick, owner, true, "PADLTRIGGER-PADLSHOULDER", "QuestPadWorldMapTerrainBtn", "RightButton")
     end
 end
 
@@ -917,8 +917,8 @@ local function EnsureWorldMapControls()
         btn._lbl = lbl
 
         btn:SetScript("OnClick", function(_, mouseBtn)
-            local l1Held = ns.IsGamepadActive() and ns.IsControllerButtonDown and ns.IsControllerButtonDown("PADLSHOULDER")
-            if mouseBtn == "RightButton" or l1Held then
+            local l2Held = ns.IsGamepadActive() and ns.IsControllerButtonDown and ns.IsControllerButtonDown("PADLTRIGGER")
+            if mouseBtn == "RightButton" or l2Held then
                 MapTerrain.CycleAlpha()
             else
                 MapTerrain.Toggle()
@@ -934,8 +934,8 @@ local function EnsureWorldMapControls()
             GameTooltip:AddLine(" ", 1, 1, 1)
             if ns.IsGamepadActive() then
                 local pad = ns.GetPadIcons(18)
-                GameTooltip:AddLine(pad.LS .. " |cff00ff96Toggle Terrain Map|r", 0.85, 0.95, 1.0)
-                GameTooltip:AddLine(pad.LB .. "+" .. pad.LS .. " |cff4fd1ffCycle Blend Opacity (100% / 85% / 65%)|r", 0.85, 0.95, 1.0)
+                GameTooltip:AddLine(pad.LB .. " |cff00ff96Toggle Terrain Map (Works in Quest Log & Map Mode)|r", 0.85, 0.95, 1.0)
+                GameTooltip:AddLine(pad.LT .. "+" .. pad.LB .. " |cff4fd1ffCycle Blend Opacity (100% / 85% / 65%)|r", 0.85, 0.95, 1.0)
             else
                 GameTooltip:AddLine("|cff00ff96Left-Click:|r Toggle Terrain Map", 0.85, 0.95, 1.0)
                 GameTooltip:AddLine("|cff4fd1ffRight-Click:|r Cycle Blend Opacity (100% / 85% / 65%)", 0.85, 0.95, 1.0)

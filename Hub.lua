@@ -1847,7 +1847,7 @@ local function BuildSettingsTab(panel)
     local c7 = CreateCard(content, 604, 134, "Satellite Terrain Map & Optional Map Layers (Zero Clutter)")
     c7:SetPoint("TOPLEFT", c6, "BOTTOMLEFT", 0, -8)
 
-    local terrainCb = CreateCheckbox(c7, 4, "Satellite Terrain Map (L3 on World Map)", 276,
+    local terrainCb = CreateCheckbox(c7, 4, "Satellite Terrain Map (L1 on World Map)", 276,
         function() return ns.db.map.terrainMap == true end,
         function(v)
             ns.db.map.terrainMap = v
