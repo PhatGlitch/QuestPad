@@ -349,7 +349,7 @@ local lastCanvasH = 0
 local lastTileCount = 0
 
 local function IsTerrainEnabled()
-    return (ns.db and ns.db.map and ns.db.map.terrainMap == true) and true or false
+    return not (ns.db and ns.db.map and ns.db.map.terrainMap == false)
 end
 
 local function GetTerrainAlpha()
@@ -781,7 +781,7 @@ end
 
 function MapTerrain.Toggle()
     if not (ns.db and ns.db.map) then return end
-    ns.db.map.terrainMap = not (ns.db.map.terrainMap == true)
+    ns.db.map.terrainMap = not IsTerrainEnabled()
     ns.PlayClickSound(ns.db.map.terrainMap)
     MapTerrain.Refresh(true)
     if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end

@@ -846,7 +846,7 @@ ns.DEFAULT_DB = {
         revealFog = true,
         fogRevealAlpha = 0.40,
         fogTint = true,
-        terrainMap = false,
+        terrainMap = true,
         terrainAlpha = 0.90,
         showCoords = true,
         showRares = false,
@@ -900,7 +900,7 @@ ns.DEFAULT_DB = {
         hideBlizzardTracker = true,
         integrateHumanTank = true,
     },
-    layoutVersion = 4,
+    layoutVersion = 5,
     minimap = {
         show = true,
         angle = 245,
@@ -982,6 +982,12 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
                     ns.db.map.fogRevealAlpha = 0.40
                 end
                 ns.db.layoutVersion = 4
+            end
+            if prevLayout < 5 then
+                if ns.db.map then
+                    ns.db.map.terrainMap = true
+                end
+                ns.db.layoutVersion = 5
             end
             ns.FireCallback("ADDON_READY")
         end
