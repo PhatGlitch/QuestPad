@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/PhatGlitch/QuestPad/main/docs/showcase/01_hero_banner.png" alt="QuestPad — Satellite Maps, Real Azeroth GPS, Auto-Pilot Tours, 34 Dungeon Loot Maps & 1-Tap Quick Find" width="100%" />
-</p>
+# QuestPad — Satellite Maps, Real Azeroth GPS & Controller Quest Companion
 
-<p align="center">
+<p align="left">
   <a href="https://www.curseforge.com/wow/addons/questpad"><img src="https://img.shields.io/badge/CurseForge-Install%20QuestPad-F16436?style=for-the-badge&logo=curseforge&logoColor=white" alt="Install on CurseForge" /></a>
   <a href="https://github.com/PhatGlitch/QuestPad/releases/latest"><img src="https://img.shields.io/badge/WoW%3A%20Forever-Supported-2B6CB0?style=for-the-badge" alt="WoW Forever" /></a>
   <img src="https://img.shields.io/badge/Input-PlayStation%20%7C%20Xbox%20%7C%20M%26K-0EA5A4?style=for-the-badge" alt="Controller & M&K" />

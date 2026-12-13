@@ -24,8 +24,6 @@ Use the settings and Markdown below in your **CurseForge Author Dashboard → Qu
 
 ---
 
-![QuestPad — Satellite Maps, Real Azeroth GPS, Auto-Pilot Tours, 34 Dungeon Loot Maps & 1-Tap Quick Find](https://raw.githubusercontent.com/PhatGlitch/QuestPad/main/docs/showcase/01_hero_banner.png)
-
 > **Built for World of Warcraft: Forever**  
 > **Controller-First (PlayStation & Xbox) • Seamless Mouse & Keyboard • Zero Combat Taint • 100% Free & Open Source (`GPL-3.0`)**
 
