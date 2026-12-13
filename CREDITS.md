@@ -114,7 +114,7 @@ QuestPad **never bundles, copies, or redistributes** any code, database files, o
 
 ## 3. Original Artwork (`Icons/`)
 
-All 20 `.tga` icon files inside `QuestPad/Icons/` (compass arrow, map pins, spawn dots, area clouds, dungeon/PvP/cave corner badges, and PlayStation/Xbox fallback button glyphs) are original artwork created specifically for QuestPad and licensed under `GPL-3.0-or-later`. No third-party addon icons or extracted Blizzard image files are bundled.
+All `.tga` icon and artwork files inside `QuestPad/Icons/` (compass arrow, map pins, spawn dots, area clouds, dungeon/PvP/cave corner badges, PlayStation/Xbox fallback button glyphs, and the `map_ocean.tga` World/Continent abyssal ocean & Maelstrom backdrop) are original artwork created specifically for QuestPad and licensed under `GPL-3.0-or-later`. No third-party addon icons or extracted Blizzard image files are bundled.
 
 ---
 

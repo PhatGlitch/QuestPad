@@ -330,7 +330,10 @@ local TERRAIN_TILES = {
 --------------------------------------------------------------------------------
 -- Reusable Frame & Tile Pool
 --------------------------------------------------------------------------------
--- Macro Continent & World Maps rendered via cached satellite landmass mosaics + deep sapphire ocean tint
+local TEX_OCEAN = "Interface\\AddOns\\QuestPad\\Icons\\map_ocean.tga"
+local OCEAN_V = 683 / 1024 -- Exact 3:2 active region inside 1024x1024 TGA
+
+-- Macro Continent & World Maps rendered via cached satellite landmass mosaics + original abyssal ocean backdrop
 local MACRO_MAPS = {
     [1415] = { { contId = 0, contUiMapId = 1415, anchorZone = 1429 } }, -- Eastern Kingdoms
     [1414] = { { contId = 1, contUiMapId = 1414, anchorZone = 1411 } }, -- Kalimdor
@@ -461,17 +464,18 @@ local function EnsureMacroTerrainFrame(parent, uiMapId, cw, ch)
         mf:EnableMouse(false)
         mf:SetClipsChildren(true)
 
-        -- Rich sapphire-teal ocean backdrop: MOD makes Blizzard's Maelstrom whirlpool, sea monsters & ships
-        -- glow in vibrant ocean blue, while keeping coastal water dark enough that ADD-blended terrain tiles
-        -- dissolve all black (0,0,0) coastal pixels seamlessly with ZERO black boxes!
-        local modBg = mf:CreateTexture(nil, "BACKGROUND", nil, 0)
-        modBg:SetAllPoints(mf)
-        modBg:SetColorTexture(0.11, 0.34, 0.56, 1.0)
-        modBg:SetBlendMode("MOD")
-
-        local glazeBg = mf:CreateTexture(nil, "BACKGROUND", nil, 1)
-        glazeBg:SetAllPoints(mf)
-        glazeBg:SetColorTexture(0.01, 0.07, 0.16, 0.42)
+        -- Original QuestPad hand-painted abyssal ocean, glowing Maelstrom, Kraken & Sea Serpent backdrop!
+        -- Framed per map so World shows the full panorama while EK/Kalimdor show their respective oceans.
+        local oceanBg = mf:CreateTexture(nil, "BACKGROUND", nil, 0)
+        oceanBg:SetAllPoints(mf)
+        oceanBg:SetTexture(TEX_OCEAN)
+        if uiMapId == 1415 then
+            oceanBg:SetTexCoord(0.45, 1.00, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
+        elseif uiMapId == 1414 then
+            oceanBg:SetTexCoord(0.00, 0.55, 0.02 * OCEAN_V, 0.98 * OCEAN_V)
+        else
+            oceanBg:SetTexCoord(0.00, 1.00, 0.00, OCEAN_V)
+        end
 
         mf._tiles = {}
         mf._labels = {}
