@@ -39,6 +39,9 @@ local currentSnap = nil
 local highlightBossIdx = nil
 local highlightTimer = 0
 local selectedRowIdx = 1
+local sidebarMode = "QUESTS" -- "QUESTS" or "LOOT"
+local lootBossFilterIdx = nil
+local itemInfoRefreshPending = false
 local sidebarRows = {}
 local floorTabs = {}
 local mapTiles = {}
@@ -154,7 +157,11 @@ end
 
 local function SetDungeonAndFloor(dungeon, floorIdx, pulseBossIdx)
     if not dungeon then return end
+    local changedDungeon = (not currentDungeon) or (currentDungeon.id ~= dungeon.id)
     currentDungeon = dungeon
+    if changedDungeon then
+        lootBossFilterIdx = nil
+    end
     local maxF = #(dungeon.floors or {})
     if maxF < 1 then maxF = 1 end
     currentFloor = ns.Clamp(floorIdx or 1, 1, maxF)
@@ -162,6 +169,20 @@ local function SetDungeonAndFloor(dungeon, floorIdx, pulseBossIdx)
     highlightTimer = pulseBossIdx and 3.0 or 0
     selectedRowIdx = 1
     DungeonMap.Refresh()
+end
+
+local QUALITY_COLORS = {
+    [0] = "|cff9d9d9d",
+    [1] = "|cffffffff",
+    [2] = "|cff1eff00",
+    [3] = "|cff0070dd",
+    [4] = "|cffa335ee",
+    [5] = "|cffff8000",
+}
+
+local function ColorItemName(name, quality)
+    local hex = QUALITY_COLORS[quality or 1] or "|cffffffff"
+    return hex .. (name or "Item") .. "|r"
 end
 
 --------------------------------------------------------------------------------
@@ -315,6 +336,25 @@ local function AcquirePin(mapCanvas)
                 GameTooltip:AddLine(" ")
                 GameTooltip:AddLine("|cff88d4ffHint:|r " .. d.hint, 0.88, 0.92, 0.98, true)
             end
+
+            -- Boss Loot Preview right inside the pin tooltip (works even in Compact Overlay mode!)
+            if d.kind == "BOSS" and currentDungeon and d.bossRef and ns.DungeonData and ns.DungeonData.GetBossLoot then
+                local drops = ns.DungeonData.GetBossLoot(currentDungeon, d.bossRef)
+                if type(drops) == "table" and #drops > 0 then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine(string.format("|cffffd100Notable Drops (%d):|r", #drops), 1, 0.82, 0.25)
+                    local maxShow = math.min(#drops, 6)
+                    for li = 1, maxShow do
+                        local it = drops[li]
+                        local pctStr = (type(it.dropPct) == "number" and it.dropPct > 0) and string.format(" |cff8899aa(%.0f%%)|r", it.dropPct) or ""
+                        local upStr = it.upgradeBadge and (" " .. it.upgradeBadge) or ""
+                        GameTooltip:AddLine("  " .. ColorItemName(ns.Truncate(it.name, 30), it.quality) .. pctStr .. upStr, 1, 1, 1)
+                    end
+                    if #drops > maxShow then
+                        GameTooltip:AddLine(string.format("  |cff7f8fa6+%d more — click boss to view full loot|r", #drops - maxShow), 0.65, 0.72, 0.82)
+                    end
+                end
+            end
             GameTooltip:Show()
 
             if ns.PreviewCard and ns.PreviewCard.ShowForSpawn and d.npcId and d.npcId > 0 then
@@ -325,6 +365,20 @@ local function AcquirePin(mapCanvas)
                     badge = (d.quests and #d.quests > 0) and "QUEST BOSS" or "DUNGEON BOSS",
                     badgeColor = (d.quests and #d.quests > 0) and { 0.25, 0.92, 1.0 } or { 0.78, 0.52, 1.0 },
                 })
+            end
+        end)
+
+        p:SetScript("OnClick", function(self)
+            local d = self._data
+            if d and d.kind == "BOSS" and d.bossIdx then
+                ns.PlayClickSound(true)
+                highlightBossIdx = d.bossIdx
+                highlightTimer = 3.0
+                if not IsCompactOverlay() then
+                    sidebarMode = "LOOT"
+                    lootBossFilterIdx = d.bossIdx
+                end
+                DungeonMap.Refresh()
             end
         end)
 
@@ -384,6 +438,7 @@ local function RenderFloorPins(mapCanvas, snap)
             pin._data = {
                 kind = "BOSS",
                 bossIdx = bi,
+                bossRef = b,
                 name = b.name,
                 npcId = b.npcId,
                 level = b.level,
@@ -446,7 +501,80 @@ end
 --------------------------------------------------------------------------------
 -- Sidebar Builder (Active Quests, Ready Turn-ins, Missing Pickups & Boss Tips)
 --------------------------------------------------------------------------------
+local function BuildLootSidebarItems(snap)
+    local items = {}
+    if not snap or not snap.dungeon or not ns.DungeonData then return items end
+    local d = snap.dungeon
+    local filterBoss = (lootBossFilterIdx and d.bosses) and d.bosses[lootBossFilterIdx] or nil
+
+    if filterBoss then
+        items[#items + 1] = {
+            kind = "LOOT_CLEAR_FILTER",
+            title = "|cff4fd1ff< Show All Boss Loot (" .. d.short .. ")|r",
+            sub = "|cff8899aaFiltered to: " .. (filterBoss.name or "Boss") .. "|r",
+            badge = "All",
+            badgeColor = { 0.31, 0.82, 1.0 },
+        }
+    end
+
+    local loot = filterBoss and ns.DungeonData.GetBossLoot(d, filterBoss) or ns.DungeonData.GetDungeonLoot(d)
+    local upCount = 0
+    for i = 1, #loot do
+        if loot[i].isUpgrade then upCount = upCount + 1 end
+    end
+
+    local hdrTxt = filterBoss
+        and string.format("|cffffd100%s LOOT (%d)|r", string.upper(ns.Truncate(filterBoss.name or "BOSS", 18)), #loot)
+        or string.format("|cffffd100BOSS LOOT (%d)%s|r", #loot, upCount > 0 and (" • |cff00ff96" .. upCount .. " UP|r") or "")
+    items[#items + 1] = { isHeader = true, text = hdrTxt }
+
+    if #loot == 0 then
+        items[#items + 1] = { isInfo = true, text = "|cff7f8fa6No loot entries cached yet for this boss.|r" }
+        items[#items + 1] = { isInfo = true, text = "|cff6c7c8eClick any Boss pin on the map to filter.|r" }
+    else
+        for i = 1, #loot do
+            local it = loot[i]
+            local metaParts = {}
+            if it.bossName and it.bossName ~= "" and not filterBoss then
+                metaParts[#metaParts + 1] = ns.Truncate(it.bossName, 18)
+            end
+            if it.slot and it.slot ~= "" then
+                metaParts[#metaParts + 1] = it.slot
+            end
+            if it.subType and it.subType ~= "" and it.subType ~= it.slot then
+                metaParts[#metaParts + 1] = it.subType
+            end
+            if type(it.dropPct) == "number" and it.dropPct > 0 then
+                metaParts[#metaParts + 1] = string.format("%.0f%%", it.dropPct)
+            end
+
+            local badgeTxt = it.upgradeBadge
+            local badgeCol = it.isTank and { 0.30, 0.85, 1.0 } or { 0.0, 1.0, 0.59 }
+            if not badgeTxt then
+                badgeTxt = (it.iLvl and it.iLvl > 0) and ("i" .. it.iLvl) or ""
+                badgeCol = { 0.65, 0.74, 0.86 }
+            end
+
+            items[#items + 1] = {
+                kind = "LOOT_ITEM",
+                itemId = it.itemId,
+                link = it.link,
+                title = ColorItemName(ns.Truncate(it.name, 30), it.quality),
+                sub = "|cff9fb4c8" .. ns.Truncate(table.concat(metaParts, " • "), 44) .. "|r",
+                badge = badgeTxt,
+                badgeColor = badgeCol,
+                raw = it,
+            }
+        end
+    end
+
+    return items
+end
+
 local function BuildSidebarItems(snap)
+    if sidebarMode == "LOOT" then
+        return BuildLootSidebarItems(snap)
+    end
     local items = {}
     if not snap or not snap.dungeon then return items end
     local d = snap.dungeon
@@ -603,6 +731,20 @@ local function ActivateSidebarItem(item)
         end
         if item.questId and ns.QuestData and ns.QuestData.PinQuest then
             ns.QuestData.PinQuest(item.questId)
+        end
+        return
+    end
+    if item.kind == "LOOT_CLEAR_FILTER" then
+        lootBossFilterIdx = nil
+        selectedRowIdx = 1
+        DungeonMap.Refresh()
+        return
+    end
+    if item.kind == "LOOT_ITEM" and item.link then
+        if type(IsShiftKeyDown) == "function" and IsShiftKeyDown() and type(ChatEdit_InsertLink) == "function" then
+            pcall(ChatEdit_InsertLink, item.link)
+        elseif type(DressUpItemLink) == "function" then
+            pcall(DressUpItemLink, item.link)
         end
         return
     end
@@ -858,15 +1000,45 @@ local function EnsureMainFrame()
     f.hintBox = hintBox
     f.hintFS = hintFS
 
-    -- Right Quests & Hints Sidebar (Scrollable)
+    -- Right Quests & Boss Loot Sidebar (Scrollable with Mode Toggle Tabs)
     local sideFrame = CreateFrame("Frame", nil, f, "BackdropTemplate")
     sideFrame:SetPoint("TOPLEFT", tabBar, "TOPRIGHT", 10, 0)
     sideFrame:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -10, 12)
     ns.ApplyBackdropStyle(sideFrame, ns.BACKDROP_CLASSIC_CARD, 0.05, 0.07, 0.12, 0.95, 0.35, 0.45, 0.65, 0.80)
     f.sideFrame = sideFrame
 
+    local sideQuestTab = CreateFrame("Button", nil, sideFrame, "BackdropTemplate")
+    sideQuestTab:SetSize(148, 22)
+    sideQuestTab:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 6, -6)
+    local sideQuestTxt = sideQuestTab:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sideQuestTxt:SetPoint("CENTER", 0, 0)
+    sideQuestTxt:SetText("Quests & Bosses")
+    sideQuestTab:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        sidebarMode = "QUESTS"
+        selectedRowIdx = 1
+        DungeonMap.Refresh()
+    end)
+    f.sideQuestTab = sideQuestTab
+    f.sideQuestTxt = sideQuestTxt
+
+    local sideLootTab = CreateFrame("Button", nil, sideFrame, "BackdropTemplate")
+    sideLootTab:SetSize(148, 22)
+    sideLootTab:SetPoint("LEFT", sideQuestTab, "RIGHT", 4, 0)
+    local sideLootTxt = sideLootTab:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sideLootTxt:SetPoint("CENTER", 0, 0)
+    sideLootTxt:SetText("|cffffd100Boss Loot|r")
+    sideLootTab:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        sidebarMode = "LOOT"
+        selectedRowIdx = 1
+        DungeonMap.Refresh()
+    end)
+    f.sideLootTab = sideLootTab
+    f.sideLootTxt = sideLootTxt
+
     local scroll = CreateFrame("ScrollFrame", "QuestPadDungeonSidebarScroll", sideFrame, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 6, -6)
+    scroll:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 6, -32)
     scroll:SetPoint("BOTTOMRIGHT", sideFrame, "BOTTOMRIGHT", -24, 28)
     local content = CreateFrame("Frame", nil, scroll)
     content:SetSize(SIDEBAR_W - 34, 400)
@@ -975,9 +1147,11 @@ local function EnsureMainFrame()
                 f.pinEntBtn:GetScript("OnClick")(f.pinEntBtn)
             end
         elseif btn == "PAD4" then
-            if f.activeChipBtn and f.activeChipBtn:GetScript("OnClick") then
-                f.activeChipBtn:GetScript("OnClick")(f.activeChipBtn)
-            end
+            -- Y / Triangle toggles between Quests & Boss Loot sidebar tabs
+            ns.PlayClickSound(true)
+            sidebarMode = (sidebarMode == "LOOT") and "QUESTS" or "LOOT"
+            selectedRowIdx = 1
+            DungeonMap.Refresh()
         elseif btn == "PADLSTICK" then
             -- L3 cycles quick opacity presets (100% -> 80% -> 60% -> 40% -> 100%)
             local cur = GetSavedAlpha()
@@ -1075,6 +1249,15 @@ local function RebuildFloorTabs(f, snap)
 end
 
 local function RebuildSidebar(f, snap)
+    if f.sideQuestTab and f.sideLootTab then
+        if sidebarMode == "LOOT" then
+            ns.ApplyBackdropStyle(f.sideQuestTab, ns.BACKDROP_CLASSIC_CARD, 0.07, 0.09, 0.15, 0.90, 0.26, 0.34, 0.48, 0.70)
+            ns.ApplyBackdropStyle(f.sideLootTab, ns.BACKDROP_CLASSIC_CARD, 0.22, 0.16, 0.06, 0.98, 0.95, 0.78, 0.25, 0.95)
+        else
+            ns.ApplyBackdropStyle(f.sideQuestTab, ns.BACKDROP_CLASSIC_CARD, 0.12, 0.22, 0.34, 0.98, 0.31, 0.82, 1.0, 0.95)
+            ns.ApplyBackdropStyle(f.sideLootTab, ns.BACKDROP_CLASSIC_CARD, 0.07, 0.09, 0.15, 0.90, 0.26, 0.34, 0.48, 0.70)
+        end
+    end
     local items = BuildSidebarItems(snap)
     for i = 1, #sidebarRows do
         sidebarRows[i]._item = nil
@@ -1116,7 +1299,27 @@ local function RebuildSidebar(f, snap)
                 if not it or it.isHeader or it.isInfo or not GameTooltip then return end
                 GameTooltip:SetOwner(self, "ANCHOR_LEFT")
                 GameTooltip:ClearLines()
-                if it.kind == "BOSS" and it.raw then
+                if it.kind == "LOOT_ITEM" and it.itemId then
+                    pcall(GameTooltip.SetHyperlink, GameTooltip, it.link or ("item:" .. it.itemId))
+                    local raw = it.raw
+                    if raw then
+                        if raw.bossName and raw.bossName ~= "" then
+                            local pct = (type(raw.dropPct) == "number" and raw.dropPct > 0) and string.format(" (%.1f%%)", raw.dropPct) or ""
+                            GameTooltip:AddLine(" ")
+                            GameTooltip:AddLine("|cffd2a4ffDrops from:|r " .. raw.bossName .. pct, 0.90, 0.86, 1.0)
+                        end
+                        if raw.isUpgrade then
+                            local upTxt = raw.isTank
+                                and string.format("|cff4fd1ffTank Upgrade (+%d%%)|r", raw.upgradePct or 0)
+                                or string.format("|cff00ff96Equipped Upgrade (+%d%%)|r", raw.upgradePct or 0)
+                            GameTooltip:AddLine(upTxt, 0.0, 1.0, 0.59)
+                        end
+                    end
+                    GameTooltip:Show()
+                    if type(GameTooltip_ShowCompareItem) == "function" then
+                        pcall(GameTooltip_ShowCompareItem, GameTooltip)
+                    end
+                elseif it.kind == "BOSS" and it.raw then
                     GameTooltip:AddLine("|cffd2a4ff" .. (it.raw.name or "Boss") .. "|r", 1, 1, 1)
                     if it.raw.hint then
                         GameTooltip:AddLine(it.raw.hint, 0.88, 0.94, 1.0, true)
@@ -1650,6 +1853,21 @@ function DungeonMap.Initialize()
     ns.RegisterCallback("QUESTDATA_UPDATED", function()
         if mainFrame and mainFrame:IsShown() then
             DungeonMap.Refresh()
+        end
+    end)
+    ns.RegisterEvent("GET_ITEM_INFO_RECEIVED", function()
+        if mainFrame and mainFrame:IsShown() and sidebarMode == "LOOT" and not itemInfoRefreshPending then
+            itemInfoRefreshPending = true
+            if C_Timer and type(C_Timer.After) == "function" then
+                C_Timer.After(0.25, function()
+                    itemInfoRefreshPending = false
+                    if mainFrame and mainFrame:IsShown() and sidebarMode == "LOOT" then
+                        DungeonMap.Refresh()
+                    end
+                end)
+            else
+                itemInfoRefreshPending = false
+            end
         end
     end)
     local function SyncDungeonGamepadCapture()

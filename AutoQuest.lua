@@ -202,7 +202,71 @@ local function ScoreItemLink(itemLink, tankMode)
         slots = slots,
         equipLoc = equipLoc,
         itemSubType = itemSubType,
+        iLvl = iLvl,
+        quality = quality,
         score = score,
+    }
+end
+
+-- Public helper for Dungeon Atlas & Tooltips: evaluates whether an itemLink or itemId
+-- is an upgrade over currently equipped gear (uses HumanTankEasyMode weights when active!).
+function AutoQuest.EvaluateItemUpgrade(itemLinkOrId)
+    if not itemLinkOrId or ns.IsSecret(itemLinkOrId) then return nil end
+    local link = itemLinkOrId
+    if type(itemLinkOrId) == "number" then
+        if C_Item and type(C_Item.GetItemInfo) == "function" then
+            local _, resolvedLink = C_Item.GetItemInfo(itemLinkOrId)
+            link = (type(resolvedLink) == "string" and not ns.IsSecret(resolvedLink)) and resolvedLink or ("item:" .. itemLinkOrId)
+        else
+            link = "item:" .. itemLinkOrId
+        end
+    end
+    local tankMode = ShouldUseTankScoring()
+    local cand = ScoreItemLink(link, tankMode)
+    if not cand then return nil end
+    if not cand.isEquippable or not cand.slots then
+        return {
+            isEquippable = false,
+            isUpgrade = false,
+            isTank = tankMode,
+            iLvl = cand.iLvl or 0,
+            quality = cand.quality or 1,
+        }
+    end
+
+    local weakestEq = nil
+    for s = 1, #cand.slots do
+        local eqLink = (type(GetInventoryItemLink) == "function") and GetInventoryItemLink("player", cand.slots[s]) or nil
+        if not eqLink or ns.IsSecret(eqLink) then
+            weakestEq = 0
+            break
+        else
+            local eq = ScoreItemLink(eqLink, tankMode)
+            local eqScore = (eq and eq.score) or 0
+            if weakestEq == nil or eqScore < weakestEq then
+                weakestEq = eqScore
+            end
+        end
+    end
+    weakestEq = weakestEq or 0
+    local diff = (cand.score or 0) - weakestEq
+    local isUpgrade = (diff > 1.5)
+    local diffPct = (weakestEq > 0) and math.floor((diff / weakestEq) * 100 + 0.5) or 100
+    local badge = nil
+    if isUpgrade then
+        badge = tankMode and "|cff4fd1ffTANK+|r" or "|cff00ff96+UP|r"
+    end
+    return {
+        isEquippable = true,
+        isUpgrade = isUpgrade,
+        isTank = tankMode,
+        diff = diff,
+        diffPct = diffPct,
+        badge = badge,
+        iLvl = cand.iLvl or 0,
+        quality = cand.quality or 1,
+        equipLoc = cand.equipLoc,
+        itemSubType = cand.itemSubType,
     }
 end
 

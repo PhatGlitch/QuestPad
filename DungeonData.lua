@@ -1538,3 +1538,364 @@ function DungeonData.BuildDungeonSnapshot(dungeon, opts)
 
     return snap
 end
+
+--------------------------------------------------------------------------------
+-- Boss Loot & Drop Rate Lookup (Native Encounter Journal + QuestieDB Merge)
+--------------------------------------------------------------------------------
+local ejInstanceCache = nil
+local ejLootCache = {}     -- [dungeonId] = { byBossNorm = { [normName] = { items... } }, all = { items... } }
+local npcDropCache = nil   -- Lazy reverse index: [npcId] = { { itemId, dropPct }, ... }
+
+local function BuildEJInstanceIndex()
+    if ejInstanceCache then return ejInstanceCache end
+    ejInstanceCache = {}
+    if type(EJ_GetNumTiers) ~= "function" or type(EJ_SelectTier) ~= "function"
+        or type(EJ_GetInstanceByIndex) ~= "function" then
+        return ejInstanceCache
+    end
+    local prevTier = (type(EJ_GetCurrentTier) == "function") and select(2, pcall(EJ_GetCurrentTier)) or nil
+    local okT, numTiers = pcall(EJ_GetNumTiers)
+    numTiers = (okT and type(numTiers) == "number" and not ns.IsSecret(numTiers)) and numTiers or 0
+    for tier = 1, numTiers do
+        pcall(EJ_SelectTier, tier)
+        for isRaid = 0, 1 do
+            local raidFlag = (isRaid == 1)
+            local idx = 1
+            while idx <= 60 do
+                local okI, instId, name = pcall(EJ_GetInstanceByIndex, idx, raidFlag)
+                if not okI or not instId or ns.IsSecret(instId) or type(name) ~= "string" or name == "" then
+                    break
+                end
+                local nk = NormName(name)
+                if nk ~= "" and not ejInstanceCache[nk] then
+                    ejInstanceCache[nk] = { instId = instId, tier = tier, isRaid = raidFlag }
+                end
+                idx = idx + 1
+            end
+        end
+    end
+    if type(prevTier) == "number" and prevTier > 0 then
+        pcall(EJ_SelectTier, prevTier)
+    end
+    return ejInstanceCache
+end
+
+local function EnsureQuestieNpcDropIndex()
+    if npcDropCache then return npcDropCache end
+    npcDropCache = {}
+    local lib = _G.LibQuestieDB or (_G.LibStub and _G.LibStub("LibQuestieDB-1.0", true))
+    if not (lib and lib.Item and type(lib.Item.GetAllIds) == "function" and type(lib.Item.Get) == "function") then
+        return npcDropCache
+    end
+
+    -- Collect only our 34 dungeons' boss NPC IDs so the reverse lookup stays tiny and instant!
+    local bossSet = {}
+    for di = 1, #DUNGEONS do
+        local bosses = DUNGEONS[di].bosses
+        if type(bosses) == "table" then
+            for bi = 1, #bosses do
+                local nid = bosses[bi].npcId
+                if type(nid) == "number" and nid > 0 then
+                    bossSet[nid] = true
+                end
+            end
+        end
+    end
+
+    local okIds, allItems = pcall(lib.Item.GetAllIds)
+    if not okIds or type(allItems) ~= "table" then return npcDropCache end
+
+    local getRate = ns.QuestData and ns.QuestData.GetItemDropRate
+    for i = 1, #allItems do
+        local itemId = allItems[i]
+        local drops = lib.Item.Get(itemId, "npcDrops")
+        if type(drops) == "table" then
+            for di = 1, #drops do
+                local nid = drops[di]
+                if bossSet[nid] then
+                    local list = npcDropCache[nid]
+                    if not list then
+                        list = {}
+                        npcDropCache[nid] = list
+                    end
+                    local pct = (type(getRate) == "function") and getRate(itemId, nid) or nil
+                    list[#list + 1] = { itemId = itemId, dropPct = pct }
+                end
+            end
+        end
+    end
+    return npcDropCache
+end
+
+local function QueryEJInstanceLoot(dungeon)
+    if not dungeon then return nil end
+    if ejLootCache[dungeon.id] then return ejLootCache[dungeon.id] end
+
+    local res = { byBossNorm = {}, all = {} }
+    ejLootCache[dungeon.id] = res
+
+    if type(EJ_SelectInstance) ~= "function" or type(EJ_GetNumLoot) ~= "function" then
+        return res
+    end
+    local idx = BuildEJInstanceIndex()
+    local info = idx[NormName(dungeon.name)]
+    if not info then return res end
+
+    local prevTier = (type(EJ_GetCurrentTier) == "function") and select(2, pcall(EJ_GetCurrentTier)) or nil
+    pcall(EJ_SelectTier, info.tier)
+    pcall(EJ_SelectInstance, info.instId)
+    if type(EJ_SetLootFilter) == "function" then
+        pcall(EJ_SetLootFilter, 0, 0) -- All classes / specs so full boss loot table is visible
+    end
+
+    -- Map encounterID -> boss name
+    local encNameById = {}
+    if type(EJ_GetEncounterInfoByIndex) == "function" then
+        local ei = 1
+        while ei <= 40 do
+            local okE, eName, _, encId = pcall(EJ_GetEncounterInfoByIndex, ei, info.instId)
+            if not okE or not encId or ns.IsSecret(encId) then break end
+            if type(eName) == "string" and not ns.IsSecret(eName) then
+                encNameById[encId] = eName
+            end
+            ei = ei + 1
+        end
+    end
+
+    local okN, numLoot = pcall(EJ_GetNumLoot)
+    numLoot = (okN and type(numLoot) == "number" and not ns.IsSecret(numLoot)) and numLoot or 0
+    local getLoot = (C_EncounterJournal and type(C_EncounterJournal.GetLootInfoByIndex) == "function")
+        and C_EncounterJournal.GetLootInfoByIndex or nil
+
+    local seen = {}
+    for li = 1, math.min(numLoot, 300) do
+        local itemId, encId, name, icon, slot, armorType, link
+        if getLoot then
+            local okL, lInfo = pcall(getLoot, li)
+            if okL and type(lInfo) == "table" and not ns.IsSecret(lInfo) then
+                itemId = ns.SafeNumber(lInfo.itemID, 0)
+                encId = ns.SafeNumber(lInfo.encounterID, 0)
+                name = ns.SafeString(lInfo.name, "")
+                icon = lInfo.icon
+                slot = ns.SafeString(lInfo.slot, "")
+                armorType = ns.SafeString(lInfo.armorType, "")
+                link = ns.SafeString(lInfo.link, "")
+            end
+        elseif type(EJ_GetLootInfoByIndex) == "function" then
+            local okL, a, b, c, d, e, f, g = pcall(EJ_GetLootInfoByIndex, li)
+            if okL then
+                itemId = ns.SafeNumber(a, 0)
+                encId = ns.SafeNumber(b, 0)
+                name = ns.SafeString(c, "")
+                icon = d
+                slot = ns.SafeString(e, "")
+                armorType = ns.SafeString(f, "")
+                link = ns.SafeString(g, "")
+            end
+        end
+
+        if itemId and itemId > 0 then
+            local bossName = encNameById[encId] or "Trash / Chest"
+            local bKey = NormName(bossName)
+            local dedupKey = tostring(itemId) .. ":" .. bKey
+            if not seen[dedupKey] then
+                seen[dedupKey] = true
+                local entry = {
+                    itemId = itemId,
+                    name = name,
+                    icon = icon,
+                    slot = slot,
+                    armorType = armorType,
+                    link = (link ~= "" and link) or ("item:" .. itemId),
+                    bossName = bossName,
+                    source = "EJ",
+                }
+                res.all[#res.all + 1] = entry
+                res.byBossNorm[bKey] = res.byBossNorm[bKey] or {}
+                res.byBossNorm[bKey][#res.byBossNorm[bKey] + 1] = entry
+            end
+        end
+    end
+
+    if type(prevTier) == "number" and prevTier > 0 then
+        pcall(EJ_SelectTier, prevTier)
+    end
+    return res
+end
+
+local function EnrichLootItem(rawItem, npcId)
+    local itemId = rawItem.itemId
+    if not itemId or itemId <= 0 then return nil end
+
+    local name = rawItem.name
+    local link = rawItem.link or ("item:" .. itemId)
+    local quality = rawItem.quality or 1
+    local iLvl = rawItem.iLvl or 0
+    local icon = rawItem.icon
+    local slot = rawItem.slot or ""
+    local subType = rawItem.armorType or ""
+
+    if C_Item and type(C_Item.GetItemInfo) == "function" then
+        local ok, n, l, q, il, _, _, st, _, eqLoc, tex = pcall(C_Item.GetItemInfo, itemId)
+        if ok and type(n) == "string" and not ns.IsSecret(n) and n ~= "" then
+            name = n
+            if type(l) == "string" and not ns.IsSecret(l) and l ~= "" then link = l end
+            quality = ns.SafeNumber(q, quality)
+            iLvl = ns.SafeNumber(il, iLvl)
+            if tex and not ns.IsSecret(tex) then icon = tex end
+            if type(st) == "string" and not ns.IsSecret(st) and st ~= "" and subType == "" then subType = st end
+            if type(eqLoc) == "string" and not ns.IsSecret(eqLoc) and eqLoc ~= "" and slot == "" then
+                slot = (_G and type(_G[eqLoc]) == "string" and _G[eqLoc]) or ""
+            end
+        else
+            -- Request async load from WoW server cache so tooltip & upgrade score populate cleanly
+            if type(C_Item.RequestLoadItemDataByID) == "function" then
+                pcall(C_Item.RequestLoadItemDataByID, itemId)
+            end
+        end
+    end
+
+    if (not name or name == "") and _G.LibQuestieDB and _G.LibQuestieDB.Item then
+        local qn = _G.LibQuestieDB.Item.Get(itemId, "name")
+        if type(qn) == "string" and qn ~= "" then name = qn end
+    end
+
+    local dropPct = rawItem.dropPct
+    if not dropPct and type(npcId) == "number" and npcId > 0 and ns.QuestData and ns.QuestData.GetItemDropRate then
+        dropPct = ns.QuestData.GetItemDropRate(itemId, npcId)
+    end
+
+    local up = (ns.AutoQuest and ns.AutoQuest.EvaluateItemUpgrade) and ns.AutoQuest.EvaluateItemUpgrade(link) or nil
+
+    return {
+        itemId = itemId,
+        name = (name and name ~= "") and name or ("Item #" .. itemId),
+        link = link,
+        quality = quality,
+        iLvl = iLvl,
+        icon = icon,
+        slot = slot,
+        subType = subType,
+        bossName = rawItem.bossName or "",
+        dropPct = dropPct,
+        isUpgrade = (up and up.isUpgrade) and true or false,
+        upgradeBadge = up and up.badge or nil,
+        upgradePct = up and up.diffPct or 0,
+        isTank = (up and up.isTank) and true or false,
+    }
+end
+
+local function SortLootList(list)
+    table.sort(list, function(a, b)
+        if a.isUpgrade ~= b.isUpgrade then return a.isUpgrade end
+        if (a.quality or 0) ~= (b.quality or 0) then return (a.quality or 0) > (b.quality or 0) end
+        if (a.iLvl or 0) ~= (b.iLvl or 0) then return (a.iLvl or 0) > (b.iLvl or 0) end
+        return (a.name or "") < (b.name or "")
+    end)
+end
+
+function DungeonData.GetBossLoot(dungeon, boss)
+    if not dungeon or not boss then return {} end
+    local out = {}
+    local seen = {}
+    local bNorm = NormName(boss.name)
+
+    -- 1) Native WoW: Forever Encounter Journal loot for this boss
+    local ej = QueryEJInstanceLoot(dungeon)
+    if ej and ej.byBossNorm then
+        local matches = ej.byBossNorm[bNorm]
+        if not matches and bNorm ~= "" then
+            for k, arr in pairs(ej.byBossNorm) do
+                if string.find(k, bNorm, 1, true) or string.find(bNorm, k, 1, true) then
+                    matches = arr
+                    break
+                end
+            end
+        end
+        if type(matches) == "table" then
+            for i = 1, #matches do
+                local m = matches[i]
+                if m.itemId and not seen[m.itemId] then
+                    seen[m.itemId] = true
+                    local item = EnrichLootItem(m, boss.npcId)
+                    if item then out[#out + 1] = item end
+                end
+            end
+        end
+    end
+
+    -- 2) QuestieDB drop supplement/fallback (covers quest drops + bosses missing from EJ)
+    if type(boss.npcId) == "number" and boss.npcId > 0 then
+        local qDrops = EnsureQuestieNpcDropIndex()[boss.npcId]
+        if type(qDrops) == "table" then
+            for i = 1, #qDrops do
+                local qd = qDrops[i]
+                if qd.itemId and not seen[qd.itemId] then
+                    seen[qd.itemId] = true
+                    local item = EnrichLootItem({
+                        itemId = qd.itemId,
+                        bossName = boss.name,
+                        dropPct = qd.dropPct,
+                    }, boss.npcId)
+                    if item then out[#out + 1] = item end
+                end
+            end
+        end
+    end
+
+    SortLootList(out)
+    return out
+end
+
+function DungeonData.GetDungeonLoot(dungeon)
+    if not dungeon then return {} end
+    local out = {}
+    local seen = {}
+
+    -- Map boss normName -> boss.npcId so EJ items also get drop rates when known
+    local npcByNorm = {}
+    for bi = 1, #(dungeon.bosses or {}) do
+        local b = dungeon.bosses[bi]
+        if b and b.name and type(b.npcId) == "number" and b.npcId > 0 then
+            npcByNorm[NormName(b.name)] = b.npcId
+        end
+    end
+
+    -- 1) Native Encounter Journal full dungeon loot
+    local ej = QueryEJInstanceLoot(dungeon)
+    if ej and type(ej.all) == "table" then
+        for i = 1, #ej.all do
+            local m = ej.all[i]
+            if m.itemId and not seen[m.itemId] then
+                seen[m.itemId] = true
+                local nid = npcByNorm[NormName(m.bossName)]
+                local item = EnrichLootItem(m, nid)
+                if item then out[#out + 1] = item end
+            end
+        end
+    end
+
+    -- 2) QuestieDB boss drops for every boss in this dungeon
+    local qIdx = EnsureQuestieNpcDropIndex()
+    for bi = 1, #(dungeon.bosses or {}) do
+        local b = dungeon.bosses[bi]
+        local qDrops = (b and type(b.npcId) == "number" and b.npcId > 0) and qIdx[b.npcId] or nil
+        if type(qDrops) == "table" then
+            for i = 1, #qDrops do
+                local qd = qDrops[i]
+                if qd.itemId and not seen[qd.itemId] then
+                    seen[qd.itemId] = true
+                    local item = EnrichLootItem({
+                        itemId = qd.itemId,
+                        bossName = b.name,
+                        dropPct = qd.dropPct,
+                    }, b.npcId)
+                    if item then out[#out + 1] = item end
+                end
+            end
+        end
+    end
+
+    SortLootList(out)
+    return out
+end

@@ -6,6 +6,9 @@ ns.Tracker = Tracker
 local frame = nil
 local headerTitle = nil
 local hubBtn = nil
+local tourBtn = nil
+local tourBtnFS = nil
+local tourBtnBg = nil
 local scrollFrame = nil
 local scrollChild = nil
 local scrollHintFS = nil
@@ -305,9 +308,56 @@ local function CreateTrackerFrame()
         if hoverBorder and frame and not frame:IsMouseOver() and not isFocused then hoverBorder:Hide() end
     end)
 
+    tourBtn = CreateFrame("Button", nil, hdr)
+    tourBtn:SetSize(38, 18)
+    tourBtn:SetPoint("RIGHT", padFocusBtn, "LEFT", -4, 0)
+    tourBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    tourBtnBg = tourBtn:CreateTexture(nil, "BACKGROUND")
+    tourBtnBg:SetAllPoints(tourBtn)
+    tourBtnBg:SetColorTexture(0.16, 0.14, 0.08, 0.88)
+    tourBtnFS = tourBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    tourBtnFS:SetPoint("LEFT", tourBtn, "LEFT", 2, 0)
+    tourBtnFS:SetPoint("RIGHT", tourBtn, "RIGHT", -2, 0)
+    tourBtnFS:SetJustifyH("CENTER")
+    ns.ClampFontString(tourBtnFS, true)
+    tourBtnFS:SetText("|cffffd100Tour|r")
+    tourBtn:SetScript("OnClick", function(_, mouseBtn)
+        if mouseBtn == "RightButton" then
+            if ns.QuestTour and ns.QuestTour.IsActive and ns.QuestTour.IsActive() then
+                ns.QuestTour.NextStop()
+            elseif ns.QuestTour and ns.QuestTour.Start then
+                ns.QuestTour.Start()
+            end
+        else
+            if ns.QuestTour and ns.QuestTour.Toggle then
+                ns.QuestTour.Toggle()
+            end
+        end
+    end)
+    tourBtn:SetScript("OnEnter", function(self)
+        if hoverBorder then hoverBorder:Show() end
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            local st = (ns.QuestTour and ns.QuestTour.GetState) and ns.QuestTour.GetState() or nil
+            if st then
+                GameTooltip:AddLine(string.format("|cff00ff96Auto-Pilot Zone Tour (%d/%d)|r", st.index or 1, st.total or 1), 0, 1, 0.59)
+                GameTooltip:AddLine("Left-Click: Stop Zone Tour", 0.85, 0.90, 0.96)
+                GameTooltip:AddLine("Right-Click: Skip to Next Stop", 0.85, 0.90, 0.96)
+            else
+                GameTooltip:AddLine("|cffffd100Auto-Pilot Zone Tour|r", 1, 0.82, 0.25)
+                GameTooltip:AddLine("Builds a zero-backtrack multi-quest route through your current zone and auto-advances as objectives finish!", 0.85, 0.90, 0.96, true)
+            end
+            GameTooltip:Show()
+        end
+    end)
+    tourBtn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+        if hoverBorder and frame and not frame:IsMouseOver() and not isFocused then hoverBorder:Hide() end
+    end)
+
     headerTitle = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     headerTitle:SetPoint("LEFT", hdr, "LEFT", 2, 0)
-    headerTitle:SetPoint("RIGHT", padFocusBtn, "LEFT", -6, 0)
+    headerTitle:SetPoint("RIGHT", tourBtn, "LEFT", -6, 0)
     headerTitle:SetJustifyH("LEFT")
     ns.ClampFontString(headerTitle, true)
 
@@ -688,6 +738,16 @@ end
 
 function Tracker.Refresh()
     if not frame or not (ns.db and ns.db.tracker) then return end
+    if tourBtnFS and tourBtnBg then
+        local tState = (ns.QuestTour and ns.QuestTour.GetState) and ns.QuestTour.GetState() or nil
+        if tState then
+            tourBtnFS:SetText(string.format("|cff00ff96%d/%d|r", tState.index or 1, tState.total or 1))
+            tourBtnBg:SetColorTexture(0.06, 0.28, 0.18, 0.94)
+        else
+            tourBtnFS:SetText("|cffffd100Tour|r")
+            tourBtnBg:SetColorTexture(0.16, 0.14, 0.08, 0.88)
+        end
+    end
     local cfg = ns.db.tracker
     if not cfg.enabled then
         frame:Hide()
@@ -938,6 +998,10 @@ ns.RegisterCallback("QUESTDATA_UPDATED", function()
 end)
 
 ns.RegisterCallback("PIN_CHANGED", function()
+    Tracker.Refresh()
+end)
+
+ns.RegisterCallback("TOUR_UPDATED", function()
     Tracker.Refresh()
 end)
 

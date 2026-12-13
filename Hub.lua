@@ -411,9 +411,18 @@ end
 local function BuildActiveQuestsTab(panel)
     local topSummary = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     topSummary:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -8)
-    topSummary:SetWidth(420)
+    topSummary:SetWidth(308)
     topSummary:SetJustifyH("LEFT")
     ns.ClampFontString(topSummary, true)
+
+    local tourToggleBtn = CreateBtn(panel, 1, 118, 22, "|cffffd100Zone Tour|r")
+    tourToggleBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -206, -4)
+    tourToggleBtn:SetScript("OnClick", function()
+        if ns.QuestTour and ns.QuestTour.Toggle then
+            ns.QuestTour.Toggle()
+        end
+        panel:Refresh()
+    end)
 
     local clearPinBtn = CreateBtn(panel, 1, 96, 22, "Clear Pin")
     clearPinBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -104, -4)
@@ -430,6 +439,8 @@ local function BuildActiveQuestsTab(panel)
         ns.QuestData.InvalidateCaches()
         panel:Refresh()
     end)
+
+    panel._tourBtn = tourToggleBtn
 
     local staticCount = #(tabFocusables[1] or {})
 
@@ -582,6 +593,14 @@ local function BuildActiveQuestsTab(panel)
 
     panel.Refresh = function()
         ResetDynamicFocusables(1, staticCount)
+        if panel._tourBtn then
+            local tState = (ns.QuestTour and ns.QuestTour.GetState) and ns.QuestTour.GetState() or nil
+            if tState then
+                panel._tourBtn:SetText(string.format("|cff00ff96Stop Tour %d/%d|r", tState.index or 1, tState.total or 1))
+            else
+                panel._tourBtn:SetText("|cffffd100Zone Tour|r")
+            end
+        end
 
         local quests = ns.QuestData.GetActiveQuests(true)
         local pinnedId = ns.QuestData.GetPinnedQuestId()
@@ -1362,7 +1381,7 @@ end
 local function BuildSettingsTab(panel)
     local scrollOuter, content = CreateScrollArea(panel, 650, 422, 4)
     scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -4)
-    content:SetHeight(1096)
+    content:SetHeight(1248)
 
     local refreshers = {}
     local function AddRefresh(fn) table.insert(refreshers, fn) end
@@ -1804,10 +1823,266 @@ local function BuildSettingsTab(panel)
         end
     end)
 
+    -- Card 7 (Full Width): Satellite Terrain Map & Optional World Map POI Layers
+    local c7 = CreateCard(content, 604, 134, "Satellite Terrain Map & Optional Map Layers (Zero Clutter)")
+    c7:SetPoint("TOPLEFT", c6, "BOTTOMLEFT", 0, -8)
+
+    local terrainCb = CreateCheckbox(c7, 4, "Satellite Terrain Map (L3 on World Map)", 276,
+        function() return ns.db.map.terrainMap == true end,
+        function(v)
+            ns.db.map.terrainMap = v
+            if ns.MapTerrain and ns.MapTerrain.ApplySettings then ns.MapTerrain.ApplySettings() end
+        end)
+    terrainCb:SetPoint("TOPLEFT", c7, "TOPLEFT", 10, -28)
+    AddRefresh(function() terrainCb:Refresh() end)
+
+    local coordsCb = CreateCheckbox(c7, 4, "Show Player & Cursor Map Coordinates", 276,
+        function() return ns.db.map.showCoords ~= false end,
+        function(v)
+            ns.db.map.showCoords = v
+            if ns.MapTerrain and ns.MapTerrain.ApplySettings then ns.MapTerrain.ApplySettings() end
+        end)
+    coordsCb:SetPoint("TOPLEFT", c7, "TOPLEFT", 10, -56)
+    AddRefresh(function() coordsCb:Refresh() end)
+
+    local tAlphaHolder = CreateFrame("Frame", nil, c7)
+    tAlphaHolder:SetSize(284, 24)
+    tAlphaHolder:SetPoint("TOPLEFT", c7, "TOPLEFT", 2, -92)
+    AddRefresh(CreateSliderRow(tAlphaHolder, 4, -2, "Terrain Opacity", 35, 100, 5,
+        function() return math.floor(((ns.db.map and ns.db.map.terrainAlpha) or 0.90) * 100 + 0.5) end,
+        function(v)
+            ns.db.map.terrainMap = true
+            ns.db.map.terrainAlpha = ns.Clamp(v / 100.0, 0.35, 1.00)
+            if ns.MapTerrain and ns.MapTerrain.ApplySettings then ns.MapTerrain.ApplySettings() end
+        end))
+
+    local rareCb = CreateCheckbox(c7, 4, "Show Zone Rare Mobs on World Map", 272,
+        function() return ns.db.map.showRares == true end,
+        function(v) ns.db.map.showRares = v; if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end end)
+    rareCb:SetPoint("TOPLEFT", c7, "TOPLEFT", 312, -28)
+    AddRefresh(function() rareCb:Refresh() end)
+
+    local svcCb = CreateCheckbox(c7, 4, "Show Town Services (Repair/Inn/Bank)", 272,
+        function() return ns.db.map.showServices == true end,
+        function(v) ns.db.map.showServices = v; if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end end)
+    svcCb:SetPoint("TOPLEFT", c7, "TOPLEFT", 312, -56)
+    AddRefresh(function() svcCb:Refresh() end)
+
+    local gatherCb = CreateCheckbox(c7, 4, "Show Herbs, Ore Veins & Chests", 272,
+        function() return ns.db.map.showGathering == true end,
+        function(v) ns.db.map.showGathering = v; if ns.MapOverlay and ns.MapOverlay.RefreshAll then ns.MapOverlay.RefreshAll() end end)
+    gatherCb:SetPoint("TOPLEFT", c7, "TOPLEFT", 312, -84)
+    AddRefresh(function() gatherCb:Refresh() end)
+
     panel.Refresh = function()
         for i = 1, #refreshers do
             refreshers[i]()
         end
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Tab 5: Quick Find (Controller 1-Tap Service Presets + Universal Search)
+--------------------------------------------------------------------------------
+local quickFindQuery = ""
+local quickFindPreset = "REPAIR"
+local quickFindEditBox = nil
+
+local function BuildQuickFindTab(panel)
+    local hdrFS = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hdrFS:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -8)
+    hdrFS:SetWidth(350)
+    hdrFS:SetJustifyH("LEFT")
+    ns.ClampFontString(hdrFS, true)
+    hdrFS:SetText("|cff4fd1ff1-Tap Nearest Services|r  |cff8899aa(or search any NPC, Quest, or Dungeon)|r")
+
+    local searchBox = CreateFrame("EditBox", "QuestPadQuickFindSearchBox", panel, "InputBoxTemplate")
+    searchBox:SetSize(218, 22)
+    searchBox:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -86, -4)
+    searchBox:SetAutoFocus(false)
+    searchBox:SetMaxLetters(48)
+    searchBox:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+    end)
+    searchBox:SetScript("OnEnterPressed", function(self)
+        quickFindQuery = self:GetText() or ""
+        self:ClearFocus()
+        panel:Refresh()
+    end)
+    searchBox:SetScript("OnTextChanged", function(self, userInput)
+        if userInput then
+            quickFindQuery = self:GetText() or ""
+            panel:Refresh()
+        end
+    end)
+    quickFindEditBox = searchBox
+
+    local clearBtn = CreateBtn(panel, 5, 68, 22, "Clear")
+    clearBtn:SetPoint("LEFT", searchBox, "RIGHT", 6, 0)
+    clearBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(false)
+        quickFindQuery = ""
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+        panel:Refresh()
+    end)
+
+    -- 3x3 Controller-Friendly 1-Tap Service Preset Grid
+    local presets = (ns.QuickFind and ns.QuickFind.GetPresets) and ns.QuickFind.GetPresets() or {}
+    local presetBtns = {}
+    local cols = 3
+    local btnW, btnH = 212, 24
+    for i = 1, #presets do
+        local def = presets[i]
+        local col = (i - 1) % cols
+        local rowIdx = math.floor((i - 1) / cols)
+        local b = CreateBtn(panel, 5, btnW, btnH, (def.color or "|cff4fd1ff") .. def.label .. "|r")
+        b:SetPoint("TOPLEFT", panel, "TOPLEFT", 12 + col * (btnW + 7), -34 - rowIdx * (btnH + 4))
+        b:SetScript("OnClick", function()
+            ns.PlayClickSound(true)
+            quickFindQuery = ""
+            searchBox:SetText("")
+            searchBox:ClearFocus()
+            quickFindPreset = def.key
+            panel:Refresh()
+        end)
+        presetBtns[i] = { btn = b, key = def.key, label = def.label, color = def.color }
+    end
+
+    local staticCount = #(tabFocusables[5] or {})
+
+    local scrollOuter, content = CreateScrollArea(panel, 650, 294, 5)
+    scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -122)
+
+    local emptyFS = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    emptyFS:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -12)
+    emptyFS:SetWidth(580)
+    emptyFS:SetJustifyH("LEFT")
+    emptyFS:Hide()
+
+    local qfRowPool = {}
+    local function AcquireQFRow(idx)
+        local row = qfRowPool[idx]
+        if row then return row end
+        row = CreateFrame("Frame", nil, content, "BackdropTemplate")
+        row:SetSize(606, 38)
+        row:EnableMouse(true)
+
+        local routeBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        routeBtn:SetSize(84, 22)
+        routeBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+        routeBtn:SetText("|cff00ff96Route|r")
+        ns.ClampButtonText(routeBtn, 4)
+        routeBtn:SetScript("OnClick", function(self)
+            local e = self._entry
+            if e and ns.QuickFind and ns.QuickFind.RouteToEntry then
+                ns.PlayClickSound(true)
+                ns.QuickFind.RouteToEntry(e)
+            end
+        end)
+        row.routeBtn = routeBtn
+
+        local distFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        distFS:SetPoint("RIGHT", routeBtn, "LEFT", -8, 0)
+        distFS:SetWidth(68)
+        distFS:SetJustifyH("RIGHT")
+        ns.ClampFontString(distFS, true)
+        row.distFS = distFS
+
+        local nameFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        nameFS:SetPoint("TOPLEFT", row, "TOPLEFT", 8, -5)
+        nameFS:SetPoint("RIGHT", distFS, "LEFT", -6, 0)
+        nameFS:SetJustifyH("LEFT")
+        ns.ClampFontString(nameFS, true)
+        row.nameFS = nameFS
+
+        local subFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        subFS:SetPoint("TOPLEFT", nameFS, "BOTTOMLEFT", 0, -2)
+        subFS:SetPoint("RIGHT", distFS, "LEFT", -6, 0)
+        subFS:SetJustifyH("LEFT")
+        subFS:SetTextColor(0.72, 0.80, 0.90)
+        ns.ClampFontString(subFS, true)
+        row.subFS = subFS
+
+        row:SetScript("OnEnter", function(self)
+            local e = self._entry
+            if e and type(e.npcId) == "number" and e.npcId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForSpawn then
+                ns.PreviewCard.ShowForSpawn(mainFrame, {
+                    npcId = e.npcId,
+                    name = e.name,
+                    levelText = e.subName or e.zoneName or "",
+                    badge = (e.kind == "RARE") and "RARE MOB" or "QUICK FIND",
+                    badgeColor = (e.kind == "RARE") and { 0.86, 0.45, 1.0 } or { 0.31, 0.82, 1.0 },
+                })
+            end
+        end)
+        row:SetScript("OnLeave", function()
+            if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+        end)
+
+        qfRowPool[idx] = row
+        return row
+    end
+
+    panel.Refresh = function()
+        ResetDynamicFocusables(5, staticCount)
+        for i = 1, #qfRowPool do qfRowPool[i]:Hide() end
+
+        local qTrim = ns.SafeString(quickFindQuery, ""):gsub("^%s+", ""):gsub("%s+$", "")
+        local results = {}
+        if #qTrim >= 2 and ns.QuickFind and ns.QuickFind.Search then
+            hdrFS:SetText("|cff4fd1ffSearch:|r \"" .. ns.Truncate(qTrim, 26) .. "\"")
+            results = ns.QuickFind.Search(qTrim, 30)
+        elseif ns.QuickFind and ns.QuickFind.FindByPreset then
+            local pLabel = quickFindPreset
+            for pi = 1, #presetBtns do
+                if presetBtns[pi].key == quickFindPreset then
+                    pLabel = presetBtns[pi].label
+                    break
+                end
+            end
+            hdrFS:SetText("|cff00ff96Nearest " .. pLabel .. "|r  |cff8899aa(sorted closest-first)|r")
+            results = ns.QuickFind.FindByPreset(quickFindPreset, 24)
+        end
+
+        if #results == 0 then
+            emptyFS:SetText(#qTrim >= 2
+                and ("No matches found for \"" .. qTrim .. "\". Try a shorter name or tap a service preset above.")
+                or "No entries found yet. Make sure QuestieDB is enabled (/qpad enabledb).")
+            emptyFS:Show()
+            content:SetHeight(60)
+            return
+        end
+        emptyFS:Hide()
+
+        local y = -4
+        for i = 1, #results do
+            local r = results[i]
+            local e = r.entry
+            if e then
+                local row = AcquireQFRow(i)
+                row:ClearAllPoints()
+                row:SetPoint("TOPLEFT", content, "TOPLEFT", 2, y)
+                ns.ApplyBackdropStyle(row, ns.BACKDROP_CLASSIC_CARD, 0.08, 0.10, 0.14, 0.92, 0.25, 0.45, 0.62, 0.72)
+                row._entry = e
+                row.routeBtn._entry = e
+                local kindColor = (e.kind == "RARE" and "|cffe28aff")
+                    or (e.kind == "DUNGEON" and "|cffd2a4ff")
+                    or (e.kind == "QUEST" and "|cffffd448")
+                    or "|cffffffff"
+                row.nameFS:SetText(kindColor .. (e.name or "Unknown") .. "|r")
+                local sub = e.subName or ""
+                if e.zoneName and e.zoneName ~= "" and not string.find(sub, e.zoneName, 1, true) then
+                    sub = (sub ~= "" and (sub .. " • " .. e.zoneName)) or e.zoneName
+                end
+                row.subFS:SetText(sub)
+                row.distFS:SetText((r.dist and r.dist < 900000) and ("|cff4fd1ff" .. ns.FormatYards(r.dist) .. "|r") or "|cff7f8fa6Far|r")
+                RegisterFocusable(5, row.routeBtn)
+                row:Show()
+                y = y - 42
+            end
+        end
+        content:SetHeight(math.max(60, math.abs(y) + 8))
     end
 end
 
@@ -1989,20 +2264,21 @@ local function CreateMainFrame()
     ns.ClampFontString(titleFS, true)
     titleFS:SetText(ns.displayName .. "  |cff8899aav" .. ns.version .. " — Gamepad Quest Companion|r")
 
-    -- 4 Main Navigation Tabs (L1 / R1 Gamepad Switching!)
+    -- 5 Main Navigation Tabs (L1 / R1 Gamepad Switching!)
     local tabDefs = {
         { label = "Active Quests",    builder = BuildActiveQuestsTab },
         { label = "Party Quests",     builder = BuildPartyTab },
         { label = "Nearby Radar",     builder = BuildRadarTab },
         { label = "Settings & Style", builder = BuildSettingsTab },
+        { label = "Quick Find",       builder = BuildQuickFindTab },
     }
 
-    local tabW = 158
+    local tabW = 126
     for i = 1, #tabDefs do
         local def = tabDefs[i]
         local tb = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
         tb:SetSize(tabW, 24)
-        tb:SetPoint("TOPLEFT", f, "TOPLEFT", 12 + (i - 1) * (tabW + 8), -38)
+        tb:SetPoint("TOPLEFT", f, "TOPLEFT", 12 + (i - 1) * (tabW + 6), -38)
         tb:SetText(def.label)
         ns.ClampButtonText(tb, 6)
         tb:SetScript("OnClick", function()
@@ -2059,6 +2335,19 @@ function Hub.OpenToTab(idx)
     Hub.SelectTab(idx or 1)
 end
 
+function Hub.OpenQuickFind(query)
+    if type(query) == "string" then
+        quickFindQuery = query
+    end
+    Hub.OpenToTab(5)
+    if quickFindEditBox and type(query) == "string" then
+        quickFindEditBox:SetText(query)
+    end
+    if tabPanels[5] and tabPanels[5].Refresh then
+        tabPanels[5]:Refresh()
+    end
+end
+
 -- SecureHandlerStateTemplate in Core.lua automatically releases gamepad capture on combat entry!
 ns.RegisterCallback("PLAYER_REGEN_DISABLED", function()
     UpdatePadLegend(false)
@@ -2075,6 +2364,10 @@ ns.RegisterCallback("QUESTDATA_UPDATED", function()
 end)
 
 ns.RegisterCallback("PIN_CHANGED", function()
+    Hub.RefreshActiveTab()
+end)
+
+ns.RegisterCallback("TOUR_UPDATED", function()
     Hub.RefreshActiveTab()
 end)
 

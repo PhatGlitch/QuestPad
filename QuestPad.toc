@@ -17,16 +17,19 @@
 
 Core.lua
 QuestData.lua
+QuickFind.lua
 NavTransitData.lua
 NavRoadData.lua
 QuestNavGuides.lua
 NavRouter.lua
+QuestTour.lua
 PreviewCard.lua
 Tooltips.lua
 Compass.lua
 Tracker.lua
 PartyQuests.lua
 MapReveal.lua
+MapTerrain.lua
 MapOverlay.lua
 DungeonData.lua
 DungeonMap.lua

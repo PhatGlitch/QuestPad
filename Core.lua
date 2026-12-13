@@ -846,6 +846,12 @@ ns.DEFAULT_DB = {
         revealFog = true,
         fogRevealAlpha = 0.40,
         fogTint = true,
+        terrainMap = false,
+        terrainAlpha = 0.90,
+        showCoords = true,
+        showRares = false,
+        showServices = false,
+        showGathering = false,
         autoDungeonMap = true,
         dungeonMapAlpha = 0.95,
         dungeonMapCompact = false,
@@ -1480,6 +1486,52 @@ SlashCmdList["QUESTPAD"] = function(msg)
         ns.Print(string.format("Transparent Map Fog: %s  (|cff4fd1ff%d%% visibility|r)",
             ns.db.map.revealFog and "|cff00ff96ON|r" or "|cffff5555OFF|r",
             math.floor((ns.db.map.fogRevealAlpha or 0.40) * 100 + 0.5)))
+    elseif cmd == "terrain" or cmd == "sat" or cmd == "satellite" then
+        local pct = tonumber(arg)
+        if pct then
+            if pct > 1 then pct = pct / 100.0 end
+            ns.db.map.terrainMap = true
+            ns.db.map.terrainAlpha = ns.Clamp(pct, 0.35, 1.00)
+            if ns.MapTerrain and ns.MapTerrain.ApplySettings then ns.MapTerrain.ApplySettings() end
+            if ns.Hub and ns.Hub.RefreshAll then ns.Hub.RefreshAll() end
+        elseif ns.MapTerrain and ns.MapTerrain.Toggle then
+            ns.MapTerrain.Toggle()
+        else
+            ns.db.map.terrainMap = not (ns.db.map.terrainMap == true)
+        end
+        ns.Print(string.format("Satellite Terrain Map: %s  (|cff4fd1ff%d%% blend|r)",
+            ns.db.map.terrainMap and "|cff00ff96ON|r" or "|cffff5555OFF|r",
+            math.floor((ns.db.map.terrainAlpha or 0.90) * 100 + 0.5)))
+    elseif cmd == "tour" or cmd == "loop" or cmd == "autopilot" then
+        local sub = string.lower(tostring(arg or ""))
+        if sub == "next" or sub == "skip" then
+            if ns.QuestTour and ns.QuestTour.NextStop then ns.QuestTour.NextStop() end
+        elseif sub == "prev" or sub == "back" then
+            if ns.QuestTour and ns.QuestTour.PrevStop then ns.QuestTour.PrevStop() end
+        elseif sub == "stop" or sub == "off" or sub == "clear" then
+            if ns.QuestTour and ns.QuestTour.Stop then ns.QuestTour.Stop(false) end
+        elseif sub == "start" or sub == "on" then
+            if ns.QuestTour and ns.QuestTour.Start then ns.QuestTour.Start() end
+        else
+            if ns.QuestTour and ns.QuestTour.Toggle then ns.QuestTour.Toggle() end
+        end
+    elseif cmd == "find" or cmd == "search" or cmd == "npc" then
+        if ns.Hub and ns.Hub.OpenQuickFind then
+            ns.Hub.OpenQuickFind(rest)
+        elseif ns.Hub and ns.Hub.OpenToTab then
+            ns.Hub.OpenToTab(5)
+        end
+    elseif cmd == "repair" or cmd == "inn" or cmd == "innkeeper" or cmd == "trainer"
+        or cmd == "bank" or cmd == "ah" or cmd == "auction" or cmd == "mail" or cmd == "mailbox"
+        or cmd == "rares" or cmd == "rare" then
+        local mapKey = {
+            repair = "REPAIR", inn = "INN", innkeeper = "INN", trainer = "CLASS",
+            bank = "BANK", ah = "AUCTION", auction = "AUCTION",
+            mail = "MAILBOX", mailbox = "MAILBOX", rares = "RARE", rare = "RARE",
+        }
+        if ns.QuickFind and ns.QuickFind.RouteToNearest then
+            ns.QuickFind.RouteToNearest(mapKey[cmd])
+        end
     elseif cmd == "dungeon" or cmd == "dungeons" or cmd == "dung" or cmd == "dmap" then
         local query = rest
         if ns.DungeonMap and ns.DungeonMap.Toggle then

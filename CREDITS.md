@@ -29,6 +29,7 @@ This document lists every third-party project, data source, inspiration, and opt
 - **License:** MIT License (code & generated lookup tables; underlying map art is Blizzard Entertainment's)
 - **Used in QuestPad:**
   - `MapReveal.lua` — WoW: Forever (1.60.1) `UiMapArtID` native client `FileDataID` overlay index derived from `Data/Forever/Reveal.lua`.
+  - `MapTerrain.lua` — WoW: Forever (1.60.1) outdoor minimap terrain tile `FileDataID` index derived from `Data/Forever/Minimap.lua`.
   - `DungeonData.lua` — WoW: Forever (1.60.1) native client 4×3 dungeon floor tile `FileDataID`s and journal boss `(floor, x, y)` coordinates derived from `Data/Forever/DungeonMaps.lua` and `Data/Forever/DungeonBosses.lua`.
 
 ```text
@@ -104,7 +105,7 @@ QuestPad **never bundles, copies, or redistributes** any code, database files, o
 ### QuestieDB & Questie
 - **Authors:** Questie Team (Logonz, Muehe, TheCrux/BreakBB, Drejjmit, Dyaxler, Cheeq, TechnoHunter, Yttrium, and the Questie contributors)
 - **Repositories:** https://github.com/Questie/Questie and https://github.com/Questie/QuestieDB
-- **How QuestPad interacts with them:** Optional runtime dependency (`## OptionalDeps: Questie, QuestieDB`). When installed by the user, QuestPad queries `LibQuestieDB-1.0` (or Questie's public `QuestieLoader` database API) at runtime for quest giver locations, objective mob/object spawns, patrol waypoints, drop rates, and quest metadata. **No Questie or QuestieDB code, data tables, or icons are bundled in QuestPad.** Questie's name and logo remain the property of the Questie team.
+- **How QuestPad interacts with them:** Required runtime database dependency (`## RequiredDeps: QuestieDB`) and optional Questie coexistence (`## OptionalDeps: Questie`). When installed by the user, QuestPad queries `LibQuestieDB-1.0` (or Questie's public `QuestieLoader` database API) at runtime for quest giver locations, objective mob/object spawns, patrol waypoints, NPC service flags, drop rates, and quest metadata. **No Questie or QuestieDB code, data tables, or icons are bundled in QuestPad.** Questie's name and logo remain the property of the Questie team.
 
 ### HumanTankEasyMode
 - **How QuestPad interacts with it:** Optional runtime coexistence check (`## OptionalDeps: HumanTankEasyMode`) when both addons are installed.
@@ -119,4 +120,4 @@ All 20 `.tga` icon files inside `QuestPad/Icons/` (compass arrow, map pins, spaw
 
 ## 4. Blizzard Entertainment Notice
 
-World of Warcraft, WoW: Forever, and all referenced native in-game textures, controller atlases, `FileDataID` numeric map/dungeon tile references (`MapReveal.lua`, `DungeonData.lua`), zone/area IDs, and game client tables are the property of **Blizzard Entertainment, Inc.** QuestPad ships no extracted Blizzard media files; it references native textures already present inside the user's own World of Warcraft client.
+World of Warcraft, WoW: Forever, and all referenced native in-game textures, controller atlases, `FileDataID` numeric map/terrain/dungeon tile references (`MapReveal.lua`, `MapTerrain.lua`, `DungeonData.lua`), zone/area IDs, and game client tables are the property of **Blizzard Entertainment, Inc.** QuestPad ships no extracted Blizzard media files; it references native textures already present inside the user's own World of Warcraft client.

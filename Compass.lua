@@ -68,10 +68,15 @@ local function UpdateCompassDisplay(target, playerPos)
         return
     end
 
-    -- Tag & color palette by target kind / arrival
+    -- Tag & color palette by target kind / arrival (with live Auto-Pilot Zone Tour counter!)
     local isArrived = (type(target.dist) == "number" and target.dist <= 18)
+    local tourState = (ns.QuestTour and ns.QuestTour.GetState) and ns.QuestTour.GetState() or nil
+    local isTourStop = tourState and tourState.current and target.questId and tourState.current.questId == target.questId
     local tagStr
-    if target.kind == "CUSTOM" then
+    if isTourStop then
+        tagStr = string.format("|cff00ff96[TOUR %d/%d]|r", tourState.index or 1, tourState.total or 1)
+        SetArrowColor(0.0, 1.0, 0.59)
+    elseif target.kind == "CUSTOM" then
         tagStr = "|cff4fd1ff[MAP]|r"
         SetArrowColor(0.25, 0.90, 1.00)
     elseif target.kind == "TURNIN" then
@@ -383,6 +388,20 @@ local function CreateCompassFrame()
             end
             if cachedRoute.altSuggestion and cachedRoute.altSuggestion.tooltipText then
                 GameTooltip:AddLine("Shortcut: " .. cachedRoute.altSuggestion.tooltipText, 1.0, 0.88, 0.45, true)
+            end
+            if cachedRoute.compare then
+                local cmp = cachedRoute.compare
+                GameTooltip:AddLine(" ", 1, 1, 1)
+                GameTooltip:AddLine("|cff4fd1ffRoute Comparison:|r", 0.31, 0.82, 1.0)
+                local costTxt = (cmp.estCopper and cmp.estCopper > 0) and (" (~" .. ns.FormatCopper(cmp.estCopper) .. ")") or " (|cff00ff96Free|r)"
+                local actEta = (ns.NavRouter and ns.NavRouter.FormatETA and ns.NavRouter.FormatETA(cmp.activeSec)) or (cachedRoute.etaText or "")
+                GameTooltip:AddLine(string.format("  |cff00ff96Active:|r %s — %s%s", cmp.activeKind or "Route", actEta, costTxt), 0.92, 0.96, 1.0)
+                if cmp.hasFlight and type(cmp.walkOnlySec) == "number" and cmp.walkOnlySec > 0 then
+                    local wEta = (ns.NavRouter and ns.NavRouter.FormatETA and ns.NavRouter.FormatETA(cmp.walkOnlySec)) or ""
+                    if wEta ~= "" then
+                        GameTooltip:AddLine(string.format("  |cff9fb4c8Walk Only:|r ~%s (|cff00ff96Free|r)", wEta), 0.76, 0.84, 0.92)
+                    end
+                end
             end
             if cachedRoute.maxDanger and cachedRoute.maxDanger >= 1 then
                 if cachedRoute.maxDanger >= 2 then

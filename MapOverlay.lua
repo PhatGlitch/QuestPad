@@ -1664,6 +1664,14 @@ local function HideWorldMapGPS()
     for i = 1, #wmGpsDotPool do wmGpsDotPool[i]:Hide() end
 end
 
+local wmExtraPools = { tourLines = {}, tourBadges = {}, pois = {} }
+
+local function HideWorldMapExtras()
+    for i = 1, #wmExtraPools.tourLines do wmExtraPools.tourLines[i]:Hide() end
+    for i = 1, #wmExtraPools.tourBadges do wmExtraPools.tourBadges[i]:Hide() end
+    for i = 1, #wmExtraPools.pois do wmExtraPools.pois[i]:Hide() end
+end
+
 local function HideAllWorldMapElements()
     for i = 1, #wmPinPool do wmPinPool[i]:Hide() end
     for i = 1, #wmSpawnPool do wmSpawnPool[i]:Hide() end
@@ -1671,6 +1679,7 @@ local function HideAllWorldMapElements()
     for i = 1, #wmLinePool do wmLinePool[i]:Hide() end
     for i = 1, #wmDotPool do wmDotPool[i]:Hide() end
     HideWorldMapGPS()
+    HideWorldMapExtras()
 end
 
 -- Smoothly blends the GPS road ribbon into QuestPad's Cave / Dungeon / PvP / Indoor accent colors!
@@ -2034,6 +2043,228 @@ local function RefreshWorldMap()
         end
     end
     for i = pIdx + 1, #wmPinPool do wmPinPool[i]:Hide() end
+
+    -- 4) Auto-Pilot Zone Tour Loop & Optional POI Layers (Rares / Town Services / Gathering — off by default)
+    local tLineIdx, tBadgeIdx, poiIdx = 0, 0, 0
+
+    -- 4a) Numbered Auto-Pilot Tour Loop
+    if ns.QuestTour and ns.QuestTour.GetWorldMapTour then
+        local tourPts = ns.QuestTour.GetWorldMapTour(mapId)
+        if type(tourPts) == "table" and #tourPts > 0 then
+            local badgeSz = math.max(16, 20 * invScale)
+            for ti = 1, #tourPts do
+                local st = tourPts[ti]
+                -- Draw preview connector line to next stop
+                if ti < #tourPts then
+                    local nxt = tourPts[ti + 1]
+                    tLineIdx = tLineIdx + 1
+                    local ln = wmExtraPools.tourLines[tLineIdx]
+                    if not ln then
+                        ln = wmOverlay:CreateLine(nil, "ARTWORK", nil, 3)
+                        ln:SetTexture(TEX_NAV_LINE)
+                        wmExtraPools.tourLines[tLineIdx] = ln
+                    end
+                    ln:SetThickness(math.max(2.0, 3.0 * invScale))
+                    ln:SetVertexColor(1.0, 0.84, 0.25, 0.68)
+                    ln:SetStartPoint("TOPLEFT", canvas, st.x * w, -st.y * h)
+                    ln:SetEndPoint("TOPLEFT", canvas, nxt.x * w, -nxt.y * h)
+                    ln:Show()
+                end
+                tBadgeIdx = tBadgeIdx + 1
+                local b = wmExtraPools.tourBadges[tBadgeIdx]
+                if not b then
+                    b = CreateFrame("Button", nil, wmOverlay)
+                    b:RegisterForClicks("LeftButtonUp")
+                    b.bg = b:CreateTexture(nil, "BACKGROUND")
+                    b.bg:SetAllPoints(b)
+                    b.bg:SetTexture(TEX_DOT)
+                    b.ring = b:CreateTexture(nil, "ARTWORK")
+                    b.ring:SetPoint("CENTER", b, "CENTER", 0, 0)
+                    b.ring:SetTexture(TEX_PINNED)
+                    b.num = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                    b.num:SetPoint("CENTER", b, "CENTER", 0, 0)
+                    b:SetScript("OnClick", function(self)
+                        local d = self._data
+                        if d and d.questId and ns.QuestData and ns.QuestData.PinQuest then
+                            ns.PlayClickSound(true)
+                            ns.QuestData.PinQuest(d.questId)
+                        end
+                    end)
+                    b:SetScript("OnEnter", function(self)
+                        local d = self._data
+                        if not d or not GameTooltip then return end
+                        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                        GameTooltip:ClearLines()
+                        GameTooltip:AddLine(string.format("|cff00ff96Tour Stop #%d|r%s", d.stopNum or 1, d.isCurrent and " (Active)" or ""), 0, 1, 0.59)
+                        GameTooltip:AddLine(d.title or "Quest Stop", 1, 1, 1)
+                        if d.isPartyShared then
+                            GameTooltip:AddLine("|cffb49bffShared with Party|r", 0.72, 0.58, 1.0)
+                        end
+                        GameTooltip:Show()
+                    end)
+                    b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+                    wmExtraPools.tourBadges[tBadgeIdx] = b
+                end
+                b._data = st
+                b:SetSize(badgeSz, badgeSz)
+                b.ring:SetSize(badgeSz + 5, badgeSz + 5)
+                if st.isCurrent then
+                    b.bg:SetVertexColor(0.0, 0.65, 0.40, 0.96)
+                    b.ring:SetVertexColor(0.0, 1.0, 0.59, 0.95)
+                else
+                    b.bg:SetVertexColor(0.14, 0.12, 0.04, 0.92)
+                    b.ring:SetVertexColor(1.0, 0.82, 0.25, 0.85)
+                end
+                b.num:SetText("|cffffffff" .. tostring(st.stopNum or ti) .. "|r")
+                b:SetFrameLevel(wmOverlay:GetFrameLevel() + 18)
+                b:ClearAllPoints()
+                b:SetPoint("CENTER", canvas, "TOPLEFT", st.x * w, -st.y * h)
+                b:Show()
+            end
+        end
+    end
+    for i = tLineIdx + 1, #wmExtraPools.tourLines do wmExtraPools.tourLines[i]:Hide() end
+    for i = tBadgeIdx + 1, #wmExtraPools.tourBadges do wmExtraPools.tourBadges[i]:Hide() end
+
+    -- 4b) Optional Zero-Clutter Map POI Layers (Rares / Town Services / Gathering Nodes)
+    local function EmitExtraPoi(x, y, sz, r, g, b, glyph, data)
+        if poiIdx >= 200 then return end
+        poiIdx = poiIdx + 1
+        local btn = wmExtraPools.pois[poiIdx]
+        if not btn then
+            btn = CreateFrame("Button", nil, wmOverlay)
+            btn:RegisterForClicks("LeftButtonUp")
+            btn.bg = btn:CreateTexture(nil, "BACKGROUND")
+            btn.bg:SetAllPoints(btn)
+            btn.bg:SetTexture(TEX_DOT)
+            btn.lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            btn.lbl:SetPoint("CENTER", btn, "CENTER", 0, 0)
+            btn:SetScript("OnClick", function(self)
+                local d = self._data
+                if d and ns.QuestData and ns.QuestData.PinWaypoint and d.uiMapId and d.x and d.y then
+                    ns.PlayClickSound(true)
+                    ns.QuestData.PinWaypoint({
+                        title = d.title or "POI",
+                        subtext = d.sub or "",
+                        uiMapId = d.uiMapId,
+                        x = d.x,
+                        y = d.y,
+                        kind = "CUSTOM",
+                        npcId = d.npcId,
+                    })
+                end
+            end)
+            btn:SetScript("OnEnter", function(self)
+                local d = self._data
+                if not d or not GameTooltip then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(d.title or "POI", d.r or 1, d.g or 1, d.b or 1)
+                if d.sub and d.sub ~= "" then
+                    GameTooltip:AddLine(d.sub, 0.80, 0.88, 0.96)
+                end
+                GameTooltip:AddLine("|cff4fd1ffClick to Route GPS Here|r", 0.31, 0.82, 1.0)
+                GameTooltip:Show()
+                if d.isRare and d.npcId and d.npcId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForSpawn then
+                    ns.PreviewCard.ShowForSpawn(GameTooltip, {
+                        npcId = d.npcId,
+                        name = d.rawName or d.title,
+                        levelText = d.levelText or "Rare",
+                        badge = "RARE MOB",
+                        badgeColor = { 0.86, 0.45, 1.0 },
+                    })
+                end
+            end)
+            btn:SetScript("OnLeave", function()
+                if GameTooltip then GameTooltip:Hide() end
+                if ns.PreviewCard and ns.PreviewCard.Hide then ns.PreviewCard.Hide() end
+            end)
+            wmExtraPools.pois[poiIdx] = btn
+        end
+        btn._data = data
+        btn:SetSize(sz, sz)
+        btn.bg:SetVertexColor(r, g, b, 0.92)
+        btn.lbl:SetText(glyph or "")
+        btn:SetFrameLevel(wmOverlay:GetFrameLevel() + 5)
+        btn:ClearAllPoints()
+        btn:SetPoint("CENTER", canvas, "TOPLEFT", x * w, -y * h)
+        btn:Show()
+    end
+
+    if ns.QuickFind and not IsZoomedOutMap(mapId) then
+        if cfg.showRares and ns.QuickFind.GetZoneRares then
+            local rares = ns.QuickFind.GetZoneRares(mapId)
+            if type(rares) == "table" then
+                local rSz = math.max(12, 15 * iconScale * invScale)
+                for ri = 1, #rares do
+                    local rm = rares[ri]
+                    local lvTxt = (rm.maxLv and rm.maxLv > 0) and ("Lv " .. rm.maxLv .. (rm.rank == 2 and " Rare Elite" or " Rare")) or "Rare"
+                    EmitExtraPoi(rm.x, rm.y, rSz, 0.56, 0.16, 0.78, "|cffffffff*|r", {
+                        title = "|cffe28aff[Rare]|r " .. rm.name,
+                        rawName = rm.name,
+                        sub = lvTxt,
+                        levelText = lvTxt,
+                        uiMapId = mapId, x = rm.x, y = rm.y,
+                        npcId = rm.npcId, isRare = true,
+                        r = 0.88, g = 0.54, b = 1.0,
+                    })
+                end
+            end
+        end
+        if cfg.showServices and ns.QuickFind.GetZoneServices then
+            local svcs = ns.QuickFind.GetZoneServices(mapId)
+            if type(svcs) == "table" then
+                local sSz = math.max(12, 14 * iconScale * invScale)
+                local SVC_STYLE = {
+                    REPAIR  = { 0.85, 0.52, 0.12, "R", "Repair" },
+                    INN     = { 0.08, 0.68, 0.42, "I", "Innkeeper" },
+                    BANK    = { 0.88, 0.72, 0.12, "B", "Bank" },
+                    AUCTION = { 0.90, 0.44, 0.14, "A", "Auction House" },
+                    CLASS   = { 0.18, 0.58, 0.88, "T", "Class Trainer" },
+                    FLIGHT  = { 0.20, 0.72, 0.90, "F", "Flight Master" },
+                    MAILBOX = { 0.42, 0.68, 0.85, "M", "Mailbox" },
+                }
+                for si = 1, #svcs do
+                    local sv = svcs[si]
+                    local st = SVC_STYLE[sv.svcType] or SVC_STYLE.REPAIR
+                    local e = sv.entry
+                    if e and e.x and e.y then
+                        EmitExtraPoi(e.x, e.y, sSz, st[1], st[2], st[3], "|cffffffff" .. st[4] .. "|r", {
+                            title = e.name,
+                            sub = (e.subName and e.subName ~= "" and e.subName) or st[5],
+                            uiMapId = mapId, x = e.x, y = e.y,
+                            npcId = e.npcId,
+                            r = st[1], g = st[2], b = st[3],
+                        })
+                    end
+                end
+            end
+        end
+        if cfg.showGathering and ns.QuickFind.GetZoneGathering then
+            local nodes = ns.QuickFind.GetZoneGathering(mapId)
+            if type(nodes) == "table" then
+                local gSz = math.max(8, 10 * iconScale * invScale)
+                for gi = 1, #nodes do
+                    local nd = nodes[gi]
+                    local gr, gg, gb, gTag
+                    if nd.gatherKind == "HERB" then
+                        gr, gg, gb, gTag = 0.22, 0.88, 0.44, "Herb"
+                    elseif nd.gatherKind == "ORE" then
+                        gr, gg, gb, gTag = 0.96, 0.68, 0.20, "Mining Vein"
+                    else
+                        gr, gg, gb, gTag = 0.38, 0.88, 0.96, "Treasure Chest"
+                    end
+                    EmitExtraPoi(nd.x, nd.y, gSz, gr, gg, gb, "", {
+                        title = nd.name,
+                        sub = gTag,
+                        uiMapId = mapId, x = nd.x, y = nd.y,
+                        r = gr, g = gg, b = gb,
+                    })
+                end
+            end
+        end
+    end
+    for i = poiIdx + 1, #wmExtraPools.pois do wmExtraPools.pois[i]:Hide() end
 end
 
 local function InitWorldMapOverlay()

@@ -2763,6 +2763,36 @@ function NavRouter.GetActiveRoute(playerPos, target)
             AnnotateWalkLegLocations(cachedRoute, destLocKind, target.uiMapId)
             BuildStepSummary(cachedRoute, pCont, px, py)
             EvaluateAlternateShortcuts(cachedRoute, pCont, px, py, gCont, gx, gy, mode)
+            -- Build Route Comparison summary (Active ETA & est. Flight Copper Cost vs. Direct Walk vs. Shortcut)
+            do
+                local flightSec, hasFlight, hasShip = 0, false, false
+                local legs = cachedRoute.legs or {}
+                for li = 1, #legs do
+                    local lg = legs[li]
+                    if lg.kind == "FLIGHT" then
+                        hasFlight = true
+                        flightSec = flightSec + (lg.sec or 60)
+                    elseif lg.kind == "BOAT" or lg.kind == "ZEPPELIN" or lg.kind == "TRAM" then
+                        hasShip = true
+                    end
+                end
+                local estCopper = hasFlight and math.max(50, math.floor(flightSec * 1.4 + 0.5) * 5) or 0
+                local walkOnlySec = nil
+                if pCont == gCont and px and py and gx and gy then
+                    local straightYd = math.sqrt((gx - px) ^ 2 + (gy - py) ^ 2)
+                    local walkSpd = EstimateWalkSpeed()
+                    -- Typical road detour factor ~1.22x straight line
+                    walkOnlySec = (straightYd * 1.22) / math.max(4.5, walkSpd)
+                end
+                cachedRoute.estCopper = estCopper
+                cachedRoute.compare = {
+                    activeSec = cachedRoute.totalSec or 0,
+                    activeKind = hasFlight and "Flight + Road" or (hasShip and "Transit + Road" or "Road / Walk"),
+                    estCopper = estCopper,
+                    walkOnlySec = walkOnlySec,
+                    hasFlight = hasFlight,
+                }
+            end
             if guideInfo then
                 cachedRoute.guideOverlay = guideInfo
             else
@@ -3281,6 +3311,10 @@ function NavRouter.GetRecommendedFlightDestination()
         end
     end
     return nil
+end
+
+function NavRouter.FormatETA(sec)
+    return FormatEta(sec)
 end
 
 function NavRouter.GetKnownFlightCount()
