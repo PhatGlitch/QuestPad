@@ -341,11 +341,21 @@ local function CreateTrackerFrame()
             local st = (ns.QuestTour and ns.QuestTour.GetState) and ns.QuestTour.GetState() or nil
             if st then
                 GameTooltip:AddLine(string.format("|cff00ff96Auto-Pilot Zone Tour (%d/%d)|r", st.index or 1, st.total or 1), 0, 1, 0.59)
-                GameTooltip:AddLine("Left-Click: Stop Zone Tour", 0.85, 0.90, 0.96)
-                GameTooltip:AddLine("Right-Click: Skip to Next Stop", 0.85, 0.90, 0.96)
+                if ns.IsGamepadActive() then
+                    local pad = ns.GetPadIcons(18)
+                    GameTooltip:AddLine(pad.LT .. " Stop Zone Tour (in Focus)", 0.85, 0.90, 0.96)
+                    GameTooltip:AddLine(pad.RT .. " Skip to Next Stop (in Focus)", 0.85, 0.90, 0.96)
+                else
+                    GameTooltip:AddLine("Left-Click: Stop Zone Tour", 0.85, 0.90, 0.96)
+                    GameTooltip:AddLine("Right-Click: Skip to Next Stop", 0.85, 0.90, 0.96)
+                end
             else
                 GameTooltip:AddLine("|cffffd100Auto-Pilot Zone Tour|r", 1, 0.82, 0.25)
                 GameTooltip:AddLine("Builds a zero-backtrack multi-quest route through your current zone and auto-advances as objectives finish!", 0.85, 0.90, 0.96, true)
+                if ns.IsGamepadActive() then
+                    local pad = ns.GetPadIcons(18)
+                    GameTooltip:AddLine(pad.LT .. " |cff00ff96Start Zone Tour (in Tracker Focus)|r", 0.85, 0.95, 1.0)
+                end
             end
             GameTooltip:Show()
         end
@@ -580,6 +590,19 @@ local function CreateTrackerFrame()
             ns.PlayClickSound(true)
             Tracker.SetFocus(false)
             if ns.Hub and ns.Hub.Toggle then ns.Hub.Toggle() end
+        elseif button == "PADLTRIGGER" then
+            if ns.QuestTour and ns.QuestTour.Toggle then
+                ns.QuestTour.Toggle()
+                Tracker.Refresh()
+            end
+        elseif button == "PADRTRIGGER" then
+            if ns.QuestTour and ns.QuestTour.IsActive and ns.QuestTour.IsActive() then
+                ns.QuestTour.NextStop()
+                Tracker.Refresh()
+            elseif ns.QuestTour and ns.QuestTour.Start then
+                ns.QuestTour.Start()
+                Tracker.Refresh()
+            end
         else
             handled = false
         end
@@ -938,7 +961,9 @@ function Tracker.Refresh()
 
     if isFocused then
         local pad = ns.GetPadIcons(16)
-        scrollHintFS:SetText(string.format("%s%s Scroll  %s Pin  %s%s Party  %s Exit", pad.UP, pad.DOWN, pad.A, pad.LB, pad.RB, pad.B))
+        local tAct = ns.QuestTour and ns.QuestTour.IsActive and ns.QuestTour.IsActive()
+        scrollHintFS:SetText(string.format("%s%s Move %s Pin %s %s %s Exit",
+            pad.UP, pad.DOWN, pad.A, pad.LT, tAct and "StopTour" or "Tour", pad.B))
         scrollHintFS:Show()
     elseif showPadHint then
         local sc = GetTrackerShortcutLabel(18)

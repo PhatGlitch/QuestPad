@@ -236,7 +236,7 @@ local function UpdateFocusRing()
     focusRing:SetFrameLevel((target.GetFrameLevel and target:GetFrameLevel() or 10) + 6)
     focusRing:Show()
 
-    -- Live Quest Details auto-preview when D-Padding across Active Quests!
+    -- Live Quest Details / 3D NPC Preview when D-Padding across Tabs 1, 2, 3, or 5 (Quick Find)!
     if activeTab == 1 and target._previewQuestId and target._previewQuestId ~= selectedDetailQuestId then
         selectedDetailQuestId = target._previewQuestId
         if activeQuestDetailUpdater then
@@ -246,6 +246,16 @@ local function UpdateFocusRing()
         ns.PreviewCard.ShowForQuest(mainFrame, target._previewQuestId, {
             isComplete = target._previewIsComplete,
             kindHint = target._previewKind,
+        })
+    elseif activeTab == 5 and target._entry and type(target._entry.npcId) == "number" and target._entry.npcId > 0
+        and ns.PreviewCard and ns.PreviewCard.ShowForSpawn then
+        local e = target._entry
+        ns.PreviewCard.ShowForSpawn(mainFrame, {
+            npcId = e.npcId,
+            name = e.name,
+            levelText = e.subName or e.zoneName or "",
+            badge = (e.kind == "RARE") and "RARE MOB" or "QUICK FIND",
+            badgeColor = (e.kind == "RARE") and { 0.86, 0.45, 1.0 } or { 0.31, 0.82, 1.0 },
         })
     elseif ns.PreviewCard and ns.PreviewCard.Hide then
         ns.PreviewCard.Hide()
@@ -354,6 +364,16 @@ local function HandleGamePadButton(self, button)
             pcall(self.SetPropagateKeyboardInput, self, true)
         end
         return
+    end
+    -- If user is actively typing into the Quick Find search box, let keyboard input pass freely
+    if _G.QuestPadQuickFindSearchBox and type(_G.QuestPadQuickFindSearchBox.HasFocus) == "function"
+        and _G.QuestPadQuickFindSearchBox:HasFocus() then
+        if button == "PAD2" then
+            _G.QuestPadQuickFindSearchBox:ClearFocus()
+        elseif self.SetPropagateKeyboardInput and not ns.InCombat() then
+            pcall(self.SetPropagateKeyboardInput, self, true)
+            return
+        end
     end
 
     local list = tabFocusables[activeTab]

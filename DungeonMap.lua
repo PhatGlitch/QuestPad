@@ -1135,7 +1135,7 @@ local function EnsureMainFrame()
                         break
                     end
                 end
-                DungeonMap.UpdateRowSelection()
+                DungeonMap.UpdateRowSelection(true)
             end
         elseif btn == "PAD1" then
             local r = sidebarRows[selectedRowIdx]
@@ -1184,16 +1184,37 @@ end
 --------------------------------------------------------------------------------
 -- Render UI State
 --------------------------------------------------------------------------------
-function DungeonMap.UpdateRowSelection()
+function DungeonMap.UpdateRowSelection(fromGamepad)
+    local selRow = nil
     for i = 1, #sidebarRows do
         local r = sidebarRows[i]
         if r and r:IsShown() and r._item and not r._item.isHeader and not r._item.isInfo then
             if i == selectedRowIdx then
+                selRow = r
                 ns.ApplyBackdropStyle(r, ns.BACKDROP_CLASSIC_CARD, 0.14, 0.24, 0.36, 0.96, 0.30, 0.85, 1.0, 0.95)
             else
                 ns.ApplyBackdropStyle(r, ns.BACKDROP_CLASSIC_CARD, 0.08, 0.11, 0.17, 0.85, 0.22, 0.30, 0.44, 0.65)
             end
         end
+    end
+    -- Auto-scroll the sidebar & fire live hover tooltip (Boss Loot item stats/comparison + 3D preview!) on D-Pad move
+    if fromGamepad and selRow and mainFrame and mainFrame:IsShown() then
+        local sf = mainFrame.scroll
+        if sf and selRow:GetTop() and selRow:GetBottom() and sf:GetTop() and sf:GetBottom() then
+            local sfTop, sfBot = sf:GetTop(), sf:GetBottom()
+            local rTop, rBot = selRow:GetTop(), selRow:GetBottom()
+            local cur = sf:GetVerticalScroll() or 0
+            local maxS = (type(sf.GetVerticalScrollRange) == "function" and sf:GetVerticalScrollRange()) or 0
+            if maxS > 0 then
+                if rTop > sfTop - 2 then
+                    sf:SetVerticalScroll(ns.Clamp(cur - (rTop - (sfTop - 6)), 0, maxS))
+                elseif rBot < sfBot + 2 then
+                    sf:SetVerticalScroll(ns.Clamp(cur + ((sfBot + 6) - rBot), 0, maxS))
+                end
+            end
+        end
+        local onEnter = selRow:GetScript("OnEnter")
+        if onEnter then pcall(onEnter, selRow) end
     end
 end
 
@@ -1561,10 +1582,11 @@ function DungeonMap.Refresh()
 
     if ns.IsGamepadActive() then
         local pad = ns.GetPadIcons(16)
-        f.padFooter:SetText(string.format("%s/%s Map  %s/%s Floor  %s Alpha  %s Pin  %s Close",
-            pad.LT or "L2", pad.RT or "R2", pad.LB or "L1", pad.RB or "R1", pad.LS or "L3", pad.A or "X", pad.B or "O"))
+        local tabLbl = (sidebarMode == "LOOT") and "Quests" or "Loot"
+        f.padFooter:SetText(string.format("%s/%s Map %s/%s Floor %s %s %s Alpha %s Pin",
+            pad.LT or "L2", pad.RT or "R2", pad.LB or "L1", pad.RB or "R1", pad.Y or "Y", tabLbl, pad.LS or "L3", pad.A or "X"))
     else
-        f.padFooter:SetText("Hover pins for 3D Preview • [-] [+] Opacity • Overlay for HUD")
+        f.padFooter:SetText("Click Boss for Loot • Hover pins for 3D Preview • Overlay for HUD")
     end
 
     RebuildFloorTabs(f, currentSnap)

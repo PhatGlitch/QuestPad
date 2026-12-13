@@ -252,6 +252,8 @@ local TERRAIN_TILES = {
 local terrainFrame = nil
 local texPool = {}
 local texUsed = 0
+local labelPool = {}
+local labelUsed = 0
 local worldMapBtn = nil
 local coordFrame = nil
 local hookedWorldMap = false
@@ -291,8 +293,110 @@ local function HideAllTextures()
             texPool[i]:Hide()
         end
     end
+    for i = 1, #labelPool do
+        if labelPool[i] then
+            labelPool[i]:Hide()
+        end
+    end
     texUsed = 0
+    labelUsed = 0
     lastTileCount = 0
+end
+
+local function RenderTerrainLabels(f, uiMapId, contId, worldN, worldW, spanW, spanH, cw, ch)
+    for i = 1, #labelPool do
+        if labelPool[i] then labelPool[i]:Hide() end
+    end
+    labelUsed = 0
+
+    local placed = {}
+    local function TryAddLabel(text, nx, ny, isHub)
+        if type(text) ~= "string" or text == "" then return end
+        if type(nx) ~= "number" or type(ny) ~= "number" or nx < 0.04 or nx > 0.96 or ny < 0.04 or ny > 0.96 then
+            return
+        end
+        -- Trim ", ZoneName" suffix from flight node labels (e.g., "Lakeshire, Redridge" -> "Lakeshire")
+        local clean = string.match(text, "^([^,]+)") or text
+        clean = clean:gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == "" then return end
+        local low = string.lower(clean)
+
+        for i = 1, #placed do
+            local p = placed[i]
+            if p.low == low then return end
+            local dx = nx - p.x
+            local dy = ny - p.y
+            if (dx * dx + dy * dy) < 0.0042 then return end -- avoid overlapping nearby labels
+        end
+        if labelUsed >= 24 then return end
+
+        placed[#placed + 1] = { low = low, x = nx, y = ny }
+        labelUsed = labelUsed + 1
+        local fs = labelPool[labelUsed]
+        if not fs then
+            fs = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            local fontPath, fontSz = fs:GetFont()
+            if fontPath and fontSz then
+                fs:SetFont(fontPath, math.max(10, fontSz), "OUTLINE")
+            end
+            fs:SetShadowOffset(1, -1)
+            fs:SetShadowColor(0, 0, 0, 0.95)
+            labelPool[labelUsed] = fs
+        end
+        fs:SetText(clean)
+        if isHub then
+            fs:SetTextColor(1.0, 0.91, 0.56, 0.94)
+        else
+            fs:SetTextColor(0.95, 0.93, 0.84, 0.88)
+        end
+        fs:ClearAllPoints()
+        fs:SetPoint("CENTER", f, "TOPLEFT", nx * cw, -ny * ch - 12)
+        fs:Show()
+    end
+
+    -- 1) Native WoW Area POIs (Towns, Cities, Landmarks, Quest Hubs)
+    if C_AreaPoiInfo and type(C_AreaPoiInfo.GetAreaPOIForMap) == "function"
+        and type(C_AreaPoiInfo.GetAreaPOIInfo) == "function" then
+        local okIds, ids = pcall(C_AreaPoiInfo.GetAreaPOIForMap, uiMapId)
+        if okIds and type(ids) == "table" and not ns.IsSecret(ids) then
+            for i = 1, #ids do
+                local okI, info = pcall(C_AreaPoiInfo.GetAreaPOIInfo, uiMapId, ids[i])
+                if okI and type(info) == "table" and not ns.IsSecret(info) and info.position and not ns.IsSecret(info.position) then
+                    local name = ns.SafeString(info.name, "")
+                    local px, py = info.position:GetXY()
+                    if name ~= "" and type(px) == "number" and type(py) == "number"
+                        and not ns.IsSecret(px) and not ns.IsSecret(py) then
+                        TryAddLabel(name, px, py, true)
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2) Flight Masters & Harbors from NavTransitData (ensures major hubs always stay labeled on 100% satellite terrain!)
+    local td = ns.NavTransitData
+    if td and type(td.TAXI_NODES) == "table" and spanW > 0 and spanH > 0 then
+        for _, node in pairs(td.TAXI_NODES) do
+            if type(node) == "table" and node.map == contId and type(node.x) == "number" and type(node.y) == "number" then
+                local nx = (worldW - node.y) / spanW
+                local ny = (worldN - node.x) / spanH
+                if nx >= 0.04 and nx <= 0.96 and ny >= 0.04 and ny <= 0.96 then
+                    TryAddLabel(node.name, nx, ny, true)
+                end
+            end
+        end
+    end
+    if td and type(td.DOCKS) == "table" and spanW > 0 and spanH > 0 then
+        for _, dock in pairs(td.DOCKS) do
+            if type(dock) == "table" and dock.map == contId and type(dock.x) == "number" and type(dock.y) == "number" then
+                local nx = (worldW - dock.y) / spanW
+                local ny = (worldN - dock.x) / spanH
+                if nx >= 0.04 and nx <= 0.96 and ny >= 0.04 and ny <= 0.96 then
+                    TryAddLabel(dock.name, nx, ny, false)
+                end
+            end
+        end
+    end
 end
 
 local function EnsureTerrainFrame()
@@ -546,6 +650,7 @@ function MapTerrain.Refresh(force)
     lastTileCount = drawn
 
     if drawn > 0 then
+        RenderTerrainLabels(f, uiMapId, contId, worldN, worldW, spanW, spanH, cw, ch)
         f:Show()
     else
         f:Hide()
@@ -628,6 +733,7 @@ local function EnsureWorldMapControls()
             if ns.IsGamepadActive() then
                 local pad = ns.GetPadIcons(18)
                 GameTooltip:AddLine(pad.LS .. " |cff00ff96Toggle Terrain Map|r", 0.85, 0.95, 1.0)
+                GameTooltip:AddLine(pad.LB .. "+" .. pad.LS .. " |cff4fd1ffCycle Blend Opacity (100% / 85% / 65%)|r", 0.85, 0.95, 1.0)
             else
                 GameTooltip:AddLine("|cff00ff96Left-Click:|r Toggle Terrain Map", 0.85, 0.95, 1.0)
                 GameTooltip:AddLine("|cff4fd1ffRight-Click:|r Cycle Blend Opacity (100% / 85% / 65%)", 0.85, 0.95, 1.0)
@@ -658,7 +764,11 @@ local function EnsureWorldMapControls()
             if down then
                 if not l3Latched then
                     l3Latched = true
-                    MapTerrain.Toggle()
+                    if ns.IsControllerButtonDown("PADLSHOULDER") then
+                        MapTerrain.CycleAlpha()
+                    else
+                        MapTerrain.Toggle()
+                    end
                 end
             else
                 l3Latched = false

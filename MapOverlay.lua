@@ -2100,6 +2100,12 @@ local function RefreshWorldMap()
                         if d.isPartyShared then
                             GameTooltip:AddLine("|cffb49bffShared with Party|r", 0.72, 0.58, 1.0)
                         end
+                        if ns.IsGamepadActive() then
+                            local pad = ns.GetPadIcons(18)
+                            GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin This Tour Stop|r", 0.31, 0.82, 1.0)
+                        else
+                            GameTooltip:AddLine("|cff4fd1ffClick to Pin This Tour Stop|r", 0.31, 0.82, 1.0)
+                        end
                         GameTooltip:Show()
                     end)
                     b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
@@ -2163,7 +2169,12 @@ local function RefreshWorldMap()
                 if d.sub and d.sub ~= "" then
                     GameTooltip:AddLine(d.sub, 0.80, 0.88, 0.96)
                 end
-                GameTooltip:AddLine("|cff4fd1ffClick to Route GPS Here|r", 0.31, 0.82, 1.0)
+                if ns.IsGamepadActive() then
+                    local pad = ns.GetPadIcons(18)
+                    GameTooltip:AddLine(pad.A .. " |cff4fd1ffRoute GPS Here|r", 0.31, 0.82, 1.0)
+                else
+                    GameTooltip:AddLine("|cff4fd1ffClick to Route GPS Here|r", 0.31, 0.82, 1.0)
+                end
                 GameTooltip:Show()
                 if d.isRare and d.npcId and d.npcId > 0 and ns.PreviewCard and ns.PreviewCard.ShowForSpawn then
                     ns.PreviewCard.ShowForSpawn(GameTooltip, {
@@ -2477,6 +2488,22 @@ local function InitWorldMapOverlay()
                 return
             end
         end
+        for i = 1, #wmExtraPools.tourBadges do
+            local b = wmExtraPools.tourBadges[i]
+            if b and b:IsShown() and b:IsMouseOver() then
+                ClearMapPadOverride()
+                gamepadHoverBtn = nil
+                return
+            end
+        end
+        for i = 1, #wmExtraPools.pois do
+            local b = wmExtraPools.pois[i]
+            if b and b:IsShown() and b:IsMouseOver() then
+                ClearMapPadOverride()
+                gamepadHoverBtn = nil
+                return
+            end
+        end
 
         local okP, gx, gy = pcall(WorldMapFrame.GetNormalizedGamepadCursorPosition, WorldMapFrame)
         if not okP or type(gx) ~= "number" or type(gy) ~= "number" or ns.IsSecret(gx) or ns.IsSecret(gy) then
@@ -2527,8 +2554,36 @@ local function InitWorldMapOverlay()
             end
         end
 
-        -- 2) If no main quest pin directly under crosshair, check GPS Transit / Escort / Guide dots!
+        -- 2) If no main quest pin directly under crosshair, check Tour Stops, Optional POI pins & GPS Transit dots!
         if not bestBtn and not nativeMapTooltipActive then
+            for i = 1, #wmExtraPools.tourBadges do
+                local btn = wmExtraPools.tourBadges[i]
+                local d = btn and btn:IsShown() and btn._data
+                if d and type(d.x) == "number" and type(d.y) == "number" then
+                    local dx = (gx - d.x) * w * scale
+                    local dy = (gy - d.y) * h * scale
+                    local dist = math.sqrt(dx * dx + dy * dy)
+                    local hitR = math.max(15, (btn:GetWidth() or 18) * 0.95) + ((btn == gamepadHoverBtn) and 3 or 0)
+                    if dist <= hitR and dist < bestScore then
+                        bestScore = dist
+                        bestBtn = btn
+                    end
+                end
+            end
+            for i = 1, #wmExtraPools.pois do
+                local btn = wmExtraPools.pois[i]
+                local d = btn and btn:IsShown() and btn._data
+                if d and type(d.x) == "number" and type(d.y) == "number" then
+                    local dx = (gx - d.x) * w * scale
+                    local dy = (gy - d.y) * h * scale
+                    local dist = math.sqrt(dx * dx + dy * dy)
+                    local hitR = math.max(14, (btn:GetWidth() or 14) * 1.05) + ((btn == gamepadHoverBtn) and 3 or 0)
+                    if dist <= hitR and dist < bestScore then
+                        bestScore = dist
+                        bestBtn = btn
+                    end
+                end
+            end
             for i = 1, #wmGpsDotPool do
                 local btn = wmGpsDotPool[i]
                 local d = btn and btn:IsShown() and btn._data
