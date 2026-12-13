@@ -257,7 +257,10 @@ local labelUsed = 0
 local worldMapBtn = nil
 local coordFrame = nil
 local hookedWorldMap = false
-local l3Latched = false
+local padOwner = nil
+local padOwnerSecureReady = false
+local padBindingActive = false
+local pendingPadClear = false
 local lastMapId = nil
 local lastAlpha = nil
 local lastCanvasW = 0
@@ -695,6 +698,85 @@ function MapTerrain.ApplySettings()
 end
 
 --------------------------------------------------------------------------------
+-- Zero-Taint Secure L3 Override Binding (Prevents Auto-Run while World Map Open!)
+--------------------------------------------------------------------------------
+local function EnsureTerrainPadOwner()
+    if padOwnerSecureReady then return padOwner end
+    if ns.InCombat() then return padOwner end
+    if not padOwner then
+        local okSec, secFrame = pcall(CreateFrame, "Frame", "QuestPadTerrainPadOwner", UIParent, "SecureHandlerStateTemplate")
+        if okSec and secFrame then
+            padOwner = secFrame
+        else
+            padOwner = CreateFrame("Frame", "QuestPadTerrainPadOwner", UIParent)
+            return padOwner
+        end
+    end
+    if type(padOwner.Execute) == "function" then
+        local okAttr = pcall(padOwner.SetAttribute, padOwner, "_onstate-combat", [[
+            if newstate == "combat" then
+                self:ClearBindings()
+            end
+        ]])
+        local okDrv = (type(RegisterStateDriver) == "function")
+            and pcall(RegisterStateDriver, padOwner, "combat", "[combat] combat; peace") or false
+        if okAttr and okDrv then
+            padOwnerSecureReady = true
+        end
+    end
+    return padOwner
+end
+
+local function ClearTerrainPadBinding()
+    if not padBindingActive then return end
+    if ns.InCombat() then
+        padBindingActive = false
+        pendingPadClear = true
+        return
+    end
+    padBindingActive = false
+    pendingPadClear = false
+    local owner = EnsureTerrainPadOwner()
+    if not owner then return end
+    if type(owner.Execute) == "function" then
+        pcall(owner.Execute, owner, "self:ClearBindings()")
+    elseif type(ClearOverrideBindings) == "function" then
+        pcall(ClearOverrideBindings, owner)
+    end
+end
+
+local function SyncTerrainPadBinding()
+    local shouldBind = (WorldMapFrame and WorldMapFrame:IsShown())
+        and ns.IsGamepadActive()
+        and (not ns.InCombat())
+        and not (_G.QuestPadDungeonMapFrame and _G.QuestPadDungeonMapFrame:IsShown()
+            and not (ns.db and ns.db.map and ns.db.map.dungeonMapCompact))
+        and not (_G.QuestPadHubFrame and _G.QuestPadHubFrame:IsShown())
+        and not (GameMenuFrame and GameMenuFrame:IsShown())
+
+    if not shouldBind then
+        ClearTerrainPadBinding()
+        return
+    end
+    if padBindingActive then return end
+
+    local owner = EnsureTerrainPadOwner()
+    if not owner then return end
+    padBindingActive = true
+    pendingPadClear = false
+    if type(owner.Execute) == "function" then
+        pcall(owner.Execute, owner, [[
+            self:ClearBindings()
+            self:SetBindingClick(true, "PADLSTICK", "QuestPadWorldMapTerrainBtn", "LeftButton")
+            self:SetBindingClick(true, "PADLSHOULDER-PADLSTICK", "QuestPadWorldMapTerrainBtn", "RightButton")
+        ]])
+    elseif type(SetOverrideBindingClick) == "function" then
+        pcall(SetOverrideBindingClick, owner, true, "PADLSTICK", "QuestPadWorldMapTerrainBtn", "LeftButton")
+        pcall(SetOverrideBindingClick, owner, true, "PADLSHOULDER-PADLSTICK", "QuestPadWorldMapTerrainBtn", "RightButton")
+    end
+end
+
+--------------------------------------------------------------------------------
 -- World Map Toggle Pill + Live Player/Cursor Coordinates Bar
 --------------------------------------------------------------------------------
 local function EnsureWorldMapControls()
@@ -716,7 +798,8 @@ local function EnsureWorldMapControls()
         btn._lbl = lbl
 
         btn:SetScript("OnClick", function(_, mouseBtn)
-            if mouseBtn == "RightButton" then
+            local l1Held = ns.IsGamepadActive() and ns.IsControllerButtonDown and ns.IsControllerButtonDown("PADLSHOULDER")
+            if mouseBtn == "RightButton" or l1Held then
                 MapTerrain.CycleAlpha()
             else
                 MapTerrain.Toggle()
@@ -744,35 +827,13 @@ local function EnsureWorldMapControls()
             if GameTooltip then GameTooltip:Hide() end
         end)
 
-        -- Throttled 20Hz L3 gamepad toggle while World Map is open (zero taint, combat-safe)
-        local l3Acc = 0
+        -- Lightweight modal sync (~10Hz while World Map is shown) so Hub/DungeonMap/Esc cleanly releases L3
+        local syncAcc = 0
         btn:SetScript("OnUpdate", function(_, elapsed)
-            l3Acc = l3Acc + (elapsed or 0)
-            if l3Acc < 0.05 then return end
-            l3Acc = 0
-            if ns.InCombat() or not ns.IsGamepadActive() or not ns.IsControllerButtonDown then
-                l3Latched = false
-                return
-            end
-            if (_G.QuestPadDungeonMapFrame and _G.QuestPadDungeonMapFrame:IsShown()
-                and not (ns.db and ns.db.map and ns.db.map.dungeonMapCompact))
-                or (_G.QuestPadHubFrame and _G.QuestPadHubFrame:IsShown()) then
-                l3Latched = ns.IsControllerButtonDown("PADLSTICK")
-                return
-            end
-            local down = ns.IsControllerButtonDown("PADLSTICK")
-            if down then
-                if not l3Latched then
-                    l3Latched = true
-                    if ns.IsControllerButtonDown("PADLSHOULDER") then
-                        MapTerrain.CycleAlpha()
-                    else
-                        MapTerrain.Toggle()
-                    end
-                end
-            else
-                l3Latched = false
-            end
+            syncAcc = syncAcc + (elapsed or 0)
+            if syncAcc < 0.10 then return end
+            syncAcc = 0
+            SyncTerrainPadBinding()
         end)
 
         worldMapBtn = btn
@@ -832,6 +893,7 @@ local function HookWorldMap()
 
     WorldMapFrame:HookScript("OnShow", function()
         EnsureWorldMapControls()
+        SyncTerrainPadBinding()
         if coordFrame then
             if IsCoordsEnabled() then coordFrame:Show() else coordFrame:Hide() end
         end
@@ -840,6 +902,10 @@ local function HookWorldMap()
         else
             MapTerrain.Refresh(true)
         end
+    end)
+
+    WorldMapFrame:HookScript("OnHide", function()
+        ClearTerrainPadBinding()
     end)
 
     if type(WorldMapFrame.OnMapChanged) == "function" then
@@ -854,8 +920,30 @@ local function HookWorldMap()
 end
 
 function MapTerrain.Initialize()
+    EnsureTerrainPadOwner()
     HookWorldMap()
-    ns.RegisterCallback("GAMEPAD_STATE_CHANGED", UpdateButtonVisual)
+    ns.RegisterCallback("GAMEPAD_STATE_CHANGED", function()
+        UpdateButtonVisual()
+        SyncTerrainPadBinding()
+    end)
+    ns.RegisterCallback("PLAYER_REGEN_DISABLED", function()
+        if padBindingActive then
+            padBindingActive = false
+            pendingPadClear = true
+        end
+    end)
+    ns.RegisterCallback("PLAYER_REGEN_ENABLED", function()
+        EnsureTerrainPadOwner()
+        if pendingPadClear then
+            pendingPadClear = false
+            if padOwner and type(padOwner.Execute) == "function" then
+                pcall(padOwner.Execute, padOwner, "self:ClearBindings()")
+            elseif padOwner and type(ClearOverrideBindings) == "function" then
+                pcall(ClearOverrideBindings, padOwner)
+            end
+        end
+        SyncTerrainPadBinding()
+    end)
 end
 
 ns.RegisterCallback("PLAYER_LOGIN", function()
