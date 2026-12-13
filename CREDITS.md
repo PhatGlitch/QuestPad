@@ -29,7 +29,7 @@ This document lists every third-party project, data source, inspiration, and opt
 - **License:** MIT License (code & generated lookup tables; underlying map art is Blizzard Entertainment's)
 - **Used in QuestPad:**
   - `MapReveal.lua` — WoW: Forever (1.60.1) `UiMapArtID` native client `FileDataID` overlay index derived from `Data/Forever/Reveal.lua`.
-  - `MapTerrain.lua` — WoW: Forever (1.60.1) outdoor minimap terrain tile `FileDataID` index derived from `Data/Forever/Minimap.lua`.
+  - `MapTerrain.lua` — WoW: Forever (1.60.1) outdoor minimap terrain tile `FileDataID` index and sub-zone label centers derived from `Data/Forever/Minimap.lua` and `Data/Forever/Explore.lua`.
   - `DungeonData.lua` — WoW: Forever (1.60.1) native client 4×3 dungeon floor tile `FileDataID`s and journal boss `(floor, x, y)` coordinates derived from `Data/Forever/DungeonMaps.lua` and `Data/Forever/DungeonBosses.lua`.
 
 ```text
