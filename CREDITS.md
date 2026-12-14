@@ -14,7 +14,8 @@ This document lists every third-party project, data source, inspiration, and opt
 - **Pinned Upstream Commit:** `387c31a8cf524d0dc924f21691169460cd368643`
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 - **Used in QuestPad:**
-  - `NavRoadData.lua` — compiled Azeroth road waypoint graph derived from `Data/RoadCells.lua` (ADT road texture coverage) and `tools/RoadTrails.lua` (capital city walking trails).
+  - `NavRoadData.lua` — compiled Azeroth road waypoint graph derived from `Data/RoadCells.lua` (ADT road texture coverage), `tools/RoadTrails.lua` (capital city walking trails), and `Nav/Nav0`–`Nav/Nav1` (cliff-edge cleanup & zone-pass connectivity).
+  - `NavTerrainEK.lua`, `NavTerrainKal.lua`, & `NavTerrain.lua` — lazy-loaded 8-yard (`67×67` per ADT tile) directed 3D walkability & cliff/slope navmesh grid derived from `Nav/Nav0` (Eastern Kingdoms), `Nav/Nav1` (Kalimdor), and `Nav/Nav2991` (Zephras Isle), baked from WoW: Forever 1.60.1 via TrinityCore (GPL-2.0) Recast/Detour.
   - `NavTransitData.lua` — flight master nodes, directed flight durations, boat & zeppelin dock coordinates and schedules, portals/tram coordinates, and zone level ranges derived from `Data/Taxi.lua`, `Data/Routes.lua`, `Data/Portals.lua`, and `Data/Zones.lua`.
 
 ### Polestar (`fitzforge/polestar`)

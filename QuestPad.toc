@@ -20,6 +20,9 @@ QuestData.lua
 QuickFind.lua
 NavTransitData.lua
 NavRoadData.lua
+NavTerrainEK.lua
+NavTerrainKal.lua
+NavTerrain.lua
 QuestNavGuides.lua
 NavRouter.lua
 QuestTour.lua

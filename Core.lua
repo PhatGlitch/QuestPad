@@ -1688,10 +1688,17 @@ SlashCmdList["QUESTPAD"] = function(msg)
         local mapTxt = pos and string.format("%s (#%d, %.1f, %.1f)", pos.mapName or "?", pos.uiMapId or 0, (pos.x or 0) * 100, (pos.y or 0) * 100) or "Instance/Unknown"
         ns.Print(string.format("v%s | DB: %s | Pad: %s (%s) | Map: |cffffffff%s|r",
             ns.version, dbSrc, padOn and "|cff00ff96ON|r" or "|cff8899aaOFF|r", padStyle, mapTxt))
+        local navSt = (ns.NavTerrain and ns.NavTerrain.GetStats) and ns.NavTerrain.GetStats() or nil
         ns.Print(string.format("Terrain: %s (%d%%) | GPS: |cff4fd1ff%s|r | Tour: %s | Taint: %s",
             tOn and "|cff00ff96ON|r" or "|cffff5555OFF|r", tPct, gpsMode,
             tourSt and string.format("|cff00ff96%d/%d|r", tourSt.index or 1, tourSt.total or 1) or "|cff8899aaOFF|r",
             ns._lastTaintReport or "|cff00ff96Clean|r"))
+        if navSt then
+            ns.Print(string.format("3D Navmesh: %s | Cached Tiles: |cff4fd1ff%d|r (decodes=%d) | LineChecks: %d | Hill Detours: %d/%d",
+                navSt.available and "|cff00ff96ACTIVE|r" or "|cffff5555OFF|r",
+                navSt.cachedTiles or 0, navSt.totalDecodes or 0,
+                navSt.lineChecks or 0, navSt.astarHits or 0, navSt.astarCalls or 0))
+        end
     elseif cmd == "reset" then
         ns.ResetPositions()
     else

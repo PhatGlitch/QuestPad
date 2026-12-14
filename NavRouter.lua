@@ -16,8 +16,8 @@ local BUCKET_SIZE       = 250.0
 local WALK_SPEED_FOOT   = 7.0
 local WALK_SPEED_M60    = 11.2
 local WALK_SPEED_M100   = 14.0
-local DIRECT_CUT_FAST   = 260.0   -- Fastest mode can cut straight off-road within 260 yd
-local DIRECT_CUT_SAFE   = 95.0    -- Safest mode prefers paved roads until within 95 yd
+local DIRECT_CUT_FAST   = 180.0   -- Fastest mode can cut straight off-road within 180 yd (only if 3D navmesh confirms clear!)
+local DIRECT_CUT_SAFE   = 75.0    -- Safest mode prefers paved roads until within 75 yd (only if 3D navmesh confirms clear!)
 local ROUTE_RECALC_SEC  = 1.0
 local OFF_PATH_RECALC   = 32.0
 
@@ -29,6 +29,7 @@ local nodeKind = {}      -- [idx] = "ROAD" | "TAXI" | "DOCK" | "PORTAL"
 local nodeRef = {}       -- [idx] = taxiId / dockId / portalIdx
 local nodeMinLv = {}     -- [idx] = min recommended zone level
 local nodeFaction = {}   -- [idx] = "Alliance" | "Horde" | nil (city/town guard ownership)
+local roadCompSize = {}  -- [idx] = connected-component size on the road graph (prevents dead-end stub traps!)
 local adjTo = {}         -- [idx] = { toIdx, ... }
 local adjDist = {}       -- [idx] = { yardsOrSec, ... }
 local adjKind = {}       -- [idx] = { "ROAD"|"CONN"|"FLIGHT"|"BOAT"|"ZEPPELIN"|"TRAM"|"PORTAL", ... }
@@ -941,7 +942,7 @@ local function CrossesTerrainBarrier(contId, x1, y1, x2, y2)
     return false
 end
 
-local function FindNearestRoadNodes(contId, wx, wy, maxRadius, maxCount, ignoreBarriers)
+local function FindNearestRoadNodes(contId, wx, wy, maxRadius, maxCount, ignoreBarriers, minCompSize)
     local buckets = spatialBuckets[contId]
     if not buckets then return {} end
     local bx0 = math.floor(wx / BUCKET_SIZE)
@@ -949,6 +950,7 @@ local function FindNearestRoadNodes(contId, wx, wy, maxRadius, maxCount, ignoreB
     local step = math.ceil((maxRadius or 600) / BUCKET_SIZE)
     local maxR2 = (maxRadius or 600) * (maxRadius or 600)
     local found = {}
+    local fallback = {}
 
     for ox = -step, step do
         for oy = -step, step do
@@ -961,11 +963,21 @@ local function FindNearestRoadNodes(contId, wx, wy, maxRadius, maxCount, ignoreB
                     local dy = wy - ny
                     local d2 = dx * dx + dy * dy
                     if d2 <= maxR2 and (ignoreBarriers or not CrossesTerrainBarrier(contId, wx, wy, nx, ny)) then
-                        found[#found + 1] = { id = id, dist = math.sqrt(d2) }
+                        local entry = { id = id, dist = math.sqrt(d2) }
+                        if not minCompSize or (roadCompSize[id] or 0) >= minCompSize then
+                            found[#found + 1] = entry
+                        else
+                            fallback[#fallback + 1] = entry
+                        end
                     end
                 end
             end
         end
+    end
+
+    -- Fall back to smaller island/plateau components (e.g. Feathermoon, Rut'theran) only if no main road exists nearby
+    if #found == 0 and #fallback > 0 then
+        found = fallback
     end
 
     table.sort(found, function(a, b) return a.dist < b.dist end)
@@ -1055,9 +1067,9 @@ local function EnsureGraphBuilt()
     end
 
     -- Compute connected-component sizes on the loaded road graph so transit nodes
-    -- never get trapped on isolated 1-4 node town/pier stubs (while respecting island
-    -- & plateau components like Feathermoon [16] and Rut'theran [10]).
-    local roadCompSize = {}
+    -- and road-snapping never get trapped on isolated 1-25 node stubs (while respecting
+    -- island & plateau components like Feathermoon [16] and Rut'theran [10]).
+    roadCompSize = {}
     local compVisited = {}
     local bfsQ = {}
     for startId = 1, totalNodes do
@@ -1264,6 +1276,106 @@ local function FilterCitySnapNodes(nearList)
     return out
 end
 
+-- Terrain-aware road snapping: verifies each candidate road node against the real 8-yd 3D navmesh
+-- so off-road start/goal points NEVER snap straight over an unclimbable hill, cliff, or canyon wall!
+-- Respects slope direction: player -> road for start (isGoal=false), road -> goal for goal (isGoal=true).
+local function FindWalkableRoadSnaps(contId, wx, wy, isGoal, inCity)
+    if inCity then
+        local near = FindNearestRoadNodes(contId, wx, wy, 1600, 4, false, 30)
+        return FilterCitySnapNodes(near)
+    end
+
+    local NT = ns.NavTerrain
+    if not (NT and NT.IsAvailable and NT.IsAvailable(contId)) then
+        return FindNearestRoadNodes(contId, wx, wy, 1600, 4, false, 30)
+    end
+
+    local raw = FindNearestRoadNodes(contId, wx, wy, 1600, 60, false, 30)
+    if #raw == 0 then
+        return {}
+    end
+
+    -- Fast path: if already on or right beside a road (<= 65 yd) with clear 3D walkable line-of-sight!
+    local c1 = raw[1]
+    if c1 and c1.dist <= 65.0 then
+        local ax, ay = isGoal and nodeX[c1.id] or wx, isGoal and nodeY[c1.id] or wy
+        local bx, by = isGoal and wx or nodeX[c1.id], isGoal and wy or nodeY[c1.id]
+        if NT.IsWalkableLine(contId, ax, ay, bx, by) then
+            local fast = { { id = c1.id, dist = c1.dist, directClear = true } }
+            for i = 2, math.min(#raw, 4) do
+                local ci = raw[i]
+                if ci.dist <= c1.dist + 55.0 then
+                    local fax, fay = isGoal and nodeX[ci.id] or wx, isGoal and nodeY[ci.id] or wy
+                    local fbx, fby = isGoal and wx or nodeX[ci.id], isGoal and wy or nodeY[ci.id]
+                    if NT.IsWalkableLine(contId, fax, fay, fbx, fby) then
+                        fast[#fast + 1] = { id = ci.id, dist = ci.dist, directClear = true }
+                        if #fast >= 2 then break end
+                    end
+                end
+            end
+            return fast
+        end
+    end
+
+    -- Select up to 10 spatially diverse road candidates so we test roads on BOTH sides of any hill/ridge!
+    local diverse = { raw[1] }
+    for i = 2, #raw do
+        local cand = raw[i]
+        local cx, cy = nodeX[cand.id], nodeY[cand.id]
+        local tooClose = false
+        for j = 1, #diverse do
+            local prev = diverse[j]
+            local dx = cx - nodeX[prev.id]
+            local dy = cy - nodeY[prev.id]
+            local minSep = (j <= 1) and 45.0 or 85.0
+            if (dx * dx + dy * dy) < (minSep * minSep) then
+                tooClose = true
+                break
+            end
+        end
+        if not tooClose then
+            diverse[#diverse + 1] = cand
+            if #diverse >= 10 then break end
+        end
+    end
+
+    local verified = {}
+    local astarBudget = 0
+    for i = 1, #diverse do
+        local cand = diverse[i]
+        local nx, ny = nodeX[cand.id], nodeY[cand.id]
+        local ax, ay = isGoal and nx or wx, isGoal and ny or wy
+        local bx, by = isGoal and wx or nx, isGoal and wy or ny
+        if NT.IsWalkableLine(contId, ax, ay, bx, by) then
+            verified[#verified + 1] = { id = cand.id, dist = cand.dist, directClear = true }
+        elseif astarBudget < 6 then
+            astarBudget = astarBudget + 1
+            local pts, pathYd = NT.FindLocalPath(contId, ax, ay, bx, by, {
+                maxExpansions = 1800,
+                padCells = 38,
+                swimPenalty = 3.0,
+            })
+            if pts and pathYd then
+                verified[#verified + 1] = { id = cand.id, dist = pathYd, terrainPts = pts }
+            end
+        end
+    end
+
+    if #verified == 0 then
+        -- Graceful fallback (e.g. target deep inside an underground cave): return closest 4 main road nodes
+        local fb = {}
+        for i = 1, math.min(4, #raw) do fb[i] = raw[i] end
+        return fb
+    end
+
+    table.sort(verified, function(a, b) return a.dist < b.dist end)
+    local out = {}
+    for i = 1, math.min(4, #verified) do
+        out[i] = verified[i]
+    end
+    return out
+end
+
 local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     if not EnsureGraphBuilt() then return nil end
 
@@ -1273,60 +1385,70 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     local knownSet, knownCount = GetKnownTaxiSet()
     local isSafe = (mode == "SAFE")
     local T = ns.NavTransit
+    local NT = ns.NavTerrain
+    local hasTerrain = (startMap == goalMap) and NT and NT.IsAvailable and NT.IsAvailable(startMap) or false
     local startInCity = IsInsideCapitalCity(startMap, startX, startY)
     local goalInCity = IsInsideCapitalCity(goalMap, goalX, goalY)
     local inCity = startInCity or goalInCity
 
-    -- Quick direct-walk check if same continent & very close (tight 22yd cutoff inside capital cities so we never cut through walls!)
+    -- Quick direct-walk check if same continent & close AND verified clear on the 3D navmesh (never climbs cliffs!)
     if startMap == goalMap then
         local directDist = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
         local directCut = inCity and 22 or (isSafe and DIRECT_CUT_SAFE or DIRECT_CUT_FAST)
         if directDist <= directCut and not CrossesTerrainBarrier(startMap, startX, startY, goalX, goalY) then
-            return {
-                mode = mode,
-                legs = {
-                    {
-                        kind = "WALK",
-                        map = startMap,
-                        points = { { x = startX, y = startY }, { x = goalX, y = goalY } },
-                        yards = directDist,
-                        sec = directDist / walkSpeed,
+            local clearLine = inCity or (not hasTerrain) or NT.IsWalkableLine(startMap, startX, startY, goalX, goalY)
+            if clearLine then
+                return {
+                    mode = mode,
+                    legs = {
+                        {
+                            kind = "WALK",
+                            map = startMap,
+                            points = { { x = startX, y = startY }, { x = goalX, y = goalY } },
+                            yards = directDist,
+                            sec = directDist / walkSpeed,
+                        },
                     },
-                },
-                totalSec = directDist / walkSpeed,
-                goalMap = goalMap,
-                goalX = goalX,
-                goalY = goalY,
-            }
+                    totalSec = directDist / walkSpeed,
+                    goalMap = goalMap,
+                    goalX = goalX,
+                    goalY = goalY,
+                }
+            end
         end
     end
 
-    local startNear = FindNearestRoadNodes(startMap, startX, startY, 1600, 4)
-    local goalNear = FindNearestRoadNodes(goalMap, goalX, goalY, 1600, 4)
+    local startNear = FindWalkableRoadSnaps(startMap, startX, startY, false, startInCity)
+    local goalNear  = FindWalkableRoadSnaps(goalMap, goalX, goalY, true, goalInCity)
     if #startNear == 0 then
         startNear = FindNearestTransitNodes(startMap, startX, startY, 6000, 4)
     end
     if #goalNear == 0 then
         goalNear = FindNearestTransitNodes(goalMap, goalX, goalY, 6000, 4)
     end
-    if startInCity then startNear = FilterCitySnapNodes(startNear) end
-    if goalInCity then goalNear = FilterCitySnapNodes(goalNear) end
     if #startNear == 0 or #goalNear == 0 then
-        -- Fallback: straight line if same continent
+        -- Fallback on roadless islands (e.g. Zephras Isle!): route around hills using 3D navmesh!
         if startMap == goalMap then
-            local directDist = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
+            local pts, yards = nil, nil
+            if hasTerrain then
+                pts, yards = NT.FindLocalPath(startMap, startX, startY, goalX, goalY, { maxExpansions = 5000, padCells = 64 })
+            end
+            if not pts then
+                yards = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
+                pts = { { x = startX, y = startY }, { x = goalX, y = goalY } }
+            end
             return {
                 mode = mode,
                 legs = {
                     {
                         kind = "WALK",
                         map = startMap,
-                        points = { { x = startX, y = startY }, { x = goalX, y = goalY } },
-                        yards = directDist,
-                        sec = directDist / walkSpeed,
+                        points = pts,
+                        yards = yards,
+                        sec = yards / walkSpeed,
                     },
                 },
-                totalSec = directDist / walkSpeed,
+                totalSec = yards / walkSpeed,
                 goalMap = goalMap,
                 goalX = goalX,
                 goalY = goalY,
@@ -1335,11 +1457,23 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         return nil
     end
 
+    -- Cache terrain-verified off-road polylines for ENTER / EXIT so we never run duplicate A* calls!
+    local startTerrainPts = {}
+    local startDirectClear = {}
+    for i = 1, #startNear do
+        if startNear[i].terrainPts then startTerrainPts[startNear[i].id] = startNear[i].terrainPts end
+        if startNear[i].directClear then startDirectClear[startNear[i].id] = true end
+    end
+
     -- Virtual goal node ID = 0
     local goalReach = {}
-    local offRoadMult = isSafe and 1.65 or 1.10
+    local goalTerrainPts = {}
+    local goalDirectClear = {}
+    local offRoadMult = isSafe and 2.20 or 1.15
     for i = 1, #goalNear do
         goalReach[goalNear[i].id] = goalNear[i].dist
+        if goalNear[i].terrainPts then goalTerrainPts[goalNear[i].id] = goalNear[i].terrainPts end
+        if goalNear[i].directClear then goalDirectClear[goalNear[i].id] = true end
     end
 
     local gScore = {}
@@ -1391,12 +1525,14 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         return topN
     end
 
-    -- Admissible heuristic (fastest theoretical speed ~32 yd/s flight)
+    -- Admissible heuristic: use walk-speed bound when no flights are unlocked (3-4x faster on foot!)
+    local onlyKnown = not (ns.db and ns.db.gps and ns.db.gps.onlyKnownFlights == false)
+    local hDiv = (onlyKnown and knownCount == 0 and startMap == goalMap) and math.max(12.0, walkSpeed * 1.40) or 36.0
     local function Heuristic(nd)
         if nodeMap[nd] ~= goalMap then return 45.0 end
         local dx = goalX - nodeX[nd]
         local dy = goalY - nodeY[nd]
-        return math.sqrt(dx * dx + dy * dy) / 36.0
+        return math.sqrt(dx * dx + dy * dy) / hDiv
     end
 
     -- Seed start road nodes (primary route always stays universal / party-safe; personal teleports & Hearthstone
@@ -1411,22 +1547,41 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         HeapPush(nd, enterSec + Heuristic(nd))
     end
 
-    -- Also allow direct off-road walk if same continent, short distance, AND does NOT cross any impassable mountain/cliff barrier!
+    -- Direct / local terrain off-road walk (competes cleanly against paved roads using REAL 3D hill-detour distance!)
+    local directTerrainPts = nil
     if startMap == goalMap and not inCity then
         local directDist = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
-        local maxDirect = isSafe and 240 or 420
+        local maxDirect = isSafe and 360 or 540
         if directDist <= maxDirect and not CrossesTerrainBarrier(startMap, startX, startY, goalX, goalY) then
-            local directPen = isSafe and 2.85 or 1.45
-            local dCost = (directDist / walkSpeed) * directPen
-            gScore[0] = dCost
-            cameFrom[0] = -1
-            cameEdgeKind[0] = "DIRECT"
-            cameEdgeSec[0] = directDist / walkSpeed
-            HeapPush(0, dCost)
+            local directPen = isSafe and 2.40 or 1.35
+            if not hasTerrain or NT.IsWalkableLine(startMap, startX, startY, goalX, goalY) then
+                local dCost = (directDist / walkSpeed) * directPen
+                gScore[0] = dCost
+                cameFrom[0] = -1
+                cameEdgeKind[0] = "DIRECT"
+                cameEdgeSec[0] = directDist / walkSpeed
+                HeapPush(0, dCost)
+            else
+                -- Straight line hits an unclimbable hill/cliff/river: compute the real walkable curve around it!
+                local localPts, localYd = NT.FindLocalPath(startMap, startX, startY, goalX, goalY, {
+                    maxExpansions = 3600,
+                    padCells = 48,
+                    swimPenalty = 3.0,
+                })
+                if localPts and localYd then
+                    directTerrainPts = localPts
+                    local dCost = (localYd / walkSpeed) * directPen
+                    gScore[0] = dCost
+                    cameFrom[0] = -1
+                    cameEdgeKind[0] = "DIRECT"
+                    cameEdgeSec[0] = localYd / walkSpeed
+                    HeapPush(0, dCost)
+                end
+            end
         end
     end
 
-    local maxExpansions = inCity and 14000 or 9500
+    local maxExpansions = inCity and 16000 or 18000
     local expansions = 0
     local goalFound = false
 
@@ -1530,19 +1685,26 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
 
     if not goalFound then
         if startMap == goalMap then
-            local directDist = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
+            local pts, yards = nil, nil
+            if hasTerrain then
+                pts, yards = NT.FindLocalPath(startMap, startX, startY, goalX, goalY, { maxExpansions = 5000, padCells = 64 })
+            end
+            if not pts then
+                yards = math.sqrt((goalX - startX) ^ 2 + (goalY - startY) ^ 2)
+                pts = { { x = startX, y = startY }, { x = goalX, y = goalY } }
+            end
             return {
                 mode = mode,
                 legs = {
                     {
                         kind = "WALK",
                         map = startMap,
-                        points = { { x = startX, y = startY }, { x = goalX, y = goalY } },
-                        yards = directDist,
-                        sec = directDist / walkSpeed,
+                        points = pts,
+                        yards = yards,
+                        sec = yards / walkSpeed,
                     },
                 },
-                totalSec = directDist / walkSpeed,
+                totalSec = yards / walkSpeed,
                 goalMap = goalMap,
                 goalX = goalX,
                 goalY = goalY,
@@ -1572,14 +1734,11 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     local totalSec = 0
 
     -- Smooth polygonal road bends into organic curves via Chaikin corner-cutting (pins exact start & end).
-    -- Inside capital cities, keep street corners tight (1 gentle pass only on longer segments) so curves never clip building corners!
-    local function SmoothWalkPolyline(rawPts)
+    -- Guards against pulling outdoor vertices onto impassable cliffs/water, and keeps city street corners tight!
+    local function SmoothWalkPolyline(rawPts, legMap)
         if not rawPts or #rawPts <= 2 then return rawPts end
         local pts = rawPts
-        -- High-density wall-safe Chaikin curve subdivision:
-        -- More intermediate points so circular cities (Ironforge, Undercity, Stormwind) & winding roads
-        -- draw as fluid curves instead of jagged polygons, while clamping city corner pull <= 3.2 yd so
-        -- curves never clip into walls, canals, or lava!
+        local checkTerrain = (not inCity) and legMap ~= nil and NT and NT.IsAvailable and NT.IsAvailable(legMap)
         local passes = (#pts <= 45) and 3 or ((#pts <= 140) and 2 or 1)
         local minStep2 = inCity and 4.84 or 16.0 -- 2.2 yd in cities, 4.0 yd open world
         for _ = 1, passes do
@@ -1593,14 +1752,30 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                 local dist2 = dx * dx + dy * dy
                 if dist2 > 4.0 then
                     local len = math.sqrt(dist2)
-                    local cut = inCity and math.min(0.24, 3.2 / len) or 0.25
+                    -- Clamp corner pull so steep hill switchbacks & city corners never clip into cliffs or walls
+                    local maxPull = inCity and 3.2 or 10.0
+                    local cut = math.min(inCity and 0.24 or 0.25, maxPull / len)
                     if k == 1 then
-                        out[#out + 1] = { x = a.x + dx * (1.0 - cut), y = a.y + dy * (1.0 - cut) }
+                        local p2x, p2y = a.x + dx * (1.0 - cut), a.y + dy * (1.0 - cut)
+                        if (not checkTerrain) or NT.IsWalkablePoint(legMap, p2x, p2y) then
+                            out[#out + 1] = { x = p2x, y = p2y }
+                        end
                     elseif k == n - 1 then
-                        out[#out + 1] = { x = a.x + dx * cut, y = a.y + dy * cut }
+                        local p1x, p1y = a.x + dx * cut, a.y + dy * cut
+                        if (not checkTerrain) or NT.IsWalkablePoint(legMap, p1x, p1y) then
+                            out[#out + 1] = { x = p1x, y = p1y }
+                        else
+                            out[#out + 1] = a
+                        end
                     else
-                        out[#out + 1] = { x = a.x + dx * cut, y = a.y + dy * cut }
-                        out[#out + 1] = { x = a.x + dx * (1.0 - cut), y = a.y + dy * (1.0 - cut) }
+                        local p1x, p1y = a.x + dx * cut, a.y + dy * cut
+                        local p2x, p2y = a.x + dx * (1.0 - cut), a.y + dy * (1.0 - cut)
+                        if (not checkTerrain) or (NT.IsWalkablePoint(legMap, p1x, p1y) and NT.IsWalkablePoint(legMap, p2x, p2y)) then
+                            out[#out + 1] = { x = p1x, y = p1y }
+                            out[#out + 1] = { x = p2x, y = p2y }
+                        else
+                            out[#out + 1] = a
+                        end
                     end
                 elseif k > 1 then
                     out[#out + 1] = a
@@ -1627,7 +1802,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
 
     local function FlushWalk()
         if curWalk and #curWalk.points >= 2 then
-            curWalk.points = SmoothWalkPolyline(curWalk.points)
+            curWalk.points = SmoothWalkPolyline(curWalk.points, curWalk.map)
             legs[#legs + 1] = curWalk
         end
         curWalk = nil
@@ -1649,6 +1824,19 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         curWalk.sec = curWalk.sec + (sec or 0)
     end
 
+    -- Helper: splice a precomputed or live 3D navmesh off-road curve around hills/cliffs
+    local function PushTerrainChain(mp, chainPts, fallbackX, fallbackY, sec)
+        if chainPts and #chainPts >= 2 then
+            local n = #chainPts
+            local perStep = (sec or 0) / math.max(1, n - 1)
+            for k = 2, n do
+                PushWalkPoint(mp, chainPts[k].x, chainPts[k].y, perStep)
+            end
+        else
+            PushWalkPoint(mp, fallbackX, fallbackY, sec)
+        end
+    end
+
     PushWalkPoint(startMap, startX, startY, 0)
 
     for i = #rev, 1, -1 do
@@ -1659,11 +1847,26 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         totalSec = totalSec + (step.sec or 0)
 
         if ek == "DIRECT" then
-            PushWalkPoint(goalMap, goalX, goalY, step.sec)
-        elseif ek == "ENTER" or ek == "ROAD" or ek == "CONN" then
+            PushTerrainChain(goalMap, directTerrainPts, goalX, goalY, step.sec)
+        elseif ek == "ENTER" then
+            local tPts = startTerrainPts[nd]
+            if not tPts and not startInCity and not startDirectClear[nd]
+                and NT and NT.IsAvailable and NT.IsAvailable(nodeMap[nd])
+                and not NT.IsWalkableLine(nodeMap[nd], startX, startY, nodeX[nd], nodeY[nd]) then
+                tPts = NT.FindLocalPath(nodeMap[nd], startX, startY, nodeX[nd], nodeY[nd], { maxExpansions = 2200, padCells = 40 })
+            end
+            PushTerrainChain(nodeMap[nd], tPts, nodeX[nd], nodeY[nd], step.sec)
+        elseif ek == "ROAD" or ek == "CONN" then
             PushWalkPoint(nodeMap[nd], nodeX[nd], nodeY[nd], step.sec)
         elseif ek == "EXIT" then
-            PushWalkPoint(goalMap, goalX, goalY, step.sec)
+            local prevNode = rev[i + 1] and rev[i + 1].node or nil
+            local tPts = prevNode and goalTerrainPts[prevNode] or nil
+            if not tPts and prevNode and prevNode > 0 and not goalInCity and not goalDirectClear[prevNode]
+                and NT and NT.IsAvailable and NT.IsAvailable(goalMap)
+                and not NT.IsWalkableLine(goalMap, nodeX[prevNode], nodeY[prevNode], goalX, goalY) then
+                tPts = NT.FindLocalPath(goalMap, nodeX[prevNode], nodeY[prevNode], goalX, goalY, { maxExpansions = 2200, padCells = 40 })
+            end
+            PushTerrainChain(goalMap, tPts, goalX, goalY, step.sec)
         elseif ek == "FLIGHT" then
             FlushWalk()
             local fromTn = T.taxiNodes[meta.fromTaxi]
