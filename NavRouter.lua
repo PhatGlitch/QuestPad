@@ -1376,9 +1376,11 @@ local function FindWalkableRoadSnaps(contId, wx, wy, isGoal, inCity)
     return out
 end
 
-local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
+local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode, opts)
     if not EnsureGraphBuilt() then return nil end
 
+    local noPaidTransit = opts and opts.noPaidTransit or false
+    local noFallback = opts and opts.noFallback or false
     local walkSpeed = EstimateWalkSpeed()
     local playerFac = GetPlayerFaction()
     local playerLv = GetPlayerLevelSafe()
@@ -1418,8 +1420,8 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         end
     end
 
-    local startNear = FindWalkableRoadSnaps(startMap, startX, startY, false, startInCity)
-    local goalNear  = FindWalkableRoadSnaps(goalMap, goalX, goalY, true, goalInCity)
+    local startNear = (opts and opts.startNear) or FindWalkableRoadSnaps(startMap, startX, startY, false, startInCity)
+    local goalNear  = (opts and opts.goalNear)  or FindWalkableRoadSnaps(goalMap, goalX, goalY, true, goalInCity)
     if #startNear == 0 then
         startNear = FindNearestTransitNodes(startMap, startX, startY, 6000, 4)
     end
@@ -1427,6 +1429,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         goalNear = FindNearestTransitNodes(goalMap, goalX, goalY, 6000, 4)
     end
     if #startNear == 0 or #goalNear == 0 then
+        if noFallback then return nil end
         -- Fallback on roadless islands (e.g. Zephras Isle!): route around hills using 3D navmesh!
         if startMap == goalMap then
             local pts, yards = nil, nil
@@ -1525,9 +1528,10 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         return topN
     end
 
-    -- Admissible heuristic: use walk-speed bound when no flights are unlocked (3-4x faster on foot!)
+    -- Admissible heuristic: use walk-speed bound when walking-only or no flights unlocked (3-4x faster on foot!)
     local onlyKnown = not (ns.db and ns.db.gps and ns.db.gps.onlyKnownFlights == false)
-    local hDiv = (onlyKnown and knownCount == 0 and startMap == goalMap) and math.max(12.0, walkSpeed * 1.40) or 36.0
+    local hDiv = ((noPaidTransit or (onlyKnown and knownCount == 0)) and startMap == goalMap)
+        and math.max(12.0, walkSpeed * 1.40) or 36.0
     local function Heuristic(nd)
         if nodeMap[nd] ~= goalMap then return 45.0 end
         local dx = goalX - nodeX[nd]
@@ -1627,7 +1631,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
 
                     if ek == "ROAD" or ek == "CONN" then
                         realSec = val / walkSpeed
-                        local mult = (ek == "ROAD") and (isSafe and 0.85 or 1.0) or (isSafe and 1.15 or 1.05)
+                        local mult = (ek == "ROAD") and (isSafe and 0.90 or 1.0) or (isSafe and 1.15 or 1.05)
 
                         -- Safety / Common-Sense modifiers (avoid hostile capitals & enemy-guarded towns!)
                         local vFac = nodeFaction[v]
@@ -1642,28 +1646,33 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
                         end
                         edgeCost = realSec * mult
                     elseif ek == "FLIGHT" then
-                        local fromInfo = T.taxiNodes[meta.fromTaxi]
-                        local toInfo = T.taxiNodes[meta.toTaxi]
-                        if not IsTaxiNodeUsable(meta.fromTaxi, fromInfo, playerFac, knownSet)
-                            or not IsTaxiNodeUsable(meta.toTaxi, toInfo, playerFac, knownSet) then
+                        if noPaidTransit then
                             allowed = false
                         else
-                            realSec = (val or 60) + 12
-                            edgeCost = realSec * (isSafe and 0.80 or 1.0)
+                            local fromInfo = T.taxiNodes[meta.fromTaxi]
+                            local toInfo = T.taxiNodes[meta.toTaxi]
+                            if not IsTaxiNodeUsable(meta.fromTaxi, fromInfo, playerFac, knownSet)
+                                or not IsTaxiNodeUsable(meta.toTaxi, toInfo, playerFac, knownSet) then
+                                allowed = false
+                            else
+                                -- Realistic flight time + talk/takeoff/landing overhead; NEVER artificially discounted below walking!
+                                realSec = (val or 60) + 15
+                                edgeCost = realSec
+                            end
                         end
                     elseif ek == "BOAT" or ek == "ZEPPELIN" then
-                        if meta and meta.faction and (not playerFac or meta.faction ~= playerFac) then
+                        if noPaidTransit or (meta and meta.faction and (not playerFac or meta.faction ~= playerFac)) then
                             allowed = false
                         else
                             realSec = val or 120
-                            edgeCost = realSec * (isSafe and 0.82 or 1.0)
+                            edgeCost = realSec
                         end
                     elseif ek == "TRAM" or ek == "PORTAL" then
                         if meta and meta.faction and (not playerFac or meta.faction ~= playerFac) then
                             allowed = false
                         else
                             realSec = val or 15
-                            edgeCost = realSec * (isSafe and 0.78 or 1.0)
+                            edgeCost = realSec
                         end
                     end
 
@@ -1684,6 +1693,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
     end
 
     if not goalFound then
+        if noFallback then return nil end
         if startMap == goalMap then
             local pts, yards = nil, nil
             if hasTerrain then
@@ -1947,7 +1957,7 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         end
     end
 
-    return {
+    local result = {
         mode = mode,
         legs = cleanLegs,
         totalSec = totalSec,
@@ -1955,6 +1965,37 @@ local function RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode)
         goalX = goalX,
         goalY = goalY,
     }
+
+    -- Head-to-head guarantee: on same-continent routes, ONLY recommend Flight Points, Boats,
+    -- or Zeppelins when walking would actually take longer than taking transit!
+    if (not noPaidTransit) and startMap == goalMap then
+        local usesPaidTransit = false
+        for i = 1, #cleanLegs do
+            local k = cleanLegs[i].kind
+            if k == "FLIGHT" or k == "BOAT" or k == "ZEPPELIN" then
+                usesPaidTransit = true
+                break
+            end
+        end
+        if usesPaidTransit then
+            local walkRoute = RunAStar(startMap, startX, startY, goalMap, goalX, goalY, mode, {
+                noPaidTransit = true,
+                noFallback = true,
+                startNear = startNear,
+                goalNear = goalNear,
+            })
+            if walkRoute and walkRoute.totalSec then
+                -- If walking is faster (or within 5s of flying/boating), walk instead!
+                if walkRoute.totalSec <= (totalSec + 5.0) then
+                    return walkRoute
+                end
+                -- Keep exact walk-only ETA so Compass Route Comparison shows real time saved!
+                result.exactWalkSec = walkRoute.totalSec
+            end
+        end
+    end
+
+    return result
 end
 
 --------------------------------------------------------------------------------
@@ -2980,8 +3021,8 @@ function NavRouter.GetActiveRoute(playerPos, target)
                     end
                 end
                 local estCopper = hasFlight and math.max(50, math.floor(flightSec * 1.4 + 0.5) * 5) or 0
-                local walkOnlySec = nil
-                if pCont == gCont and px and py and gx and gy then
+                local walkOnlySec = cachedRoute.exactWalkSec
+                if not walkOnlySec and pCont == gCont and px and py and gx and gy then
                     local straightYd = math.sqrt((gx - px) ^ 2 + (gy - py) ^ 2)
                     local walkSpd = EstimateWalkSpeed()
                     -- Typical road detour factor ~1.22x straight line
