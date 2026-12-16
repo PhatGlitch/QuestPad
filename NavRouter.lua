@@ -44,6 +44,11 @@ local cachedKey = nil
 local cachedAt = 0
 local routeRevision = 0
 local mapBoundsCache = {}
+local perfStats = { routes = 0, lastMs = 0, maxMs = 0 }
+
+function NavRouter.GetPerfStats()
+    return perfStats
+end
 
 --------------------------------------------------------------------------------
 -- Safe Helpers & World Coordinate Conversions
@@ -2938,6 +2943,7 @@ function NavRouter.GetActiveRoute(playerPos, target)
     end
 
     if needRecalc then
+        local t0 = (type(debugprofilestop) == "function") and debugprofilestop() or nil
         -- Gentle one-time tip on long trips if this continent's Flight Masters haven't been synced yet
         local onlyKnown = not (ns.db and ns.db.gps and ns.db.gps.onlyKnownFlights == false)
         if onlyKnown and ns.charDb and not (ns.charDb.taxiSyncedContinents and ns.charDb.taxiSyncedContinents[pCont])
@@ -3047,6 +3053,12 @@ function NavRouter.GetActiveRoute(playerPos, target)
                 end
             end
         end
+        if t0 and type(debugprofilestop) == "function" then
+            local dtMs = debugprofilestop() - t0
+            perfStats.routes = perfStats.routes + 1
+            perfStats.lastMs = dtMs
+            if dtMs > perfStats.maxMs then perfStats.maxMs = dtMs end
+        end
     end
 
     -- Apply live curated guide callout on the Compass GPS strip when approaching the trick/parkour step (<= 220 yd)!
@@ -3092,6 +3104,11 @@ function NavRouter.GetCachedRoute()
     return cachedRoute
 end
 
+-- Reusable scratch buffers for GetMinimapPolyline (eliminates per-tick table allocations!)
+local mmPolyPts = {}
+local mmAnchorA = {}
+local mmAnchorB = {}
+
 -- Returns ordered remaining walking points { {wx, wy}, ... } on the player's current continent
 -- (starting at player's live world position) for drawing the glowing Minimap GPS line!
 function NavRouter.GetMinimapPolyline(playerPos)
@@ -3103,7 +3120,8 @@ function NavRouter.GetMinimapPolyline(playerPos)
     local leg = cachedRoute.legs[activeIdx]
     if not leg then return nil end
 
-    local pts = {}
+    for i = #mmPolyPts, 1, -1 do mmPolyPts[i] = nil end
+    local pts = mmPolyPts
     local playerIndoors = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
     local destLocKind = cachedRoute.destLocKind
     if leg.kind == "WALK" and leg.map == pCont and leg.points and #leg.points >= 2 then
@@ -3151,9 +3169,13 @@ function NavRouter.GetMinimapPolyline(playerPos)
         -- ribbon stays rock-steady under the player arrow; when off-road, connect cleanly to (projX, projY).
         local anchorX, anchorY = projX, projY
         if bestD2 > 100.0 then
-            pts[#pts + 1] = { x = px, y = py, locKind = pLocKind, locBlend = pLocBlend, danger = pDanger }
+            mmAnchorA.x, mmAnchorA.y = px, py
+            mmAnchorA.locKind, mmAnchorA.locBlend, mmAnchorA.danger = pLocKind, pLocBlend, pDanger
+            pts[#pts + 1] = mmAnchorA
         end
-        pts[#pts + 1] = { x = anchorX, y = anchorY, locKind = pLocKind, locBlend = pLocBlend, danger = pDanger }
+        mmAnchorB.x, mmAnchorB.y = anchorX, anchorY
+        mmAnchorB.locKind, mmAnchorB.locBlend, mmAnchorB.danger = pLocKind, pLocBlend, pDanger
+        pts[#pts + 1] = mmAnchorB
 
         local startPt = bestSeg + 1
         for i = startPt, nPts do
@@ -3182,11 +3204,15 @@ function NavRouter.GetMinimapPolyline(playerPos)
     elseif (leg.fromMap or leg.map) == pCont then
         local onTaxi = (leg.kind == "FLIGHT") and (type(UnitOnTaxi) == "function") and ns.SafeBool(UnitOnTaxi("player"), false) or false
         if onTaxi and leg.toX and leg.toY then
-            pts[1] = { x = px, y = py }
-            pts[2] = { x = leg.toX, y = leg.toY }
+            mmAnchorA.x, mmAnchorA.y, mmAnchorA.locKind, mmAnchorA.locBlend, mmAnchorA.danger = px, py, nil, 0, 0
+            mmAnchorB.x, mmAnchorB.y, mmAnchorB.locKind, mmAnchorB.locBlend, mmAnchorB.danger = leg.toX, leg.toY, nil, 0, 0
+            pts[1] = mmAnchorA
+            pts[2] = mmAnchorB
         elseif leg.fromX and leg.fromY then
-            pts[1] = { x = px, y = py }
-            pts[2] = { x = leg.fromX, y = leg.fromY }
+            mmAnchorA.x, mmAnchorA.y, mmAnchorA.locKind, mmAnchorA.locBlend, mmAnchorA.danger = px, py, nil, 0, 0
+            mmAnchorB.x, mmAnchorB.y, mmAnchorB.locKind, mmAnchorB.locBlend, mmAnchorB.danger = leg.fromX, leg.fromY, nil, 0, 0
+            pts[1] = mmAnchorA
+            pts[2] = mmAnchorB
         end
     end
 

@@ -24,6 +24,12 @@ local cachedRoute = nil
 local lastTargetQuestId = nil
 local TWO_PI = math.pi * 2
 
+-- Idle/change tracking: avoids polling GetCompassTarget/ComputeVector/SetRotation when standing still!
+local forceNextCheck = true
+local lastCheckX, lastCheckY, lastCheckMap, lastCheckIndoors, lastCheckRouteRev = nil, nil, nil, nil, -1
+local lastArrowX, lastArrowY, lastArrowFacing = nil, nil, nil
+local arrowSettled = false
+
 local function NotifyCompassTargetChanged(target)
     local qid = (target and not target.isParty and target.questId) or nil
     if qid ~= lastTargetQuestId then
@@ -226,25 +232,56 @@ local function OnCompassUpdate(self, elapsed)
         return
     end
 
-    -- Refresh target & distance ~4x/sec; rotate arrow every frame for silky smoothness
-    if targetCheckElapsed >= 0.22 or not cachedTarget then
+    -- Refresh target & distance ~4.5x/sec ONLY when player moved, zone/indoors/route changed, or event dirtied it!
+    if forceNextCheck or targetCheckElapsed >= 0.22 or not cachedTarget then
         targetCheckElapsed = 0
-        cachedTarget = ns.QuestData.GetCompassTarget(playerPos)
-        NotifyCompassTargetChanged(cachedTarget)
-        UpdateCompassDisplay(cachedTarget, playerPos)
+        local curIndoors = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
+        local curRouteRev = (ns.NavRouter and ns.NavRouter.GetRouteRevision) and ns.NavRouter.GetRouteRevision() or -1
+        local px, py = playerPos.worldX, playerPos.worldY
+        local moved = forceNextCheck
+            or (not cachedTarget)
+            or (lastCheckMap ~= playerPos.uiMapId)
+            or (lastCheckIndoors ~= curIndoors)
+            or (lastCheckRouteRev ~= curRouteRev)
+            or (not lastCheckX) or (not px) or (not py)
+            or ((px - lastCheckX) * (px - lastCheckX) + (py - lastCheckY) * (py - lastCheckY)) >= 2.25
+        if moved then
+            forceNextCheck = false
+            arrowSettled = false
+            lastCheckX, lastCheckY = px, py
+            lastCheckMap, lastCheckIndoors, lastCheckRouteRev = playerPos.uiMapId, curIndoors, curRouteRev
+            cachedTarget = ns.QuestData.GetCompassTarget(playerPos)
+            NotifyCompassTargetChanged(cachedTarget)
+            UpdateCompassDisplay(cachedTarget, playerPos)
+        end
     end
 
     if not cachedTarget then
         return
     end
 
-    -- Recompute live bearing smoothly every frame while moving (GPS road/transit steering when active!)
+    -- Smooth arrow rotation: fast-skips ComputeVector & SetRotation when stationary & arrow already settled!
+    if type(GetPlayerFacing) ~= "function" then
+        return
+    end
+    local okF, facing = pcall(GetPlayerFacing)
+    if not okF or type(facing) ~= "number" or ns.IsSecret(facing) then
+        return
+    end
+    local px, py = playerPos.worldX, playerPos.worldY
+    if arrowSettled and hasAngle
+        and lastArrowFacing and math.abs(facing - lastArrowFacing) < 0.002
+        and lastArrowX and px and py
+        and math.abs(px - lastArrowX) < 0.25 and math.abs(py - lastArrowY) < 0.25 then
+        return
+    end
+
     local bearing, sameCont = nil, false
     if cachedRoute and cachedRoute.steerMap ~= nil and cachedRoute.steerX and cachedRoute.steerY
         and playerPos and playerPos.continentId == cachedRoute.steerMap
-        and playerPos.worldX and playerPos.worldY then
-        local dNorth = cachedRoute.steerX - playerPos.worldX
-        local dWest = cachedRoute.steerY - playerPos.worldY
+        and px and py then
+        local dNorth = cachedRoute.steerX - px
+        local dWest = cachedRoute.steerY - py
         if (dNorth * dNorth + dWest * dWest) > 9 then
             bearing = math.atan2(dWest, dNorth)
             sameCont = true
@@ -253,20 +290,25 @@ local function OnCompassUpdate(self, elapsed)
     if not sameCont then
         _, bearing, sameCont = ns.QuestData.ComputeVector(playerPos, cachedTarget.uiMapId, cachedTarget.x, cachedTarget.y)
     end
-    if sameCont and type(bearing) == "number" and type(GetPlayerFacing) == "function" then
-        local okF, facing = pcall(GetPlayerFacing)
-        if okF and type(facing) == "number" and not ns.IsSecret(facing) then
-            local rel = NormalizeAngle(bearing - facing)
-            if not hasAngle then
+    if sameCont and type(bearing) == "number" then
+        local rel = NormalizeAngle(bearing - facing)
+        if not hasAngle then
+            currentAngle = rel
+            hasAngle = true
+            arrowSettled = true
+        else
+            local diff = NormalizeAngle(rel - currentAngle)
+            if math.abs(diff) < 0.002 then
                 currentAngle = rel
-                hasAngle = true
+                arrowSettled = true
             else
-                local diff = NormalizeAngle(rel - currentAngle)
                 local factor = math.min(1.0, (elapsed or 0.016) * 14.0)
                 currentAngle = NormalizeAngle(currentAngle + diff * factor)
+                arrowSettled = false
             end
-            arrowTex:SetRotation(currentAngle)
         end
+        lastArrowX, lastArrowY, lastArrowFacing = px, py, facing
+        arrowTex:SetRotation(currentAngle)
     end
 end
 
@@ -282,9 +324,9 @@ driverFrame:SetScript("OnUpdate", function(_, elapsed)
     if frame:IsShown() then
         OnCompassUpdate(frame, elapsed)
     else
-        -- Poll gently every 0.8s while hidden (e.g. inside dungeon or no active quest)
+        -- Poll very gently (0.5 Hz) while hidden; zone/quest events wake Compass immediately via ForceRefresh()
         driverElapsed = driverElapsed + (elapsed or 0)
-        if driverElapsed >= 0.8 then
+        if driverElapsed >= 2.0 then
             driverElapsed = 0
             local playerPos = ns.QuestData and ns.QuestData.GetPlayerPosition() or nil
             if playerPos and not (ns.db.compass.hideInInstances and ns.QuestData.IsInInstanceMap()) then
@@ -292,6 +334,9 @@ driverFrame:SetScript("OnUpdate", function(_, elapsed)
                 if target then
                     cachedTarget = target
                     hasAngle = false
+                    arrowSettled = false
+                    forceNextCheck = false
+                    lastCheckX, lastCheckY, lastCheckMap = playerPos.worldX, playerPos.worldY, playerPos.uiMapId
                     NotifyCompassTargetChanged(target)
                     UpdateCompassDisplay(target, playerPos)
                 end
@@ -574,6 +619,8 @@ end
 function Compass.ForceRefresh()
     targetCheckElapsed = 10
     driverElapsed = 10
+    forceNextCheck = true
+    arrowSettled = false
     if not frame or not (ns.db and ns.db.compass and ns.db.compass.enabled) then return end
     local playerPos = ns.QuestData and ns.QuestData.GetPlayerPosition() or nil
     if not playerPos or (ns.db.compass.hideInInstances and ns.QuestData.IsInInstanceMap()) then
@@ -581,9 +628,20 @@ function Compass.ForceRefresh()
         frame:Hide()
         return
     end
+    forceNextCheck = false
+    lastCheckX, lastCheckY, lastCheckMap = playerPos.worldX, playerPos.worldY, playerPos.uiMapId
+    lastCheckRouteRev = (ns.NavRouter and ns.NavRouter.GetRouteRevision) and ns.NavRouter.GetRouteRevision() or -1
     cachedTarget = ns.QuestData.GetCompassTarget(playerPos)
     UpdateCompassDisplay(cachedTarget, playerPos)
 end
+
+ns.RegisterCallback("ZONE_CHANGED_NEW_AREA", function()
+    Compass.ForceRefresh()
+end)
+
+ns.RegisterCallback("PLAYER_ENTERING_WORLD", function()
+    Compass.ForceRefresh()
+end)
 
 ns.RegisterCallback("PLAYER_LOGIN", function()
     CreateCompassFrame()

@@ -936,23 +936,48 @@ function QuestData.IsInInstanceMap()
     return false
 end
 
+-- Per-frame/tick player position cache (40 Hz) + permanent uiMapId->name cache.
+-- Avoids allocating ~480 tables & Vector2D objects/sec when Compass, Minimap, and MapTerrain poll together.
+local mapNameCache = {}
+local playerPosSnap = {}
+local playerPosCacheAt = -1
+local playerPosCacheValid = false
+local posCacheStats = { hits = 0, misses = 0 }
+
+function QuestData.GetPositionCacheStats()
+    return posCacheStats.hits, posCacheStats.misses
+end
+
 function QuestData.GetPlayerPosition()
+    local now = (type(GetTime) == "function") and GetTime() or 0
+    if playerPosCacheAt >= 0 and (now - playerPosCacheAt) < 0.025 then
+        posCacheStats.hits = posCacheStats.hits + 1
+        return playerPosCacheValid and playerPosSnap or nil
+    end
+    posCacheStats.misses = posCacheStats.misses + 1
+    playerPosCacheAt = now
+
     if not (C_Map and type(C_Map.GetBestMapForUnit) == "function" and type(C_Map.GetPlayerMapPosition) == "function") then
+        playerPosCacheValid = false
         return nil
     end
     local okMap, uiMapId = pcall(C_Map.GetBestMapForUnit, "player")
     if not okMap or not uiMapId or ns.IsSecret(uiMapId) or uiMapId <= 0 then
+        playerPosCacheValid = false
         return nil
     end
     local okPos, pos = pcall(C_Map.GetPlayerMapPosition, uiMapId, "player")
     if not okPos or not pos or ns.IsSecret(pos) then
+        playerPosCacheValid = false
         return nil
     end
     local px, py = pos:GetXY()
     if type(px) ~= "number" or type(py) ~= "number" or ns.IsSecret(px) or ns.IsSecret(py) then
+        playerPosCacheValid = false
         return nil
     end
     if px == 0 and py == 0 then
+        playerPosCacheValid = false
         return nil
     end
 
@@ -969,23 +994,27 @@ function QuestData.GetPlayerPosition()
         end
     end
 
-    local mapName = ""
-    if type(C_Map.GetMapInfo) == "function" then
-        local okI, info = pcall(C_Map.GetMapInfo, uiMapId)
-        if okI and info and not ns.IsSecret(info.name) then
-            mapName = ns.SafeString(info.name, "")
+    local mapName = mapNameCache[uiMapId]
+    if mapName == nil then
+        mapName = ""
+        if type(C_Map.GetMapInfo) == "function" then
+            local okI, info = pcall(C_Map.GetMapInfo, uiMapId)
+            if okI and info and not ns.IsSecret(info.name) then
+                mapName = ns.SafeString(info.name, "")
+            end
         end
+        mapNameCache[uiMapId] = mapName
     end
 
-    return {
-        uiMapId = uiMapId,
-        x = px,
-        y = py,
-        continentId = continentId,
-        worldX = worldX,
-        worldY = worldY,
-        mapName = mapName,
-    }
+    playerPosSnap.uiMapId = uiMapId
+    playerPosSnap.x = px
+    playerPosSnap.y = py
+    playerPosSnap.continentId = continentId
+    playerPosSnap.worldX = worldX
+    playerPosSnap.worldY = worldY
+    playerPosSnap.mapName = mapName
+    playerPosCacheValid = true
+    return playerPosSnap
 end
 
 -- Computes yard distance & CCW bearing from North (matches GetPlayerFacing())

@@ -158,6 +158,8 @@ end
 --------------------------------------------------------------------------------
 -- 1) Floating Tooltip Companion 3D Card (Tracker, Party Quests, World Map, Hub)
 --------------------------------------------------------------------------------
+-- Forward-declare file-local layout helpers so they NEVER leak into _G
+local SafeFrameRect, RectsOverlap, GetOpenBlizzMenuFrame, DockCardToTooltip
 local SafeFrameRect, RectsOverlap, GetOpenBlizzMenuFrame, DockCardToTooltip
 
 local function EnsureTooltipCard()
@@ -219,6 +221,8 @@ local function EnsureTooltipCard()
     f:Hide()
     tooltipCard = f
 
+    -- Forward-declared local helpers (assigned below; kept strictly file-local to avoid _G pollution)
+    -- See definitions immediately after EnsureTooltipCard()
     -- Live WorldMap overlap guard (zero idle CPU — only runs while PreviewCard AND WorldMapFrame are shown!)
     local guardElapsed = 0
     f:SetScript("OnUpdate", function(self, elapsed)

@@ -1727,14 +1727,22 @@ local function CreatePartyFrame()
         if pqFocused then f._setFocus(false) end
     end)
 
+    local padPollElapsed = 0
     f:SetScript("OnUpdate", function(_, elapsed)
-        tickerElapsed = tickerElapsed + (elapsed or 0)
+        local dt = elapsed or 0
+        tickerElapsed = tickerElapsed + dt
         if tickerElapsed >= 2.5 then
             tickerElapsed = 0
             ScanNearbyUnitsForPartyQuests()
             ProbeZonePartyQuests(false)
             PartyQuests.Refresh()
         end
+
+        -- Throttle SmartNavigation auto-scroll + physical chord check to 16 Hz (gamepad-only — zero M&K overhead!)
+        if not ns.IsGamepadActive() then return end
+        padPollElapsed = padPollElapsed + dt
+        if padPollElapsed < 0.06 then return end
+        padPollElapsed = 0
 
         -- Auto-scroll if Blizzard's native SmartNavigation cursor lands on a Party Quests row!
         if not pqFocused and SmartNavigation and type(SmartNavigation.GetCurrentButton) == "function" and scrollFrame then
@@ -1759,7 +1767,7 @@ local function CreatePartyFrame()
         end
 
         -- Zero-setup physical chord fallback: L1 + R1 + Cross/A (PAD1) focuses Party Quests (skipped if QPAD_PARTY is mapped on ShortcutsBar!)
-        if not ns.InCombat() and ns.IsGamepadActive() and ns.IsControllerButtonDown
+        if not ns.InCombat() and ns.IsControllerButtonDown
             and not (ns.QuestItemHelper and ns.QuestItemHelper.IsPartyMacroOnShortcutsBar and ns.QuestItemHelper.IsPartyMacroOnShortcutsBar()) then
             local otherOpen = (WorldMapFrame and WorldMapFrame:IsShown())
                 or (GameMenuFrame and GameMenuFrame:IsShown())

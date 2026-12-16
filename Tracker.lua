@@ -649,30 +649,47 @@ local function CreateTrackerFrame()
         end
     end
 
+    local smartNavElapsed = 0
+    local lastTickX, lastTickY, lastTickMap = nil, nil, nil
     f:SetScript("OnUpdate", function(_, elapsed)
-        tickerElapsed = tickerElapsed + (elapsed or 0)
+        local dt = elapsed or 0
+        tickerElapsed = tickerElapsed + dt
         if tickerElapsed >= 1.2 then
             tickerElapsed = 0
-            TryRegisterNativeHudFocus()
-            Tracker.Refresh()
+            if not hudModeHooked then
+                TryRegisterNativeHudFocus()
+            end
+            -- Only rebuild distance text when the player actually moved (> 3 yd) or changed map;
+            -- quest/pin/tour changes already call Tracker.Refresh() directly via events!
+            local pp = ns.QuestData and ns.QuestData.GetPlayerPosition and ns.QuestData.GetPlayerPosition() or nil
+            local px, py, pm = pp and pp.worldX, pp and pp.worldY, pp and pp.uiMapId
+            if pm ~= lastTickMap or not lastTickX or not px or not py
+                or ((px - lastTickX) * (px - lastTickX) + (py - lastTickY) * (py - lastTickY)) >= 9.0 then
+                lastTickX, lastTickY, lastTickMap = px, py, pm
+                Tracker.Refresh()
+            end
         end
 
-        -- Auto-scroll if Blizzard's native SmartNavigation cursor (Big Center Button / SoftCursor) lands on a tracker row!
-        if not isFocused and SmartNavigation and type(SmartNavigation.GetCurrentButton) == "function" and scrollFrame then
-            local okS, curBtn = pcall(SmartNavigation.GetCurrentButton, SmartNavigation)
-            if okS and type(curBtn) == "table" and not ns.IsSecret(curBtn)
-                and not (curBtn.IsForbidden and curBtn:IsForbidden())
-                and type(curBtn.GetParent) == "function" and curBtn:GetParent() == scrollChild then
-                if curBtn:GetTop() and curBtn:GetBottom() and scrollFrame:GetTop() and scrollFrame:GetBottom() then
-                    local sfTop, sfBot = scrollFrame:GetTop(), scrollFrame:GetBottom()
-                    local rTop, rBot = curBtn:GetTop(), curBtn:GetBottom()
-                    local cur = scrollFrame:GetVerticalScroll() or 0
-                    local maxS = scrollFrame:GetVerticalScrollRange() or 0
-                    if maxS > 0 then
-                        if rTop > sfTop - 2 then
-                            scrollFrame:SetVerticalScroll(ns.Clamp(cur - (rTop - (sfTop - 4)), 0, maxS))
-                        elseif rBot < sfBot + 2 then
-                            scrollFrame:SetVerticalScroll(ns.Clamp(cur + ((sfBot + 4) - rBot), 0, maxS))
+        -- Auto-scroll if Blizzard's native SmartNavigation cursor lands on a tracker row (16 Hz, gamepad-only!)
+        if not isFocused and ns.IsGamepadActive() and SmartNavigation and type(SmartNavigation.GetCurrentButton) == "function" and scrollFrame then
+            smartNavElapsed = smartNavElapsed + dt
+            if smartNavElapsed >= 0.06 then
+                smartNavElapsed = 0
+                local okS, curBtn = pcall(SmartNavigation.GetCurrentButton, SmartNavigation)
+                if okS and type(curBtn) == "table" and not ns.IsSecret(curBtn)
+                    and not (curBtn.IsForbidden and curBtn:IsForbidden())
+                    and type(curBtn.GetParent) == "function" and curBtn:GetParent() == scrollChild then
+                    if curBtn:GetTop() and curBtn:GetBottom() and scrollFrame:GetTop() and scrollFrame:GetBottom() then
+                        local sfTop, sfBot = scrollFrame:GetTop(), scrollFrame:GetBottom()
+                        local rTop, rBot = curBtn:GetTop(), curBtn:GetBottom()
+                        local cur = scrollFrame:GetVerticalScroll() or 0
+                        local maxS = scrollFrame:GetVerticalScrollRange() or 0
+                        if maxS > 0 then
+                            if rTop > sfTop - 2 then
+                                scrollFrame:SetVerticalScroll(ns.Clamp(cur - (rTop - (sfTop - 4)), 0, maxS))
+                            elseif rBot < sfBot + 2 then
+                                scrollFrame:SetVerticalScroll(ns.Clamp(cur + ((sfBot + 4) - rBot), 0, maxS))
+                            end
                         end
                     end
                 end

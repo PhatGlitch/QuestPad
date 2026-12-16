@@ -1314,6 +1314,7 @@ local function EnsureWorldMapControls()
         cf._txt = txt
 
         local cAcc = 0
+        local lastPKey, lastCKey = nil, nil
         cf:SetScript("OnUpdate", function(self, elapsed)
             cAcc = cAcc + (elapsed or 0)
             if cAcc < 0.12 then return end
@@ -1322,20 +1323,22 @@ local function EnsureWorldMapControls()
                 self:Hide()
                 return
             end
-            local pStr = "--, --"
+            local px10, py10 = -1, -1
             if ns.QuestData and ns.QuestData.GetPlayerPosition then
                 local pp = ns.QuestData.GetPlayerPosition()
                 if pp and type(pp.x) == "number" and type(pp.y) == "number" then
-                    pStr = string.format("%.1f, %.1f", pp.x * 100, pp.y * 100)
+                    px10 = math.floor(pp.x * 1000 + 0.5)
+                    py10 = math.floor(pp.y * 1000 + 0.5)
                 end
             end
-            local cStr = "--, --"
+            local cx10, cy10 = -1, -1
             local gotC = false
             if ns.IsGamepadActive() and type(WorldMapFrame.GetNormalizedGamepadCursorPosition) == "function" then
                 local okG, gx, gy = pcall(WorldMapFrame.GetNormalizedGamepadCursorPosition, WorldMapFrame)
                 if okG and type(gx) == "number" and type(gy) == "number" and not ns.IsSecret(gx) and not ns.IsSecret(gy)
                     and gx > 0 and gx < 1 and gy > 0 and gy < 1 then
-                    cStr = string.format("%.1f, %.1f", gx * 100, gy * 100)
+                    cx10 = math.floor(gx * 1000 + 0.5)
+                    cy10 = math.floor(gy * 1000 + 0.5)
                     gotC = true
                 end
             end
@@ -1343,9 +1346,16 @@ local function EnsureWorldMapControls()
                 local ok, cx, cy = pcall(WorldMapFrame.ScrollContainer.GetNormalizedCursorPosition, WorldMapFrame.ScrollContainer)
                 if ok and type(cx) == "number" and type(cy) == "number" and not ns.IsSecret(cx) and not ns.IsSecret(cy)
                     and cx >= 0 and cx <= 1 and cy >= 0 and cy <= 1 then
-                    cStr = string.format("%.1f, %.1f", cx * 100, cy * 100)
+                    cx10 = math.floor(cx * 1000 + 0.5)
+                    cy10 = math.floor(cy * 1000 + 0.5)
                 end
             end
+            local pKey = px10 * 2048 + py10
+            local cKey = cx10 * 2048 + cy10
+            if pKey == lastPKey and cKey == lastCKey then return end
+            lastPKey, lastCKey = pKey, cKey
+            local pStr = (px10 >= 0) and string.format("%.1f, %.1f", px10 * 0.1, py10 * 0.1) or "--, --"
+            local cStr = (cx10 >= 0) and string.format("%.1f, %.1f", cx10 * 0.1, cy10 * 0.1) or "--, --"
             self._txt:SetText(string.format("|cff8899aaYou:|r |cff00ff96%s|r   |cff8899aaMap:|r |cff4fd1ff%s|r", pStr, cStr))
         end)
 

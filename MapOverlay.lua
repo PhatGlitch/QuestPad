@@ -2631,6 +2631,8 @@ local function InitWorldMapOverlay()
         end
     end
 
+    local blizzSweepLeft = 6
+    local wmLastGpsX, wmLastGpsY = nil, nil
     ov:SetScript("OnUpdate", function(_, elapsed)
         if not WorldMapFrame or not WorldMapFrame:IsShown() then
             ReleaseGamepadHover()
@@ -2641,20 +2643,35 @@ local function InitWorldMapOverlay()
         if wmDirty or curMap ~= wmLastMapId or not wmLastScale or math.abs(curScale - wmLastScale) > 0.04 then
             RefreshWorldMap()
             blizzPinSweepElapsed = 0
+            blizzSweepLeft = 6
             wmGpsElapsed = 0
+            local pp = ns.QuestData and ns.QuestData.GetPlayerPosition and ns.QuestData.GetPlayerPosition() or nil
+            wmLastGpsX, wmLastGpsY = pp and pp.worldX, pp and pp.worldY
         else
-            -- Lightweight 0.25s sweep while World Map is open so Blizzard's async QuestOffer/POI refreshes never peek out
-            blizzPinSweepElapsed = blizzPinSweepElapsed + (elapsed or 0)
-            if blizzPinSweepElapsed >= 0.25 then
-                blizzPinSweepElapsed = 0
-                ApplyBlizzardWorldMapPins()
+            -- Sweep Blizzard's async QuestOffer/POI refreshes briefly after map open/change (stops after 1.5s!)
+            if blizzSweepLeft > 0 then
+                blizzPinSweepElapsed = blizzPinSweepElapsed + (elapsed or 0)
+                if blizzPinSweepElapsed >= 0.25 then
+                    blizzPinSweepElapsed = 0
+                    blizzSweepLeft = blizzSweepLeft - 1
+                    ApplyBlizzardWorldMapPins()
+                end
             end
-            -- Lightweight live World Map GPS route refresh when route changes or player moves (~3 Hz)
+            -- Live World Map GPS route refresh ONLY when route changed OR player moved > 2.5 yd!
             wmGpsElapsed = wmGpsElapsed + (elapsed or 0)
             local curRev = (ns.NavRouter and ns.NavRouter.GetRouteRevision) and ns.NavRouter.GetRouteRevision() or -1
-            if curRev ~= wmLastRouteRev or wmGpsElapsed >= 0.35 then
+            if curRev ~= wmLastRouteRev then
                 wmGpsElapsed = 0
                 RefreshWorldMapGPS(WorldMapFrame:GetCanvas(), curMap, curScale)
+            elseif wmGpsElapsed >= 0.35 then
+                wmGpsElapsed = 0
+                local pp = ns.QuestData and ns.QuestData.GetPlayerPosition and ns.QuestData.GetPlayerPosition() or nil
+                local px, py = pp and pp.worldX, pp and pp.worldY
+                if not wmLastGpsX or not px or not py
+                    or ((px - wmLastGpsX) * (px - wmLastGpsX) + (py - wmLastGpsY) * (py - wmLastGpsY)) >= 6.25 then
+                    wmLastGpsX, wmLastGpsY = px, py
+                    RefreshWorldMapGPS(WorldMapFrame:GetCanvas(), curMap, curScale)
+                end
             end
         end
 
@@ -3025,19 +3042,107 @@ local function ProjectToMinimap(playerPos, wx, wy, scaleX, scaleY, sinF, cosF)
     return rx * scaleX, ry * scaleY
 end
 
+-- Hoisted minimap GPS polyline renderer (zero per-tick closure allocations!)
+local function DrawMMGpsPolyline(poly, styleKind, playerPos, scaleX, scaleY, sinF, cosF, clipR, baseR, baseG, baseB, baseA, bgAlpha, mgIdx)
+    local isBranch = (styleKind == "BRANCH")
+    local isEscort = (styleKind == "ESCORT")
+    local isGuide  = (styleKind == "GUIDE")
+    local thick = isBranch and 3.3 or (isEscort and 4.2 or 4.4)
+    local bgThick = isBranch and 4.8 or 6.4
+    local bA = isBranch and (bgAlpha * 0.45) or bgAlpha
+    local lA = isBranch and (baseA * 0.56) or baseA
+    for p = 1, #poly - 1 do
+        if mgIdx < 400 then
+            local p1, p2 = poly[p], poly[p + 1]
+            local x1, y1 = ProjectToMinimap(playerPos, p1.x, p1.y, scaleX, scaleY, sinF, cosF)
+            local x2, y2 = ProjectToMinimap(playerPos, p2.x, p2.y, scaleX, scaleY, sinF, cosF)
+            local cx1, cy1, cx2, cy2 = ClipSegmentToCircle(x1, y1, x2, y2, clipR)
+            if cx1 then
+                local sdx, sdy = cx2 - cx1, cy2 - cy1
+                local slen = math.sqrt(sdx * sdx + sdy * sdy)
+                if slen >= 1.2 then
+                    local ox, oy = (sdx / slen) * 0.85, (sdy / slen) * 0.85
+                    if p > 1 then
+                        cx1, cy1 = cx1 - ox, cy1 - oy
+                    end
+                    cx2, cy2 = cx2 + ox, cy2 + oy
+                    local segDanger = (not isEscort and not isGuide) and math.max(p1.danger or 0, p2.danger or 0) or 0
+                    local isHazard = (segDanger >= 1)
+                    local gr, gg, gb
+                    if isHazard then
+                        if segDanger >= 2 then
+                            gr, gg, gb = 1.00, 0.22, 0.20
+                        else
+                            gr, gg, gb = 1.00, 0.56, 0.14
+                        end
+                    elseif isEscort then
+                        gr, gg, gb = 1.00, 0.66, 0.16
+                    elseif isGuide then
+                        gr, gg, gb = 0.96, 0.42, 1.00
+                    else
+                        local segLk = p2.locKind or p1.locKind
+                        local segLb = ((p1.locBlend or 0.0) + (p2.locBlend or 0.0)) * 0.5
+                        gr, gg, gb = BlendGpsLocationColor(baseR, baseG, baseB, segLk, segLb)
+                    end
+                    mgIdx = mgIdx + 1
+                    local bg = AcquireMMGpsBgLine(mgIdx)
+                    if isHazard and segDanger >= 2 then
+                        bg:SetVertexColor(0.16, 0.02, 0.02, math.min(0.85, bA * 1.25))
+                    else
+                        bg:SetVertexColor(0.03, 0.06, 0.09, bA)
+                    end
+                    bg:SetThickness(isHazard and (bgThick * 1.10) or bgThick)
+                    bg:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
+                    bg:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
+                    bg:Show()
+
+                    local line = AcquireMMGpsLine(mgIdx)
+                    if isHazard then
+                        if not line._isHazard then
+                            line:SetTexture(TEX_NAV_HAZARD, "REPEAT", "CLAMP")
+                            line._isHazard = true
+                        end
+                        line:SetTexCoord(0, math.max(1.0, slen / 12.0), 0, 1)
+                    else
+                        if line._isHazard then
+                            line:SetTexture(TEX_NAV_LINE)
+                            line:SetTexCoord(0, 1, 0, 1)
+                            line._isHazard = false
+                        end
+                    end
+                    line:SetVertexColor(gr, gg, gb, lA)
+                    line:SetThickness(isHazard and (thick * 1.12) or thick)
+                    line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
+                    line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
+                    line:Show()
+                end
+            end
+        end
+    end
+    return mgIdx
+end
+
+local mmLastX, mmLastY, mmLastFacing, mmLastRadius = nil, nil, nil, nil
+local mmLastMapId, mmLastRouteRev, mmLastW, mmIdleTime = nil, -1, nil, 0
+local mmForceRedraw = true
+
 local function UpdateMinimap(elapsed)
-    mmElapsed = mmElapsed + (elapsed or 0)
+    local dt = elapsed or 0
+    mmElapsed = mmElapsed + dt
     if mmElapsed < 0.08 then return end
+    mmIdleTime = mmIdleTime + mmElapsed
     mmElapsed = 0
 
     local cfg = ns.db and ns.db.map
     if not mmOverlay or not Minimap or not Minimap:IsVisible() or not cfg or not cfg.enabled or not cfg.showMinimap then
+        mmForceRedraw = true
         HideAllMinimapElements()
         return
     end
 
     local playerPos = ns.QuestData and ns.QuestData.GetPlayerPosition() or nil
     if not playerPos or not playerPos.worldX or not playerPos.worldY or ns.QuestData.IsInInstanceMap() then
+        mmForceRedraw = true
         HideAllMinimapElements()
         return
     end
@@ -3056,8 +3161,6 @@ local function UpdateMinimap(elapsed)
         local isIndoor = (type(IsIndoors) == "function") and ns.SafeBool(IsIndoors(), false) or false
         radiusYds = (isIndoor and MINIMAP_RADII_INDOOR[zoom]) or MINIMAP_RADII_OUTDOOR[zoom] or 166.67
     end
-    local scaleX = halfW / radiusYds
-    local scaleY = halfH / radiusYds
 
     local rotate = false
     if C_CVar and type(C_CVar.GetCVarBool) == "function" then
@@ -3071,6 +3174,26 @@ local function UpdateMinimap(elapsed)
             facing = f
         end
     end
+
+    -- Idle fast-skip: when standing still with unchanged map/zoom/route/facing, skip full minimap redraw!
+    local curRouteRev = (ns.NavRouter and ns.NavRouter.GetRouteRevision) and ns.NavRouter.GetRouteRevision() or -1
+    if not mmForceRedraw and mmIdleTime < 0.65
+        and mmLastMapId == playerPos.uiMapId
+        and mmLastRouteRev == curRouteRev
+        and mmLastRadius == radiusYds
+        and mmLastW == halfW
+        and mmLastX and math.abs(playerPos.worldX - mmLastX) < 0.35
+        and mmLastY and math.abs(playerPos.worldY - mmLastY) < 0.35
+        and (not rotate or (mmLastFacing and math.abs(facing - mmLastFacing) < 0.012)) then
+        return
+    end
+    mmForceRedraw = false
+    mmIdleTime = 0
+    mmLastX, mmLastY, mmLastFacing, mmLastRadius = playerPos.worldX, playerPos.worldY, facing, radiusYds
+    mmLastMapId, mmLastRouteRev, mmLastW = playerPos.uiMapId, curRouteRev, halfW
+
+    local scaleX = halfW / radiusYds
+    local scaleY = halfH / radiusYds
     local sinF, cosF = math.sin(facing), math.cos(facing)
 
     local feat = BuildMapFeatures(playerPos.uiMapId)
@@ -3177,96 +3300,16 @@ local function UpdateMinimap(elapsed)
                 baseR, baseG, baseB, baseA = 0.08, 0.98, 0.68, 0.96 * lineAlpha
             end
 
-            local function DrawMMGpsPolyline(poly, styleKind)
-                local isBranch = (styleKind == "BRANCH")
-                local isEscort = (styleKind == "ESCORT")
-                local isGuide  = (styleKind == "GUIDE")
-                local thick = isBranch and 3.3 or (isEscort and 4.2 or 4.4)
-                local bgThick = isBranch and 4.8 or 6.4
-                local bA = isBranch and (bgAlpha * 0.45) or bgAlpha
-                local lA = isBranch and (baseA * 0.56) or baseA
-                for p = 1, #poly - 1 do
-                    if mgIdx < 400 then
-                        local p1, p2 = poly[p], poly[p + 1]
-                        local x1, y1 = ProjectToMinimap(playerPos, p1.x, p1.y, scaleX, scaleY, sinF, cosF)
-                        local x2, y2 = ProjectToMinimap(playerPos, p2.x, p2.y, scaleX, scaleY, sinF, cosF)
-                        local cx1, cy1, cx2, cy2 = ClipSegmentToCircle(x1, y1, x2, y2, clipR)
-                        if cx1 then
-                            -- Tiny 0.85px tangent extension closes hairline V-cracks cleanly at curved bends
-                            -- (skip sub-pixel micro-stubs and never overshoot the very first vertex past the player arrow!)
-                            local sdx, sdy = cx2 - cx1, cy2 - cy1
-                            local slen = math.sqrt(sdx * sdx + sdy * sdy)
-                            if slen >= 1.2 then
-                                local ox, oy = (sdx / slen) * 0.85, (sdy / slen) * 0.85
-                                if p > 1 then
-                                    cx1, cy1 = cx1 - ox, cy1 - oy
-                                end
-                                cx2, cy2 = cx2 + ox, cy2 + oy
-                                local segDanger = (not isEscort and not isGuide) and math.max(p1.danger or 0, p2.danger or 0) or 0
-                            local isHazard = (segDanger >= 1)
-                            local gr, gg, gb
-                            if isHazard then
-                                if segDanger >= 2 then
-                                    gr, gg, gb = 1.00, 0.22, 0.20 -- Crimson High-Level / Hostile Guard Hazard!
-                                else
-                                    gr, gg, gb = 1.00, 0.56, 0.14 -- Amber-Orange Caution Hazard!
-                                end
-                            elseif isEscort then
-                                gr, gg, gb = 1.00, 0.66, 0.16
-                            elseif isGuide then
-                                gr, gg, gb = 0.96, 0.42, 1.00
-                            else
-                                local segLk = p2.locKind or p1.locKind
-                                local segLb = ((p1.locBlend or 0.0) + (p2.locBlend or 0.0)) * 0.5
-                                gr, gg, gb = BlendGpsLocationColor(baseR, baseG, baseB, segLk, segLb)
-                            end
-                            mgIdx = mgIdx + 1
-                            local bg = AcquireMMGpsBgLine(mgIdx)
-                            if isHazard and segDanger >= 2 then
-                                bg:SetVertexColor(0.16, 0.02, 0.02, math.min(0.85, bA * 1.25))
-                            else
-                                bg:SetVertexColor(0.03, 0.06, 0.09, bA)
-                            end
-                            bg:SetThickness(isHazard and (bgThick * 1.10) or bgThick)
-                            bg:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
-                            bg:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
-                            bg:Show()
-
-                            local line = AcquireMMGpsLine(mgIdx)
-                            if isHazard then
-                                if not line._isHazard then
-                                    line:SetTexture(TEX_NAV_HAZARD, "REPEAT", "CLAMP")
-                                    line._isHazard = true
-                                end
-                                line:SetTexCoord(0, math.max(1.0, slen / 12.0), 0, 1)
-                            else
-                                if line._isHazard then
-                                    line:SetTexture(TEX_NAV_LINE)
-                                    line:SetTexCoord(0, 1, 0, 1)
-                                    line._isHazard = false
-                                end
-                            end
-                            line:SetVertexColor(gr, gg, gb, lA)
-                            line:SetThickness(isHazard and (thick * 1.12) or thick)
-                                line:SetStartPoint("CENTER", mmOverlay, cx1, cy1)
-                                line:SetEndPoint("CENTER", mmOverlay, cx2, cy2)
-                                line:Show()
-                            end
-                        end
-                    end
-                end
-            end
-
             -- Draw softer alternate spawn-area branches, escort trails, and curated quest guides cleanly!
             if branchPolys then
                 for bi = 1, #branchPolys do
                     local bp = branchPolys[bi]
                     if bp and bp.points then
-                        DrawMMGpsPolyline(bp.points, bp.kind or "BRANCH")
+                        mgIdx = DrawMMGpsPolyline(bp.points, bp.kind or "BRANCH", playerPos, scaleX, scaleY, sinF, cosF, clipR, baseR, baseG, baseB, baseA, bgAlpha, mgIdx)
                     end
                 end
             end
-            DrawMMGpsPolyline(gpsPts, "PRIMARY")
+            mgIdx = DrawMMGpsPolyline(gpsPts, "PRIMARY", playerPos, scaleX, scaleY, sinF, cosF, clipR, baseR, baseG, baseB, baseA, bgAlpha, mgIdx)
         end
     end
     for i = mgIdx + 1, #mmGpsBgLinePool do mmGpsBgLinePool[i]:Hide() end
@@ -3374,10 +3417,22 @@ end
 function MapOverlay.RefreshAll()
     wmLastRouteRev = -1
     wmDirty = true
+    mmForceRedraw = true
     if WorldMapFrame and WorldMapFrame:IsShown() then
         RefreshWorldMap()
     end
     mmElapsed = 10
+end
+
+function MapOverlay.GetPoolStats()
+    return {
+        wmPins = #wmPinPool,
+        wmGpsLines = #wmGpsLinePool,
+        mmPins = #mmPinPool,
+        mmAreas = #mmAreaPool,
+        mmSpawns = #mmSpawnPool,
+        mmGpsLines = #mmGpsLinePool,
+    }
 end
 
 function MapOverlay.ApplySettings()

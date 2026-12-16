@@ -3,7 +3,7 @@ local addonName, ns = ...
 _G.QuestPad = ns
 ns.addonName = addonName
 ns.displayName = "|cff4fd1ffQuestPad|r"
-ns.version = "1.1.2"
+ns.version = "1.1.3"
 
 -- WoW Keybinding / Gamepad Binding Labels (Bindings.xml)
 BINDING_HEADER_QUESTPAD = "QuestPad (Gamepad Companion)"
@@ -1699,9 +1699,47 @@ SlashCmdList["QUESTPAD"] = function(msg)
                 navSt.cachedTiles or 0, navSt.totalDecodes or 0,
                 navSt.lineChecks or 0, navSt.astarHits or 0, navSt.astarCalls or 0))
         end
+    elseif cmd == "perf" or cmd == "cpu" or cmd == "mem" or cmd == "bench" then
+        local memKB, cpuMs = nil, nil
+        if type(UpdateAddOnMemoryUsage) == "function" and type(GetAddOnMemoryUsage) == "function" then
+            pcall(UpdateAddOnMemoryUsage)
+            local okM, kb = pcall(GetAddOnMemoryUsage, "QuestPad")
+            if okM and type(kb) == "number" and not ns.IsSecret(kb) then memKB = kb end
+        end
+        if type(UpdateAddOnCPUUsage) == "function" and type(GetAddOnCPUUsage) == "function" then
+            pcall(UpdateAddOnCPUUsage)
+            local okC, ms = pcall(GetAddOnCPUUsage, "QuestPad")
+            if okC and type(ms) == "number" and not ns.IsSecret(ms) and ms > 0 then cpuMs = ms end
+        end
+        local memTxt = memKB and string.format("|cff00ff96%.1f KB|r (%.2f MB)", memKB, memKB / 1024) or "|cff8899aaN/A|r"
+        local cpuTxt = cpuMs and string.format("|cff4fd1ff%.1f ms|r total", cpuMs) or "|cff8899aaoff (/console scriptProfile 1)|r"
+        ns.Print(string.format("Perf | RAM: %s | CPU: %s | Taint: %s",
+            memTxt, cpuTxt, ns._lastTaintReport or "|cff00ff96Clean|r"))
+
+        if ns.QuestData and ns.QuestData.GetPositionCacheStats then
+            local hits, misses = ns.QuestData.GetPositionCacheStats()
+            local total = hits + misses
+            local pct = (total > 0) and (hits / total * 100) or 0
+            ns.Print(string.format("PosCache: |cff00ff96%.0f%%|r hit rate (%d hits / %d misses)", pct, hits, misses))
+        end
+        if ns.NavRouter and ns.NavRouter.GetPerfStats then
+            local rp = ns.NavRouter.GetPerfStats()
+            ns.Print(string.format("GPS Router: |cff4fd1ff%d|r routes | Last: %.2f ms | Peak: %.2f ms",
+                rp.routes or 0, rp.lastMs or 0, rp.maxMs or 0))
+        end
+        if ns.NavTerrain and ns.NavTerrain.GetStats then
+            local ts = ns.NavTerrain.GetStats()
+            ns.Print(string.format("3D Navmesh: %d/48 tiles cached (%d decodes, %d cache hits) | A*: %d/%d",
+                ts.cachedTiles or 0, ts.totalDecodes or 0, ts.cacheHits or 0, ts.astarHits or 0, ts.astarCalls or 0))
+        end
+        if ns.MapOverlay and ns.MapOverlay.GetPoolStats then
+            local ps = ns.MapOverlay.GetPoolStats()
+            ns.Print(string.format("Pools (reused, zero leaks): WM=%d pins/%d lines | MM=%d pins/%d areas/%d spawns/%d lines",
+                ps.wmPins or 0, ps.wmGpsLines or 0, ps.mmPins or 0, ps.mmAreas or 0, ps.mmSpawns or 0, ps.mmGpsLines or 0))
+        end
     elseif cmd == "reset" then
         ns.ResetPositions()
     else
-        ns.Print("Commands: |cff4fd1ff/qpad|r, |cff4fd1ffterrain [35-100]|r, |cff4fd1fftour|r, |cff4fd1fffind [query]|r, |cff4fd1ffrepair/inn/trainer/bank/ah/mail/rares|r, |cff4fd1ffdungeon [name]|r, |cff4fd1fffog|r, |cff4fd1ffgps [safe|fast]|r, |cff4fd1ffway <x> <y>|r, |cff4fd1ffps/xbox|r, |cff4fd1ffstatus|r, |cff4fd1ffreset|r.")
+        ns.Print("Commands: |cff4fd1ff/qpad|r, |cff4fd1ffterrain [35-100]|r, |cff4fd1fftour|r, |cff4fd1fffind [query]|r, |cff4fd1ffrepair/inn/trainer/bank/ah/mail/rares|r, |cff4fd1ffdungeon [name]|r, |cff4fd1fffog|r, |cff4fd1ffgps [safe|fast]|r, |cff4fd1ffway <x> <y>|r, |cff4fd1ffps/xbox|r, |cff4fd1ffstatus|r, |cff4fd1ffperf|r, |cff4fd1ffreset|r.")
     end
 end

@@ -37,7 +37,23 @@ local currentDungeon = nil
 local currentFloor = 1
 local currentSnap = nil
 local highlightBossIdx = nil
-local highlightTimer = 0
+local highlightToken = 0
+local RenderFloorPins
+
+local function ScheduleClearBossHighlight(duration)
+    highlightToken = highlightToken + 1
+    local tok = highlightToken
+    if C_Timer and type(C_Timer.After) == "function" then
+        C_Timer.After(duration or 3.0, function()
+            if tok == highlightToken and highlightBossIdx ~= nil then
+                highlightBossIdx = nil
+                if mainFrame and mainFrame:IsShown() and mainFrame.mapFrame then
+                    RenderFloorPins(mainFrame.mapFrame, currentSnap)
+                end
+            end
+        end)
+    end
+end
 local selectedRowIdx = 1
 local sidebarMode = "QUESTS" -- "QUESTS" or "LOOT"
 local lootBossFilterIdx = nil
@@ -166,7 +182,7 @@ local function SetDungeonAndFloor(dungeon, floorIdx, pulseBossIdx)
     if maxF < 1 then maxF = 1 end
     currentFloor = ns.Clamp(floorIdx or 1, 1, maxF)
     highlightBossIdx = pulseBossIdx
-    highlightTimer = pulseBossIdx and 3.0 or 0
+    if pulseBossIdx then ScheduleClearBossHighlight(3.0) else highlightToken = highlightToken + 1 end
     selectedRowIdx = 1
     DungeonMap.Refresh()
 end
@@ -373,7 +389,7 @@ local function AcquirePin(mapCanvas)
             if d and d.kind == "BOSS" and d.bossIdx then
                 ns.PlayClickSound(true)
                 highlightBossIdx = d.bossIdx
-                highlightTimer = 3.0
+                ScheduleClearBossHighlight(3.0)
                 if not IsCompactOverlay() then
                     sidebarMode = "LOOT"
                     lootBossFilterIdx = d.bossIdx
@@ -392,7 +408,7 @@ local function AcquirePin(mapCanvas)
     return p
 end
 
-local function RenderFloorPins(mapCanvas, snap)
+RenderFloorPins = function(mapCanvas, snap)
     HideAllPins()
     if not snap or not snap.dungeon then return end
     local d = snap.dungeon
@@ -750,7 +766,7 @@ local function ActivateSidebarItem(item)
     end
     if item.kind == "BOSS" and item.bossIdx then
         highlightBossIdx = item.bossIdx
-        highlightTimer = 3.0
+        ScheduleClearBossHighlight(3.0)
         DungeonMap.Refresh()
     end
 end
@@ -1053,17 +1069,7 @@ local function EnsureMainFrame()
     padFooter:SetTextColor(0.62, 0.75, 0.88)
     f.padFooter = padFooter
 
-    -- Pulse timer for highlighted boss pin
-    f:SetScript("OnUpdate", function(_, elapsed)
-        if highlightTimer and highlightTimer > 0 then
-            highlightTimer = highlightTimer - (elapsed or 0.016)
-            if highlightTimer <= 0 then
-                highlightTimer = 0
-                highlightBossIdx = nil
-                RenderFloorPins(f.mapFrame, currentSnap)
-            end
-        end
-    end)
+    -- Highlight clearing uses one-shot C_Timer.After (zero idle OnUpdate on DungeonMapFrame!)
 
     -- Zero-Taint Gamepad Navigation (safe deferred attachment if opened during combat!)
     ns.AttachGamepadButtonHandler(f, function(self, btn)
@@ -1233,8 +1239,13 @@ local function RebuildFloorTabs(f, snap)
             tab:SetHeight(22)
             tab.txt = tab:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             tab.txt:SetPoint("CENTER", 0, 0)
+            tab:SetScript("OnClick", function(self)
+                ns.PlayClickSound(true)
+                SetDungeonAndFloor(currentDungeon, self._floorIdx or 1)
+            end)
             floorTabs[i] = tab
         end
+        tab._floorIdx = i
         tab:SetWidth(tabW)
         tab:ClearAllPoints()
         if i == 1 then
@@ -1260,11 +1271,6 @@ local function RebuildFloorTabs(f, snap)
             tab.txt:SetTextColor(0.74, 0.82, 0.92)
         end
 
-        local idx = i
-        tab:SetScript("OnClick", function()
-            ns.PlayClickSound(true)
-            SetDungeonAndFloor(currentDungeon, idx)
-        end)
         tab:Show()
     end
 end
@@ -1839,6 +1845,17 @@ local function EnsureStandaloneChordWatcher()
             chordLatched = false
         end
     end)
+    -- Completely pause OnUpdate (0 CPU!) on Mouse & Keyboard; wake automatically on GAMEPAD_STATE_CHANGED
+    local function SyncChordWatcherActive()
+        if ns.IsGamepadActive and ns.IsGamepadActive() then
+            w:Show()
+        else
+            chordLatched = false
+            w:Hide()
+        end
+    end
+    SyncChordWatcherActive()
+    ns.RegisterCallback("GAMEPAD_STATE_CHANGED", SyncChordWatcherActive)
     chordWatcher = w
 end
 
