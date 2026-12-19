@@ -3,18 +3,22 @@ local addonName, ns = ...
 _G.QuestPad = ns
 ns.addonName = addonName
 ns.displayName = "|cff4fd1ffQuestPad|r"
-ns.version = "1.1.3"
+ns.version = "1.1.4"
 
 -- WoW Keybinding / Gamepad Binding Labels (Bindings.xml)
-BINDING_HEADER_QUESTPAD = "QuestPad (Gamepad Companion)"
-BINDING_NAME_QUESTPAD_FOCUS_TRACKER = "Focus HUD Quest Tracker (D-Pad Scroll & Pin)"
-BINDING_NAME_QUESTPAD_FOCUS_PARTY = "Focus HUD Party Quests (D-Pad Scroll & Pin)"
-BINDING_NAME_QUESTPAD_TOGGLE_HUB = "Toggle QuestPad Hub"
-BINDING_NAME_QUESTPAD_OPEN_PARTY = "Open Party Quests Tab"
-BINDING_NAME_QUESTPAD_OPEN_RADAR = "Open Nearby Radar Tab"
-BINDING_NAME_QUESTPAD_OPEN_DUNGEON = "Toggle Classic Dungeon Atlas"
-BINDING_NAME_QUESTPAD_CYCLE_PIN = "Cycle Pinned Quest (Next Closest)"
-BINDING_NAME_QUESTPAD_CLEAR_PIN = "Clear Pin (Auto-Closest Objective)"
+function ns.RefreshBindingLabels()
+    local L = ns.L
+    BINDING_HEADER_QUESTPAD = L["QuestPad (Gamepad Companion)"]
+    BINDING_NAME_QUESTPAD_FOCUS_TRACKER = L["Focus HUD Quest Tracker (D-Pad Scroll & Pin)"]
+    BINDING_NAME_QUESTPAD_FOCUS_PARTY = L["Focus HUD Party Quests (D-Pad Scroll & Pin)"]
+    BINDING_NAME_QUESTPAD_TOGGLE_HUB = L["Toggle QuestPad Hub"]
+    BINDING_NAME_QUESTPAD_OPEN_PARTY = L["Open Party Quests Tab"]
+    BINDING_NAME_QUESTPAD_OPEN_RADAR = L["Open Nearby Radar Tab"]
+    BINDING_NAME_QUESTPAD_OPEN_DUNGEON = L["Toggle Classic Dungeon Atlas"]
+    BINDING_NAME_QUESTPAD_CYCLE_PIN = L["Cycle Pinned Quest (Next Closest)"]
+    BINDING_NAME_QUESTPAD_CLEAR_PIN = L["Clear Pin (Auto-Closest Objective)"]
+end
+ns.RefreshBindingLabels()
 
 --------------------------------------------------------------------------------
 -- WoW: Forever (Interface 16001) Secret-Value & Type Safety Helpers
@@ -110,12 +114,44 @@ function ns.PlayClickSound(on)
     end
 end
 
+-- UTF-8 safe truncation: never splits multibyte CJK/Cyrillic/accented characters mid-sequence
 function ns.Truncate(str, maxChars)
     str = ns.SafeString(str, "")
-    if not maxChars or maxChars <= 3 or #str <= maxChars then
+    if not maxChars or maxChars <= 3 then
         return str
     end
-    return string.sub(str, 1, maxChars - 2) .. ".."
+    local len = #str
+    if len <= maxChars then
+        return str
+    end
+    local units = 0
+    local cutByte = 0
+    local i = 1
+    local limit = maxChars - 2
+    while i <= len do
+        local b = string.byte(str, i)
+        local charBytes = 1
+        local weight = 1
+        if b >= 240 then
+            charBytes = 4
+            weight = 1.75
+        elseif b >= 224 then
+            charBytes = 3
+            weight = 1.75
+        elseif b >= 192 then
+            charBytes = 2
+            weight = 1
+        end
+        if units + weight > maxChars then
+            return string.sub(str, 1, cutByte) .. ".."
+        end
+        units = units + weight
+        if units <= limit then
+            cutByte = math.min(len, i + charBytes - 1)
+        end
+        i = i + charBytes
+    end
+    return str
 end
 
 function ns.FormatYards(yards)
@@ -786,6 +822,7 @@ end
 -- Defaults & SavedVariables Initialization
 --------------------------------------------------------------------------------
 ns.DEFAULT_DB = {
+    locale = "AUTO",              -- "AUTO" (follows client GetLocale()) or explicit code: "enUS", "zhCN", "zhTW", "deDE", "frFR", "esES", "ruRU", "koKR", "ptBR"
     gamepad = {
         mode = "AUTO",            -- "AUTO", "ON", "OFF"
         iconStyle = "PLAYSTATION", -- "PLAYSTATION" or "XBOX"
@@ -966,6 +1003,12 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
             QuestPadCharDB = CopyDefaults(QuestPadCharDB, ns.DEFAULT_CHAR_DB)
             ns.db = QuestPadDB
             ns.charDb = QuestPadCharDB
+            if ns.ApplyLocale then
+                ns.ApplyLocale(ns.db.locale)
+            end
+            if ns.RefreshBindingLabels then
+                ns.RefreshBindingLabels()
+            end
             -- Automatic layout migration to clear Minimap + coordinates cleanly at 65% UI scale
             if prevLayout < 3 then
                 ns.db.compass.point, ns.db.compass.x, ns.db.compass.y = "TOP", 0, -18
@@ -1686,8 +1729,10 @@ SlashCmdList["QUESTPAD"] = function(msg)
         local tourSt = (ns.QuestTour and ns.QuestTour.GetState) and ns.QuestTour.GetState() or nil
         local pos = (ns.QuestData and ns.QuestData.GetPlayerPosition) and ns.QuestData.GetPlayerPosition() or nil
         local mapTxt = pos and string.format("%s (#%d, %.1f, %.1f)", pos.mapName or "?", pos.uiMapId or 0, (pos.x or 0) * 100, (pos.y or 0) * 100) or "Instance/Unknown"
-        ns.Print(string.format("v%s | DB: %s | Pad: %s (%s) | Map: |cffffffff%s|r",
-            ns.version, dbSrc, padOn and "|cff00ff96ON|r" or "|cff8899aaOFF|r", padStyle, mapTxt))
+        local locActive = ns.GetActiveLocale and ns.GetActiveLocale() or "enUS"
+        local locSetting = (ns.db and ns.db.locale) or "AUTO"
+        ns.Print(string.format("v%s | Lang: |cff4fd1ff%s|r (%s) | DB: %s | Pad: %s (%s) | Map: |cffffffff%s|r",
+            ns.version, locActive, locSetting, dbSrc, padOn and "|cff00ff96ON|r" or "|cff8899aaOFF|r", padStyle, mapTxt))
         local navSt = (ns.NavTerrain and ns.NavTerrain.GetStats) and ns.NavTerrain.GetStats() or nil
         ns.Print(string.format("Terrain: %s (%d%%) | GPS: |cff4fd1ff%s|r | Tour: %s | Taint: %s",
             tOn and "|cff00ff96ON|r" or "|cffff5555OFF|r", tPct, gpsMode,
@@ -1737,9 +1782,55 @@ SlashCmdList["QUESTPAD"] = function(msg)
             ns.Print(string.format("Pools (reused, zero leaks): WM=%d pins/%d lines | MM=%d pins/%d areas/%d spawns/%d lines",
                 ps.wmPins or 0, ps.wmGpsLines or 0, ps.mmPins or 0, ps.mmAreas or 0, ps.mmSpawns or 0, ps.mmGpsLines or 0))
         end
+    elseif cmd == "lang" or cmd == "language" or cmd == "locale" then
+        local target = string.gsub(rest or "", "^%s*(.-)%s*$", "%1")
+        if target == "" then
+            local curCode = (ns.db and ns.db.locale) or "AUTO"
+            local active = ns.GetActiveLocale and ns.GetActiveLocale() or "enUS"
+            ns.Print(string.format("Language: |cff00ff96%s|r (active: |cff4fd1ff%s|r). Usage: |cff4fd1ff/qpad lang <auto|enUS|zhCN|zhTW|deDE|frFR|esES|ruRU|koKR|ptBR>|r",
+                ns.GetLocaleDisplayName and ns.GetLocaleDisplayName(curCode) or curCode, active))
+        else
+            local matched = nil
+            local lowTarget = string.lower(target)
+            for i = 1, #(ns.SUPPORTED_LOCALES or {}) do
+                local entry = ns.SUPPORTED_LOCALES[i]
+                if string.lower(entry.code) == lowTarget or string.lower(entry.short) == lowTarget then
+                    matched = entry
+                    break
+                end
+            end
+            if not matched and (lowTarget == "cn" or lowTarget == "zh" or lowTarget == "chinese") then
+                matched = { code = "zhCN", label = "简体中文" }
+            elseif not matched and (lowTarget == "tw" or lowTarget == "traditional") then
+                matched = { code = "zhTW", label = "繁體中文" }
+            elseif not matched and (lowTarget == "en" or lowTarget == "english") then
+                matched = { code = "enUS", label = "English" }
+            elseif not matched and (lowTarget == "de" or lowTarget == "german") then
+                matched = { code = "deDE", label = "Deutsch" }
+            elseif not matched and (lowTarget == "fr" or lowTarget == "french") then
+                matched = { code = "frFR", label = "Français" }
+            elseif not matched and (lowTarget == "es" or lowTarget == "esmx" or lowTarget == "spanish") then
+                matched = { code = "esES", label = "Español" }
+            elseif not matched and (lowTarget == "ru" or lowTarget == "russian") then
+                matched = { code = "ruRU", label = "Русский" }
+            elseif not matched and (lowTarget == "kr" or lowTarget == "ko" or lowTarget == "korean") then
+                matched = { code = "koKR", label = "한국어" }
+            elseif not matched and (lowTarget == "pt" or lowTarget == "br" or lowTarget == "portuguese") then
+                matched = { code = "ptBR", label = "Português" }
+            end
+            if matched then
+                ns.db.locale = matched.code
+                if ns.ApplyLocale then ns.ApplyLocale(matched.code) end
+                if ns.RefreshBindingLabels then ns.RefreshBindingLabels() end
+                ns.FireCallback("SETTINGS_CHANGED")
+                ns.Print(ns.LF("Language set to %s. Type /reload to refresh all labels.", "|cff00ff96" .. matched.label .. "|r"))
+            else
+                ns.Print("Unknown language. Options: |cff4fd1ffauto, enUS, zhCN, zhTW, deDE, frFR, esES, ruRU, koKR, ptBR|r")
+            end
+        end
     elseif cmd == "reset" then
         ns.ResetPositions()
     else
-        ns.Print("Commands: |cff4fd1ff/qpad|r, |cff4fd1ffterrain [35-100]|r, |cff4fd1fftour|r, |cff4fd1fffind [query]|r, |cff4fd1ffrepair/inn/trainer/bank/ah/mail/rares|r, |cff4fd1ffdungeon [name]|r, |cff4fd1fffog|r, |cff4fd1ffgps [safe|fast]|r, |cff4fd1ffway <x> <y>|r, |cff4fd1ffps/xbox|r, |cff4fd1ffstatus|r, |cff4fd1ffperf|r, |cff4fd1ffreset|r.")
+        ns.Print("Commands: |cff4fd1ff/qpad|r, |cff4fd1fflang [code]|r, |cff4fd1ffterrain [35-100]|r, |cff4fd1fftour|r, |cff4fd1fffind [query]|r, |cff4fd1ffrepair/inn/trainer/bank/ah/mail/rares|r, |cff4fd1ffdungeon [name]|r, |cff4fd1fffog|r, |cff4fd1ffgps [safe|fast]|r, |cff4fd1ffway <x> <y>|r, |cff4fd1ffps/xbox|r, |cff4fd1ffstatus|r, |cff4fd1ffperf|r, |cff4fd1ffreset|r.")
     end
 end

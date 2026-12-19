@@ -911,20 +911,20 @@ local function UpdateButtonVisual()
         if isPad then
             local pad = ns.GetPadIcons(16)
             worldMapBtn:SetWidth(116)
-            worldMapBtn._lbl:SetText(string.format("%s |cff00ff96Terrain %d%%|r", pad.LB or "L1", pct))
+            worldMapBtn._lbl:SetText(string.format("%s |cff00ff96%s %d%%|r", pad.LB or "L1", ns.L["Terrain"], pct))
         else
             worldMapBtn:SetWidth(94)
-            worldMapBtn._lbl:SetText(string.format("|cff00ff96Terrain %d%%|r", pct))
+            worldMapBtn._lbl:SetText(string.format("|cff00ff96%s %d%%|r", ns.L["Terrain"], pct))
         end
     else
         ns.ApplyBackdropStyle(worldMapBtn, ns.BACKDROP_CLASSIC_CARD, 0.09, 0.12, 0.18, 0.92, 0.36, 0.52, 0.68, 0.85)
         if isPad then
             local pad = ns.GetPadIcons(16)
             worldMapBtn:SetWidth(100)
-            worldMapBtn._lbl:SetText(string.format("%s |cff9ec5e6Terrain|r", pad.LB or "L1"))
+            worldMapBtn._lbl:SetText(string.format("%s |cff9ec5e6%s|r", pad.LB or "L1", ns.L["Terrain"]))
         else
             worldMapBtn:SetWidth(76)
-            worldMapBtn._lbl:SetText("|cff9ec5e6Terrain|r")
+            worldMapBtn._lbl:SetText("|cff9ec5e6" .. ns.L["Terrain"] .. "|r")
         end
     end
     -- Re-anchor left of Dungeon Map button if it exists
@@ -1267,7 +1267,7 @@ local function EnsureWorldMapControls()
             if not GameTooltip then return end
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
             GameTooltip:ClearLines()
-            GameTooltip:AddLine("|cff00ff96QuestPad Satellite Terrain Map|r", 1, 1, 1)
+            GameTooltip:AddLine("|cff00ff96" .. ns.L["QuestPad Satellite Terrain Map"] .. "|r", 1, 1, 1)
             GameTooltip:AddLine("Overlays WoW: Forever's native high-detail satellite terrain on World, Continent, and Zone maps directly under GPS routes and pins.", 0.85, 0.92, 1.0, true)
             GameTooltip:AddLine("Auto-falls back to classic interior maps for underground cities (Ironforge, Undercity).", 0.68, 0.78, 0.88, true)
             GameTooltip:AddLine(" ", 1, 1, 1)
@@ -1276,8 +1276,8 @@ local function EnsureWorldMapControls()
                 GameTooltip:AddLine(pad.LB .. " |cff00ff96Toggle Terrain Map (Works in Quest Log & Map Mode)|r", 0.85, 0.95, 1.0)
                 GameTooltip:AddLine(pad.LT .. "+" .. pad.LB .. " |cff4fd1ffCycle Blend Opacity (100% / 85% / 65%)|r", 0.85, 0.95, 1.0)
             else
-                GameTooltip:AddLine("|cff00ff96Left-Click:|r Toggle Terrain Map", 0.85, 0.95, 1.0)
-                GameTooltip:AddLine("|cff4fd1ffRight-Click:|r Cycle Blend Opacity (100% / 85% / 65%)", 0.85, 0.95, 1.0)
+                GameTooltip:AddLine("|cff00ff96" .. ns.L["Left-Click: Toggle Terrain Map"] .. "|r", 0.85, 0.95, 1.0)
+                GameTooltip:AddLine("|cff4fd1ff" .. ns.L["Right-Click: Cycle Blend Opacity (100% / 85% / 65%)"] .. "|r", 0.85, 0.95, 1.0)
             end
             GameTooltip:Show()
         end)
@@ -1356,7 +1356,7 @@ local function EnsureWorldMapControls()
             lastPKey, lastCKey = pKey, cKey
             local pStr = (px10 >= 0) and string.format("%.1f, %.1f", px10 * 0.1, py10 * 0.1) or "--, --"
             local cStr = (cx10 >= 0) and string.format("%.1f, %.1f", cx10 * 0.1, cy10 * 0.1) or "--, --"
-            self._txt:SetText(string.format("|cff8899aaYou:|r |cff00ff96%s|r   |cff8899aaMap:|r |cff4fd1ff%s|r", pStr, cStr))
+            self._txt:SetText(string.format("|cff8899aa%s|r |cff00ff96%s|r   |cff8899aa%s|r |cff4fd1ff%s|r", ns.L["You:"], pStr, ns.L["Map:"], cStr))
         end)
 
         coordFrame = cf

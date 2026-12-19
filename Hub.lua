@@ -53,7 +53,7 @@ end
 local function CreateBtn(parent, tabIdx, width, height, text)
     local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     btn:SetSize(width, height)
-    btn:SetText(text or "")
+    btn:SetText((text and text ~= "") and ns.L[text] or "")
     ns.ClampButtonText(btn, 5)
     if tabIdx then
         RegisterFocusable(tabIdx, btn)
@@ -71,7 +71,7 @@ local function CreateCard(parent, width, height, titleText)
         hdr:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -8)
         hdr:SetJustifyH("LEFT")
         ns.ClampFontString(hdr, true)
-        hdr:SetText("|cff4fd1ff" .. titleText .. "|r")
+        hdr:SetText("|cff4fd1ff" .. ns.L[titleText] .. "|r")
         card.title = hdr
     end
     return card
@@ -85,7 +85,7 @@ local function CreateCheckbox(parent, tabIdx, label, maxWidth, getFn, setFn)
     fs:SetWidth(maxWidth or 240)
     fs:SetJustifyH("LEFT")
     ns.ClampFontString(fs, true)
-    fs:SetText(label)
+    fs:SetText(label and ns.L[label] or "")
     cb.label = fs
     cb.getFn = getFn
     cb.setFn = setFn
@@ -174,12 +174,13 @@ local activeQuestDetailUpdater = nil
 local function UpdatePadLegend(allowCapture)
     if not padLegendFS then return end
     local pad = ns.GetPadIcons(18)
+    local L = ns.L
     if mainFrame and mainFrame._dungHeaderTxt then
         if ns.IsGamepadActive() then
             local pad = ns.GetPadIcons(16)
-            mainFrame._dungHeaderTxt:SetText(string.format("%s |cffd2a4ffDungeons|r", pad.RS or "R3"))
+            mainFrame._dungHeaderTxt:SetText(string.format("%s |cffd2a4ff%s|r", pad.RS or "R3", L["Dungeons"]))
         else
-            mainFrame._dungHeaderTxt:SetText("|cffd2a4ffDungeons|r")
+            mainFrame._dungHeaderTxt:SetText("|cffd2a4ff" .. L["Dungeons"] .. "|r")
         end
     end
     if allowCapture then
@@ -187,12 +188,12 @@ local function UpdatePadLegend(allowCapture)
         local w = list and list[focusIndex] or nil
         if w and w._isSlider then
             padLegendFS:SetText(string.format(
-                "%s%s Tabs  |  %s%s Adjust  |  %s%s Focus  |  %s +10%%  |  %s Close",
-                pad.LB, pad.RB, pad.LEFT, pad.RIGHT, pad.UP, pad.DOWN, pad.A, pad.B))
+                "%s%s %s  |  %s%s +/-  |  %s%s %s  |  %s +10%%  |  %s %s",
+                pad.LB, pad.RB, L["Tabs"], pad.LEFT, pad.RIGHT, pad.UP, pad.DOWN, L["Focus"], pad.A, pad.B, L["Close"]))
         else
             padLegendFS:SetText(string.format(
-                "%s%s Tabs  |  %s%s Focus  |  %s Select  |  %s Close  |  %s%s Scroll",
-                pad.LB, pad.RB, pad.UP, pad.DOWN, pad.A, pad.B, pad.X, pad.Y))
+                "%s%s %s  |  %s%s %s  |  %s %s  |  %s %s  |  %s%s %s",
+                pad.LB, pad.RB, L["Tabs"], pad.UP, pad.DOWN, L["Focus"], pad.A, L["Select"], pad.B, L["Close"], pad.X, pad.Y, L["Scroll"]))
         end
     else
         padLegendFS:SetText("|cff8899aaSlash: /qpad, /qpilot, /qp  |  Keybinds: Options -> AddOns -> QuestPad  |  Left-Drag to Move|r")
@@ -580,7 +581,7 @@ local function BuildActiveQuestsTab(panel)
     topSummary:SetJustifyH("LEFT")
     ns.ClampFontString(topSummary, true)
 
-    local tourToggleBtn = CreateBtn(panel, 1, 118, 22, "|cffffd100Zone Tour|r")
+    local tourToggleBtn = CreateBtn(panel, 1, 118, 22, "|cffffd100" .. ns.L["Zone Tour"] .. "|r")
     tourToggleBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -206, -4)
     tourToggleBtn:SetScript("OnClick", function()
         if ns.QuestTour and ns.QuestTour.Toggle then
@@ -638,7 +639,7 @@ local function BuildActiveQuestsTab(panel)
     emptyFS:SetPoint("TOPLEFT", content, "TOPLEFT", 8, -12)
     emptyFS:SetWidth(580)
     emptyFS:SetJustifyH("LEFT")
-    emptyFS:SetText("No active quests in your log. Switch to |cffffd448Nearby Radar|r to find quests nearby!")
+    emptyFS:SetText(ns.L["No active quests in your log. Switch to Nearby Radar to find quests nearby!"])
     emptyFS:Hide()
 
     local activeRowPool = {}
@@ -763,7 +764,7 @@ local function BuildActiveQuestsTab(panel)
             if tState then
                 panel._tourBtn:SetText(string.format("|cff00ff96Stop Tour %d/%d|r", tState.index or 1, tState.total or 1))
             else
-                panel._tourBtn:SetText("|cffffd100Zone Tour|r")
+                panel._tourBtn:SetText("|cffffd100" .. ns.L["Zone Tour"] .. "|r")
             end
         end
 
@@ -787,8 +788,8 @@ local function BuildActiveQuestsTab(panel)
             detailBody:ClearAllPoints()
             detailBody:SetPoint("TOPLEFT", detailCard, "TOPLEFT", 10, -26)
             detailBody:SetPoint("BOTTOMRIGHT", detailCard, "BOTTOMRIGHT", -10, 6)
-            detailCard.title:SetText("|cff4fd1ffQuest Details|r")
-            detailBody:SetText("|cff8899aaSelect any active quest to inspect objectives and turn-in details.|r")
+            detailCard.title:SetText("|cff4fd1ff" .. ns.L["Quest Details"] .. "|r")
+            detailBody:SetText("|cff8899aa" .. ns.L["Select any active quest to inspect objectives and turn-in details."] .. "|r")
             return
         end
         emptyFS:Hide()
@@ -993,7 +994,7 @@ local function BuildPartyTab(panel)
             fs = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             fs:SetWidth(580)
             fs:SetJustifyH("LEFT")
-            fs:SetText("|cff778899No quests detected yet — target a nearby mob or press Rescan Group.|r")
+            fs:SetText("|cff778899" .. ns.L["No quests detected yet — target a nearby mob or press Rescan Group."] .. "|r")
             memberNonePool[idx] = fs
         end
         return fs
@@ -1081,7 +1082,7 @@ local function BuildPartyTab(panel)
             for i = 1, #memberHdrPool do memberHdrPool[i]:Hide() end
             for i = 1, #memberNonePool do memberNonePool[i]:Hide() end
             for i = 1, #partyRowPool do partyRowPool[i]:Hide() end
-            hdrInfo:SetText("|cff8899aaNot currently in a party or raid.|r")
+            hdrInfo:SetText("|cff8899aa" .. ns.L["Not currently in a party or raid."] .. "|r")
             emptyFS:Show()
             content:SetHeight(64)
             return
@@ -1328,7 +1329,7 @@ local function BuildRadarTab(panel)
         local items = ns.QuestData.GetNearbyRadar(true, radarFilter)
 
         if not pos then
-            infoFS:SetText("|cffffcc00Inside Instance (Map Pos N/A)|r")
+            infoFS:SetText("|cffffcc00" .. ns.L["Inside Instance (Map Pos N/A)"] .. "|r")
         else
             infoFS:SetText(string.format("|cff8899aa%s|r (%d)", ns.Truncate(pos.mapName, 18), #items))
         end
@@ -1336,11 +1337,11 @@ local function BuildRadarTab(panel)
         if #items == 0 then
             for i = 1, #radarRowPool do radarRowPool[i]:Hide() end
             if not pos then
-                emptyFS:SetText("Nearby Radar is paused inside dungeons/raids where player coordinates are unavailable.")
+                emptyFS:SetText(ns.L["Nearby Radar is paused inside dungeons/raids where player coordinates are unavailable."])
             elseif not ns.QuestData.IsQuestieReady() then
                 emptyFS:SetText("QuestieDB is not loaded or still initializing. Active quests will appear once coordinates are found.")
             else
-                emptyFS:SetText("No matching quests or objectives found in this zone. Try switching filter to |cffffffffAll|r.")
+                emptyFS:SetText(ns.L["No matching quests or objectives found in this zone. Try switching filter to All."])
             end
             emptyFS:Show()
             content:SetHeight(60)
@@ -1423,7 +1424,7 @@ local function CreateStepperRow(parent, tabIdx, yOff, label, getLabelFn, onDec, 
     lbl:SetWidth(122)
     lbl:SetJustifyH("LEFT")
     ns.ClampFontString(lbl, true)
-    lbl:SetText(label)
+    lbl:SetText(label and ns.L[label] or "")
 
     local decBtn = CreateBtn(parent, tabIdx, 26, 20, "-")
     decBtn:SetPoint("TOPLEFT", parent, "TOPLEFT", 136, yOff)
@@ -1458,7 +1459,7 @@ local function CreateSliderRow(parent, tabIdx, yOff, label, minVal, maxVal, step
     lbl:SetWidth(116)
     lbl:SetJustifyH("LEFT")
     ns.ClampFontString(lbl, true)
-    lbl:SetText(label)
+    lbl:SetText(label and ns.L[label] or "")
 
     local valFS = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     valFS:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -10, yOff - 4)
@@ -1546,13 +1547,13 @@ end
 local function BuildSettingsTab(panel)
     local scrollOuter, content = CreateScrollArea(panel, 650, 422, 4)
     scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -4)
-    content:SetHeight(1248)
+    content:SetHeight(1296)
 
     local refreshers = {}
     local function AddRefresh(fn) table.insert(refreshers, fn) end
 
-    -- Card 1 (Top-Left): Gamepad & Visual Style
-    local c1 = CreateCard(content, 298, 168, "Gamepad & Visual Style")
+    -- Card 1 (Top-Left): Gamepad & Visual Style (+ Language Selector)
+    local c1 = CreateCard(content, 298, 210, "Gamepad & Visual Style")
     c1:SetPoint("TOPLEFT", content, "TOPLEFT", 2, -2)
 
     local modeBtn = CreateBtn(c1, 4, 134, 22, "")
@@ -1565,7 +1566,7 @@ local function BuildSettingsTab(panel)
         Hub.RefreshAll()
     end)
     AddRefresh(function()
-        modeBtn:SetText("Pad: " .. (ns.db.gamepad.mode or "AUTO"))
+        modeBtn:SetText(ns.LF("Pad: %s", ns.db.gamepad.mode or "AUTO"))
     end)
 
     local iconBtn = CreateBtn(c1, 4, 134, 22, "")
@@ -1608,6 +1609,41 @@ local function BuildSettingsTab(panel)
         end)
     cb3DPreview:SetPoint("TOPLEFT", c1, "TOPLEFT", 10, -136)
     AddRefresh(function() cb3DPreview:Refresh() end)
+
+    local langBtn = CreateBtn(c1, 4, 278, 22, "")
+    langBtn:SetPoint("TOPLEFT", c1, "TOPLEFT", 10, -164)
+    langBtn:SetScript("OnClick", function()
+        ns.PlayClickSound(true)
+        local list = ns.SUPPORTED_LOCALES or {}
+        if #list == 0 then return end
+        local cur = (ns.db and ns.db.locale) or "AUTO"
+        local idx = 1
+        for i = 1, #list do
+            if list[i].code == cur then
+                idx = i
+                break
+            end
+        end
+        local nextEntry = list[(idx % #list) + 1] or list[1]
+        ns.db.locale = nextEntry.code
+        if ns.ApplyLocale then ns.ApplyLocale(nextEntry.code) end
+        if ns.RefreshBindingLabels then ns.RefreshBindingLabels() end
+        ns.FireCallback("SETTINGS_CHANGED")
+        Hub.RefreshAll()
+        ns.Print(ns.LF("Language set to %s. Type /reload to refresh all labels.", "|cff00ff96" .. nextEntry.label .. "|r"))
+    end)
+    local langHint = c1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    langHint:SetPoint("TOPLEFT", langBtn, "BOTTOMLEFT", 2, -4)
+    langHint:SetPoint("TOPRIGHT", langBtn, "BOTTOMRIGHT", -2, -4)
+    langHint:SetJustifyH("LEFT")
+    langHint:SetTextColor(0.58, 0.72, 0.85)
+    ns.ClampFontString(langHint, true)
+    AddRefresh(function()
+        local cur = (ns.db and ns.db.locale) or "AUTO"
+        local disp = ns.GetLocaleDisplayName and ns.GetLocaleDisplayName(cur) or cur
+        langBtn:SetText(ns.LF("Language: %s", disp))
+        langHint:SetText(ns.L["Reload UI to apply language to all tabs."])
+    end)
 
     -- Card 2 (Top-Right): Opacity & Scale Sliders (smooth 25%-100%, full D-Pad L/R support!)
     local c2 = CreateCard(content, 298, 224, "Opacity & Scale")
@@ -1948,7 +1984,7 @@ local function BuildSettingsTab(panel)
     end)
     AddRefresh(function()
         local isSafe = not (ns.db.gps and ns.db.gps.mode == "FAST")
-        gpsModeToggle:SetText(isSafe and "Path: |cff00ff96Safest / Common-Sense|r" or "Path: |cffffd100Shortest / Fastest|r")
+        gpsModeToggle:SetText(isSafe and ("|cff00ff96" .. ns.L["Path: Safest / Common-Sense"] .. "|r") or ("|cffffd100" .. ns.L["Path: Shortest / Fastest"] .. "|r"))
     end)
 
     local gpsKnownCb = CreateCheckbox(c6, 4, "Use Only Unlocked Flight Paths", 270,
@@ -2059,7 +2095,7 @@ local function BuildQuickFindTab(panel)
     hdrFS:SetWidth(350)
     hdrFS:SetJustifyH("LEFT")
     ns.ClampFontString(hdrFS, true)
-    hdrFS:SetText("|cff4fd1ff1-Tap Nearest Services|r  |cff8899aa(or search any NPC, Quest, or Dungeon)|r")
+    hdrFS:SetText("|cff4fd1ff" .. ns.L["1-Tap Nearest Services"] .. "|r  |cff8899aa" .. ns.L["(or search any NPC, Quest, or Dungeon)"] .. "|r")
 
     local searchBox = CreateFrame("EditBox", "QuestPadQuickFindSearchBox", panel, "InputBoxTemplate")
     searchBox:SetSize(218, 22)
@@ -2459,7 +2495,7 @@ local function CreateMainFrame()
         local tb = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
         tb:SetSize(tabW, 24)
         tb:SetPoint("TOPLEFT", f, "TOPLEFT", 12 + (i - 1) * (tabW + 6), -38)
-        tb:SetText(def.label)
+        tb:SetText(ns.L[def.label])
         ns.ClampButtonText(tb, 6)
         tb:SetScript("OnClick", function()
             ns.PlayClickSound(true)

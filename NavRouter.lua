@@ -338,18 +338,66 @@ end
 local function NormTaxiName(s)
     if type(s) ~= "string" then return "" end
     local clean = string.lower(s)
+    -- Strip both ASCII comma and CJK full-width comma (", Zone" / "，区域")
     clean = string.gsub(clean, ",.*$", "")
+    clean = string.gsub(clean, "\239\188\140.*$", "")
     clean = string.gsub(clean, "^the%s+", "")
-    clean = string.gsub(clean, "[^%w%s]", "")
+    -- Strip ASCII punctuation ONLY (%p) so UTF-8 multibyte bytes (>= 0x80) for CJK/Cyrillic/Latin accents stay intact!
+    clean = string.gsub(clean, "[%p]", "")
     clean = string.gsub(clean, "%s+", " ")
     clean = string.gsub(clean, "^%s+", "")
     clean = string.gsub(clean, "%s+$", "")
     return clean
 end
 
+local locTaxiCache = nil
+
+local function EnsureLocalizedTaxiCache()
+    if locTaxiCache then return locTaxiCache end
+    locTaxiCache = {}
+    if not (C_TaxiMap and type(C_TaxiMap.GetAllTaxiNodes) == "function") then
+        return locTaxiCache
+    end
+    local contMaps = { 1415, 1414 }
+    for ci = 1, #contMaps do
+        local okL, list = pcall(C_TaxiMap.GetAllTaxiNodes, contMaps[ci])
+        if okL and type(list) == "table" then
+            for i = 1, #list do
+                local tn = list[i]
+                if type(tn) == "table" then
+                    local nid = ns.SafeNumber(tn.nodeID, nil)
+                    local raw = ns.SafeString(tn.name, "")
+                    if nid and raw ~= "" then
+                        local norm = NormTaxiName(raw)
+                        locTaxiCache[nid] = {
+                            raw = raw,
+                            norm = norm,
+                            x = tn.position and ns.SafeNumber(tn.position.x, nil) or nil,
+                            y = tn.position and ns.SafeNumber(tn.position.y, nil) or nil,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    return locTaxiCache
+end
+
+function NavRouter.GetLocalizedTaxiInfo(nodeId)
+    if not nodeId then return nil end
+    local cache = EnsureLocalizedTaxiCache()
+    return cache[nodeId]
+end
+
 local function ContinentDisplayName(contId)
-    if contId == 0 then return "Eastern Kingdoms" end
-    if contId == 1 then return "Kalimdor" end
+    if contId == 0 then
+        local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(1415)
+        return (info and info.name) or "Eastern Kingdoms"
+    end
+    if contId == 1 then
+        local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(1414)
+        return (info and info.name) or "Kalimdor"
+    end
     if contId == 2991 then return "Zephras Isle" end
     return "this continent"
 end
@@ -364,10 +412,18 @@ local function SyncKnownTaxiNodesFromMap()
 
     local pCont = NavRouter.GetPlayerWorldPos()
     local pFac = GetPlayerFaction()
+    local locTaxi = EnsureLocalizedTaxiCache()
     local nameLookup = {}
     for nodeId, info in pairs(T.taxiNodes) do
         if (not info.faction or info.faction == pFac) and (pCont == nil or info.map == pCont) then
-            nameLookup[NormTaxiName(info.name)] = nodeId
+            local engNorm = NormTaxiName(info.name)
+            if engNorm ~= "" then
+                nameLookup[engNorm] = nodeId
+            end
+            local locInfo = locTaxi[nodeId]
+            if locInfo and locInfo.norm and locInfo.norm ~= "" then
+                nameLookup[locInfo.norm] = nodeId
+            end
         end
     end
 
@@ -624,6 +680,73 @@ local function RecordCurrentBindLocation()
     ns.charDb.bindCoords[NormTaxiName(raw)] = { map = pCont, x = px, y = py, name = raw }
 end
 
+local INN_AREA_IDS = {
+    [87]   = "goldshire",
+    [9]    = "northshire valley",
+    [1519] = "stormwind city",
+    [131]  = "kharanos",
+    [132]  = "coldridge valley",
+    [1537] = "ironforge",
+    [186]  = "dolanaar",
+    [188]  = "shadowglen",
+    [1657] = "darnassus",
+    [108]  = "sentinel hill",
+    [69]   = "lakeshire",
+    [42]   = "darkshire",
+    [144]  = "thelsamar",
+    [150]  = "menethil harbor",
+    [271]  = "southshore",
+    [442]  = "auberdine",
+    [415]  = "astranaar",
+    [513]  = "theramore isle",
+    [362]  = "razor hill",
+    [363]  = "valley of trials",
+    [1637] = "orgrimmar",
+    [222]  = "bloodhoof village",
+    [221]  = "camp narache",
+    [1638] = "thunder bluff",
+    [159]  = "brill",
+    [154]  = "deathknell",
+    [1497] = "undercity",
+    [228]  = "the sepulcher",
+    [380]  = "the crossroads",
+    [378]  = "camp taurajo",
+    [272]  = "tarren mill",
+    [321]  = "hammerfall",
+    [340]  = "kargath",
+    [75]   = "stonard",
+    [117]  = "grom'gol base camp",
+    [460]  = "sun rock retreat",
+    [485]  = "freewind post",
+    [392]  = "ratchet",
+    [35]   = "booty bay",
+    [976]  = "gadgetzan",
+    [2255] = "everlook",
+    [2268] = "light's hope chapel",
+}
+
+local localizedInnsCache = nil
+
+local function GetLocalizedInnTable(T)
+    if localizedInnsCache then return localizedInnsCache end
+    localizedInnsCache = {}
+    if C_Map and type(C_Map.GetAreaInfo) == "function" and T and T.inns then
+        for areaId, engKey in pairs(INN_AREA_IDS) do
+            local inn = T.inns[engKey]
+            if inn then
+                local okA, locName = pcall(C_Map.GetAreaInfo, areaId)
+                if okA and type(locName) == "string" and locName ~= "" then
+                    local locNorm = NormTaxiName(locName)
+                    if locNorm ~= "" then
+                        localizedInnsCache[locNorm] = inn
+                    end
+                end
+            end
+        end
+    end
+    return localizedInnsCache
+end
+
 local function ResolveHearthstoneLocation()
     if type(GetBindLocation) ~= "function" then return nil end
     local okB, bindName = pcall(GetBindLocation)
@@ -643,20 +766,22 @@ local function ResolveHearthstoneLocation()
     local T = ns.NavTransit
     if not T then return nil end
 
-    -- 2) Built-in Classic / Forever Inn table (exact Inn coordinates for towns & capital districts)
+    -- 2) Built-in Classic / Forever Inn table (English + native client localized AreaTable names)
     if T.inns then
-        local inn = T.inns[norm] or T.inns[string.lower(raw)]
+        local inn = T.inns[norm] or T.inns[string.lower(raw)] or GetLocalizedInnTable(T)[norm]
         if inn and (inn.map == 0 or inn.map == 1) then
             return inn.map, inn.x, inn.y, raw
         end
     end
 
-    -- 3) Fallback match against Flight Master town names
+    -- 3) Fallback match against Flight Master town names (English + localized C_TaxiMap names)
     local fac = GetPlayerFaction()
+    local locTaxi = EnsureLocalizedTaxiCache()
     if T.taxiNodes then
-        for _, info in pairs(T.taxiNodes) do
+        for nodeId, info in pairs(T.taxiNodes) do
             if (info.map == 0 or info.map == 1) and (not info.faction or info.faction == fac) then
-                if NormTaxiName(info.name) == norm then
+                local locInfo = locTaxi[nodeId]
+                if NormTaxiName(info.name) == norm or (locInfo and locInfo.norm == norm) then
                     return info.map, info.x, info.y, raw
                 end
             end
@@ -2069,9 +2194,10 @@ local function ComputeTurnHint(pts, fromIdx, px, py)
             -- In (x=north, y=west) right-handed frame: cross = vx1*vy2 - vy1*vx2 > 0 means LEFT turn!
             local cross = (vx1 * vy2 - vy1 * vx2) / (len1 * len2)
             if dot < 0.78 then
-                local turnWord = (cross > 0) and "Turn Left" or "Turn Right"
+                local L = ns.L
+                local turnWord = (cross > 0) and L["Turn Left"] or L["Turn Right"]
                 if dot > 0.45 then
-                    turnWord = (cross > 0) and "Bear Left" or "Bear Right"
+                    turnWord = (cross > 0) and L["Bear Left"] or L["Bear Right"]
                 end
                 if accDist <= 260 then
                     return string.format("%s in %d yd", turnWord, math.floor(accDist + 0.5))
@@ -2166,7 +2292,7 @@ local function BuildStepSummary(route, pCont, px, py)
     if curLeg.kind == "WALK" and curLeg.points then
         local curPt = curLeg.points[bestWalkPtIdx] or curLeg.points[1]
         if curPt and (curPt.danger or 0) >= 2 then
-            local dTag = curPt.dangerHostile and "Hostile!" or ("Lv" .. tostring(curPt.dangerLv or "?") .. "+!")
+            local dTag = curPt.dangerHostile and ns.L["Hostile!"] or ("Lv" .. tostring(curPt.dangerLv or "?") .. "+!")
             stepPrefix = "|cffff3838[" .. dTag .. "]|r " .. stepPrefix
         elseif curPt and (curPt.danger or 0) == 1 then
             stepPrefix = "|cffff9428[Lv" .. tostring(curPt.dangerLv or "?") .. "+]|r " .. stepPrefix
@@ -2206,17 +2332,18 @@ local function BuildStepSummary(route, pCont, px, py)
         local turnHint = ComputeTurnHint(curLeg.points, bestWalkPtIdx, px, py)
 
         if nextLeg then
+            local L = ns.L
             local nextAction = ""
             if nextLeg.kind == "FLIGHT" then
-                nextAction = "Fly " .. ShortPlaceName(nextLeg.toName)
+                nextAction = L["Fly"] .. " " .. ShortPlaceName(nextLeg.toName)
             elseif nextLeg.kind == "BOAT" then
-                nextAction = "Boat " .. ShortPlaceName(nextLeg.toName)
+                nextAction = L["Boat"] .. " " .. ShortPlaceName(nextLeg.toName)
             elseif nextLeg.kind == "ZEPPELIN" then
-                nextAction = "Zep " .. ShortPlaceName(nextLeg.toName)
+                nextAction = L["Zep"] .. " " .. ShortPlaceName(nextLeg.toName)
             elseif nextLeg.kind == "TRAM" then
-                nextAction = "Ride Tram"
+                nextAction = L["Ride"] .. " Tram"
             elseif nextLeg.kind == "PORTAL" then
-                nextAction = "Take Portal"
+                nextAction = L["Take"] .. " Portal"
             end
             if remYd < 45 then
                 stepText = string.format("%s|cff4fd1ff%s|r", stepPrefix, nextAction)
@@ -2225,10 +2352,11 @@ local function BuildStepSummary(route, pCont, px, py)
                     stepPrefix, dir, ns.FormatYards(remYd), nextAction)
             end
         else
+            local L = ns.L
             if turnHint then
-                stepText = string.format("%s|cff4fd1ffRoad %s • %s|r", stepPrefix, dir, turnHint)
+                stepText = string.format("%s|cff4fd1ff%s %s • %s|r", stepPrefix, L["Road"], dir, turnHint)
             else
-                stepText = string.format("%s|cff4fd1ffRoad %s (%s)|r", stepPrefix, dir, ns.FormatYards(remYd))
+                stepText = string.format("%s|cff4fd1ff%s %s (%s)|r", stepPrefix, L["Road"], dir, ns.FormatYards(remYd))
             end
         end
     elseif curLeg.kind == "FLIGHT" then
@@ -2747,18 +2875,21 @@ local function UpdatePlayerFloorState(playerPos)
     local sub = (type(GetSubZoneText) == "function") and string.lower(ns.SafeString(GetSubZoneText(), "")) or ""
     local mx = (playerPos.x or 0) * 100.0
     local my = (playerPos.y or 0) * 100.0
+    local locOldIF = string.lower(ns.L["Old Ironforge"])
+    local locHighSeat = string.lower(ns.L["The High Seat"])
 
-    if sub == "old ironforge" then
+    if sub == "old ironforge" or (locOldIF ~= "" and sub == locOldIF) then
         floorState.inOldIronforge = true
         return
     end
     -- On the main upper floor of Ironforge, north of y=50.5 is "The Great Forge" — NOT "The High Seat"!
     -- Seeing "The High Seat" north of y=50.5 (e.g. 45.5, 47.3) uniquely identifies the Old Ironforge stair tunnel!
-    if sub == "the high seat" and my < 50.5 then
+    local isHighSeat = (sub == "the high seat") or (locHighSeat ~= "" and sub == locHighSeat)
+    if isHighSeat and my < 50.5 then
         floorState.inOldIronforge = true
         return
     end
-    if sub == "the high seat" then
+    if isHighSeat then
         -- Stay in Old Ironforge mode while still inside the east stair pocket until exiting through the spiderweb door (~43.5, 52.0)
         if floorState.inOldIronforge and mx >= 43.2 and my < 52.6 then
             return
@@ -2793,8 +2924,8 @@ function NavRouter.GetTargetFloorRelation(playerPos, uiMapId, x, y, questId, kin
             wps[#wps + 1] = { map = 1455, x = OLD_IF_DOOR_X, y = OLD_IF_DOOR_Y }
             return {
                 dir = "UP",
-                short = "Upstairs",
-                hint = "Exit Old Ironforge stairs UP to The High Seat",
+                short = ns.L["Upstairs"],
+                hint = ns.L["Exit Old Ironforge stairs UP to The High Seat"],
                 mode = "PREPEND",
                 waypoints = wps,
                 anchor = { map = 1455, x = OLD_IF_DOOR_X, y = OLD_IF_DOOR_Y },
@@ -2802,8 +2933,8 @@ function NavRouter.GetTargetFloorRelation(playerPos, uiMapId, x, y, questId, kin
         elseif (not floorState.inOldIronforge) and targetLower then
             return {
                 dir = "DOWN",
-                short = "Lower Floor",
-                hint = "Enter spiderweb passage left of King Magni down to Old Ironforge",
+                short = ns.L["Lower Floor"],
+                hint = ns.L["Enter spiderweb passage left of King Magni down to Old Ironforge"],
                 mode = "APPEND",
                 waypoints = {
                     { map = 1455, x = OLD_IF_DOOR_X, y = OLD_IF_DOOR_Y },
@@ -2825,14 +2956,14 @@ function NavRouter.GetTargetFloorRelation(playerPos, uiMapId, x, y, questId, kin
         if indoors and targetSurface then
             return {
                 dir = "UP",
-                short = "Upstairs",
-                hint = "Take Undercity Elevator UP to Ruins of Lordaeron",
+                short = ns.L["Upstairs"],
+                hint = ns.L["Take Undercity Elevator UP to Ruins of Lordaeron"],
             }
         elseif (not indoors) and targetUnderground then
             return {
                 dir = "DOWN",
-                short = "Downstairs",
-                hint = "Take Undercity Elevator DOWN into Undercity",
+                short = ns.L["Lower Floor"],
+                hint = ns.L["Take Undercity Elevator DOWN into Undercity"],
             }
         end
     end

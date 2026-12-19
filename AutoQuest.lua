@@ -379,7 +379,7 @@ local function EnsureRewardUI()
         local pickBtn = CreateFrame("Button", nil, bar, "UIPanelButtonTemplate")
         pickBtn:SetSize(116, 26)
         pickBtn:SetPoint("RIGHT", bar, "RIGHT", -8, 0)
-        pickBtn:SetText("Pick & Finish")
+        pickBtn:SetText(ns.L["Pick & Finish"])
         ns.ClampButtonText(pickBtn, 6)
         pickBtn:SetScript("OnClick", function()
             if currentRec and currentRec.index and type(GetQuestReward) == "function" then
@@ -493,7 +493,7 @@ local function ShowRewardHighlight(expectedSeq)
         if ns.IsGamepadActive() then
             rewardBar.pickBtn:SetText(pad.X .. " Pick Best")
         else
-            rewardBar.pickBtn:SetText("Pick & Finish")
+            rewardBar.pickBtn:SetText(ns.L["Pick & Finish"])
         end
         if rec.kind == "UPGRADE" then
             rewardBar.stripe:SetColorTexture(0.0, 1.0, 0.59, 0.95)
@@ -512,10 +512,10 @@ local function ShowRewardHighlight(expectedSeq)
             rewardGlow:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 3, -3)
             if rec.kind == "UPGRADE" then
                 rewardGlow:SetBackdropBorderColor(0.0, 1.0, 0.59, 1.0)
-                rewardGlow.lbl:SetText("|cff00ff96BEST|r")
+                rewardGlow.lbl:SetText("|cff00ff96" .. ns.L["BEST"] .. "|r")
             else
                 rewardGlow:SetBackdropBorderColor(1.0, 0.83, 0.28, 1.0)
-                rewardGlow.lbl:SetText("|cffffd448MAX GOLD|r")
+                rewardGlow.lbl:SetText("|cffffd448" .. ns.L["MAX GOLD"] .. "|r")
             end
             rewardGlow:Show()
         else

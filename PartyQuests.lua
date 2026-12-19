@@ -1874,7 +1874,7 @@ function PartyQuests.Refresh()
         return
     end
 
-    headerTitle:SetText(string.format("|cffb49bffParty Quests|r |cff8899aa(%d in group)|r", #members))
+    headerTitle:SetText(string.format("|cffb49bff%s|r |cff8899aa(%d)|r", ns.L["Party Quests"], #members))
     collapseBtn.fs:SetText(cfg.collapsed and "+" or "-")
 
     if cfg.collapsed then
@@ -1963,7 +1963,7 @@ function PartyQuests.Refresh()
                 if q.isComplete then
                     local fin = ns.SafeString(q.finisherName, "Quest Giver")
                     PushRow(
-                        "   |cff00ff96? Turn in: " .. ns.Truncate(fin, 28) .. "|r",
+                        "   |cff00ff96? " .. ns.L["Turn in:"] .. " " .. ns.Truncate(fin, 28) .. "|r",
                         "",
                         q,
                         mem.name,
@@ -2031,26 +2031,25 @@ function PartyQuests.Refresh()
 
     if pqIsFoc then
         local pad = ns.GetPadIcons(16)
+        local L = ns.L
         local hasSel = frame and frame._hasSelectable and frame._hasSelectable() or false
         scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 24)
         if hasSel then
-            scrollHintFS:SetText(string.format("%s%s Scroll  %s Pin  %s%s Quests  %s Exit", pad.UP, pad.DOWN, pad.A, pad.LB, pad.RB, pad.B))
+            scrollHintFS:SetText(string.format("%s%s %s  %s %s  %s%s %s  %s %s",
+                pad.UP, pad.DOWN, L["Scroll"], pad.A, L["Pin"], pad.LB, pad.RB, L["Tabs"], pad.B, L["Exit"]))
         else
-            scrollHintFS:SetText(string.format("%s%s Quests  %s Party Hub  %s Exit", pad.LB, pad.RB, pad.Y, pad.B))
+            scrollHintFS:SetText(string.format("%s%s %s  %s %s  %s %s",
+                pad.LB, pad.RB, L["Tabs"], pad.Y, L["Hub"], pad.B, L["Exit"]))
         end
         scrollHintFS:Show()
     elseif showPadHint then
         local sc = GetPartyShortcutLabel(18)
         scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 24)
-        if needsScroll then
-            scrollHintFS:SetText(string.format("|cffb49bff%s|r Focus  |cff667788(more quests)|r", sc))
-        else
-            scrollHintFS:SetText(string.format("|cffb49bff%s|r Focus Party", sc))
-        end
+        scrollHintFS:SetText(string.format("|cffb49bff%s|r %s", sc, ns.L["Focus"]))
         scrollHintFS:Show()
     elseif needsScroll then
         scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 18)
-        scrollHintFS:SetText("Scroll Mouse Wheel for more")
+        scrollHintFS:SetText(ns.L["Scroll Mouse Wheel for more"])
         scrollHintFS:Show()
     else
         scrollFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -4, 4)

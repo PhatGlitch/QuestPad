@@ -142,7 +142,7 @@ local function CreateRow(parent, idx)
             end
         elseif q.isComplete then
             local fin = (intel and intel.finisherName and intel.finisherName ~= "") and intel.finisherName or "Quest Giver"
-            GameTooltip:AddLine("  |cff00ff96? Turn in: " .. fin .. "|r", 0, 1, 0.6)
+            GameTooltip:AddLine("  |cff00ff96? " .. ns.L["Turn in:"] .. " " .. fin .. "|r", 0, 1, 0.6)
         end
         -- Show exact QuestieDB item drop rates & best mobs!
         if intel and not q.isComplete and intel.itemDrops and #intel.itemDrops > 0 then
@@ -165,31 +165,32 @@ local function CreateRow(parent, idx)
         end
         if intel then
             if intel.prevNames and #intel.prevNames > 0 then
-                GameTooltip:AddLine("|cff8899aaFollows:|r " .. table.concat(intel.prevNames, ", "), 0.78, 0.84, 0.90, true)
+                GameTooltip:AddLine("|cff8899aa" .. ns.L["Follows:"] .. "|r " .. table.concat(intel.prevNames, ", "), 0.78, 0.84, 0.90, true)
             end
             if intel.nextName and intel.nextName ~= "" then
-                GameTooltip:AddLine("|cff8899aaLeads to:|r " .. intel.nextName, 0.78, 0.84, 0.90, true)
+                GameTooltip:AddLine("|cff8899aa" .. ns.L["Leads to:"] .. "|r " .. intel.nextName, 0.78, 0.84, 0.90, true)
             end
         end
         GameTooltip:AddLine(" ", 1, 1, 1)
         if ns.IsGamepadActive() then
             local pad = ns.GetPadIcons(18)
-            GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin / Unpin to Compass|r", 0.85, 0.85, 0.85)
+            local L = ns.L
+            GameTooltip:AddLine(pad.A .. " |cff4fd1ff" .. L["Pin / Unpin to Compass"] .. "|r", 0.85, 0.85, 0.85)
             if isFocused then
-                GameTooltip:AddLine(pad.Y .. " |cff00ff96Open QuestPad Hub|r", 0.85, 0.85, 0.85)
-                GameTooltip:AddLine(pad.X .. " |cffc8d6e5Expand / Collapse|r   " .. pad.B .. " |cff8899aaExit Focus|r", 0.85, 0.85, 0.85)
+                GameTooltip:AddLine(pad.Y .. " |cff00ff96" .. L["Open QuestPad Hub"] .. "|r", 0.85, 0.85, 0.85)
+                GameTooltip:AddLine(pad.X .. " |cffc8d6e5" .. L["Expand / Collapse"] .. "|r   " .. pad.B .. " |cff8899aa" .. L["Exit Focus"] .. "|r", 0.85, 0.85, 0.85)
             else
                 local curBtns = ns.GetCursorClickIcons and ns.GetCursorClickIcons(18)
                 if curBtns and curBtns.hasCursorRight then
-                    GameTooltip:AddLine(curBtns.right .. " |cff00ff96Open QuestPad Hub|r", 0.85, 0.85, 0.85)
+                    GameTooltip:AddLine(curBtns.right .. " |cff00ff96" .. L["Open QuestPad Hub"] .. "|r", 0.85, 0.85, 0.85)
                 else
-                    GameTooltip:AddLine(pad.Y .. " |cff00ff96Open QuestPad Hub|r  |cff8899aa(in Focus)|r", 0.85, 0.85, 0.85)
+                    GameTooltip:AddLine(pad.Y .. " |cff00ff96" .. L["Open QuestPad Hub"] .. "|r", 0.85, 0.85, 0.85)
                 end
-                GameTooltip:AddLine(GetTrackerShortcutLabel(18) .. " |cff8899aaFocus Quests (D-Pad Scroll)|r", 0.85, 0.85, 0.85)
+                GameTooltip:AddLine(GetTrackerShortcutLabel(18) .. " |cff8899aa" .. L["Focus"] .. "|r", 0.85, 0.85, 0.85)
             end
         else
-            GameTooltip:AddLine("|cff4fd1ffLeft-Click:|r Pin / Unpin to Compass", 0.85, 0.85, 0.85)
-            GameTooltip:AddLine("|cff00ff96Right-Click:|r Open QuestPad Hub", 0.85, 0.85, 0.85)
+            GameTooltip:AddLine("|cff4fd1ff" .. ns.L["Left-Click: Pin / Unpin to Compass"] .. "|r", 0.85, 0.85, 0.85)
+            GameTooltip:AddLine("|cff00ff96" .. ns.L["Right-Click: Open QuestPad Hub"] .. "|r", 0.85, 0.85, 0.85)
         end
         GameTooltip:Show()
         if ns.PreviewCard and ns.PreviewCard.ShowForQuest and q.questId then
@@ -259,7 +260,7 @@ local function CreateTrackerFrame()
     hubFS:SetPoint("RIGHT", hubBtn, "RIGHT", -2, 0)
     hubFS:SetJustifyH("CENTER")
     ns.ClampFontString(hubFS, true)
-    hubFS:SetText("|cff4fd1ffHub|r")
+    hubFS:SetText("|cff4fd1ff" .. ns.L["Hub"] .. "|r")
     hubBtn:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         if ns.Hub and ns.Hub.Toggle then ns.Hub.Toggle() end
@@ -276,7 +277,7 @@ local function CreateTrackerFrame()
     pfFS:SetPoint("RIGHT", padFocusBtn, "RIGHT", -2, 0)
     pfFS:SetJustifyH("CENTER")
     ns.ClampFontString(pfFS, true)
-    pfFS:SetText("|cff00ff96Pad|r")
+    pfFS:SetText("|cff00ff96" .. ns.L["Pad"] .. "|r")
     padFocusBtn:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         -- If Blizzard's GamepadHudMode (Big Center Button) was used to click this, close it cleanly before entering D-Pad scroll focus!
@@ -320,7 +321,7 @@ local function CreateTrackerFrame()
     tourBtnFS:SetPoint("RIGHT", tourBtn, "RIGHT", -2, 0)
     tourBtnFS:SetJustifyH("CENTER")
     ns.ClampFontString(tourBtnFS, true)
-    tourBtnFS:SetText("|cffffd100Tour|r")
+    tourBtnFS:SetText("|cffffd100" .. ns.L["Tour"] .. "|r")
     tourBtn:SetScript("OnClick", function(_, mouseBtn)
         if mouseBtn == "RightButton" then
             if ns.QuestTour and ns.QuestTour.IsActive and ns.QuestTour.IsActive() then
@@ -784,7 +785,7 @@ function Tracker.Refresh()
             tourBtnFS:SetText(string.format("|cff00ff96%d/%d|r", tState.index or 1, tState.total or 1))
             tourBtnBg:SetColorTexture(0.06, 0.28, 0.18, 0.94)
         else
-            tourBtnFS:SetText("|cffffd100Tour|r")
+            tourBtnFS:SetText("|cffffd100" .. ns.L["Tour"] .. "|r")
             tourBtnBg:SetColorTexture(0.16, 0.14, 0.08, 0.88)
         end
     end
@@ -886,7 +887,7 @@ function Tracker.Refresh()
             if cfg.showObjectives then
                 if q.isComplete then
                     local fin = (q.target and q.target.targetName) or "Quest Giver"
-                    row.obj1:SetText("|cff00ff96? Turn in: " .. ns.Truncate(fin, 28) .. "|r")
+                    row.obj1:SetText("|cff00ff96? " .. ns.L["Turn in:"] .. " " .. ns.Truncate(fin, 28) .. "|r")
                     row.obj1:Show()
                     row.obj2:Hide()
                     rowH = 32
@@ -955,7 +956,7 @@ function Tracker.Refresh()
         moreBtn:Show()
         yOff = yOff - 22
     elseif expanded and #ordered > pageSize then
-        moreBtn.fs:SetText("|cff4fd1ff[Show fewer quests]|r")
+        moreBtn.fs:SetText("|cff4fd1ff" .. ns.L["[Show fewer quests]"] .. "|r")
         moreBtn:ClearAllPoints()
         moreBtn:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 2, yOff)
         moreBtn:Show()
@@ -978,20 +979,17 @@ function Tracker.Refresh()
 
     if isFocused then
         local pad = ns.GetPadIcons(16)
+        local L = ns.L
         local tAct = ns.QuestTour and ns.QuestTour.IsActive and ns.QuestTour.IsActive()
-        scrollHintFS:SetText(string.format("%s%s Move %s Pin %s %s %s Exit",
-            pad.UP, pad.DOWN, pad.A, pad.LT, tAct and "StopTour" or "Tour", pad.B))
+        scrollHintFS:SetText(string.format("%s%s %s %s %s %s %s %s %s",
+            pad.UP, pad.DOWN, L["Move"], pad.A, L["Pin"], pad.LT, tAct and L["Exit"] or L["Tour"], pad.B, L["Exit"]))
         scrollHintFS:Show()
     elseif showPadHint then
         local sc = GetTrackerShortcutLabel(18)
-        if needsScroll then
-            scrollHintFS:SetText(string.format("|cff00ff96%s|r Focus  |cff667788(more quests)|r", sc))
-        else
-            scrollHintFS:SetText(string.format("|cff00ff96%s|r Focus Quests", sc))
-        end
+        scrollHintFS:SetText(string.format("|cff00ff96%s|r %s", sc, ns.L["Focus"]))
         scrollHintFS:Show()
     elseif needsScroll then
-        scrollHintFS:SetText("Scroll Mouse Wheel for more")
+        scrollHintFS:SetText(ns.L["Scroll Mouse Wheel for more"])
         scrollHintFS:Show()
     else
         scrollHintFS:Hide()

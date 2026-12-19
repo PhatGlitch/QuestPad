@@ -846,7 +846,7 @@ local function EnsureMainFrame()
     titleFS:SetWidth(240)
     titleFS:SetJustifyH("LEFT")
     ns.ClampFontString(titleFS, true)
-    titleFS:SetText("Dungeon Atlas")
+    titleFS:SetText(ns.L["Dungeon Atlas"])
     f.titleFS = titleFS
 
     local subFS = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -887,7 +887,7 @@ local function EnsureMainFrame()
     ns.ApplyBackdropStyle(pinEntBtn, ns.BACKDROP_CLASSIC_CARD, 0.10, 0.22, 0.30, 0.95, 0.30, 0.78, 0.95, 0.9)
     local pinEntTxt = pinEntBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     pinEntTxt:SetPoint("CENTER", 0, 0)
-    pinEntTxt:SetText("|cff4fd1ffPin Entrance|r")
+    pinEntTxt:SetText("|cff4fd1ff" .. ns.L["Pin Entrance"] .. "|r")
     pinEntBtn:SetScript("OnClick", function()
         if currentDungeon and currentDungeon.entrance and ns.QuestData and ns.QuestData.PinWaypoint then
             local ent = currentDungeon.entrance
@@ -909,7 +909,7 @@ local function EnsureMainFrame()
     ns.ApplyBackdropStyle(activeChipBtn, ns.BACKDROP_CLASSIC_CARD, 0.16, 0.11, 0.26, 0.95, 0.68, 0.45, 0.95, 0.9)
     local activeChipTxt = activeChipBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     activeChipTxt:SetPoint("CENTER", 0, 0)
-    activeChipTxt:SetText("My Quests")
+    activeChipTxt:SetText(ns.L["My Quests"])
     activeChipBtn:SetScript("OnClick", function()
         local list = ns.DungeonData and ns.DungeonData.GetAll() or {}
         if #list == 0 then return end
@@ -970,7 +970,7 @@ local function EnsureMainFrame()
     ns.ApplyBackdropStyle(overlayBtn, ns.BACKDROP_CLASSIC_CARD, 0.11, 0.19, 0.24, 0.95, 0.30, 0.78, 0.72, 0.90)
     local overlayTxt = overlayBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     overlayTxt:SetPoint("CENTER", 0, 0)
-    overlayTxt:SetText("|cff00ff96Overlay|r")
+    overlayTxt:SetText("|cff00ff96" .. ns.L["Overlay"] .. "|r")
     overlayBtn:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         DungeonMap.ToggleCompact()
@@ -1028,7 +1028,7 @@ local function EnsureMainFrame()
     sideQuestTab:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 6, -6)
     local sideQuestTxt = sideQuestTab:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     sideQuestTxt:SetPoint("CENTER", 0, 0)
-    sideQuestTxt:SetText("Quests & Bosses")
+    sideQuestTxt:SetText(ns.L["Quests & Bosses"])
     sideQuestTab:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         sidebarMode = "QUESTS"
@@ -1043,7 +1043,7 @@ local function EnsureMainFrame()
     sideLootTab:SetPoint("LEFT", sideQuestTab, "RIGHT", 4, 0)
     local sideLootTxt = sideLootTab:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     sideLootTxt:SetPoint("CENTER", 0, 0)
-    sideLootTxt:SetText("|cffffd100Boss Loot|r")
+    sideLootTxt:SetText("|cffffd100" .. ns.L["Boss Loot"] .. "|r")
     sideLootTab:SetScript("OnClick", function()
         ns.PlayClickSound(true)
         sidebarMode = "LOOT"
@@ -1333,7 +1333,7 @@ local function RebuildSidebar(f, snap)
                         if raw.bossName and raw.bossName ~= "" then
                             local pct = (type(raw.dropPct) == "number" and raw.dropPct > 0) and string.format(" (%.1f%%)", raw.dropPct) or ""
                             GameTooltip:AddLine(" ")
-                            GameTooltip:AddLine("|cffd2a4ffDrops from:|r " .. raw.bossName .. pct, 0.90, 0.86, 1.0)
+                            GameTooltip:AddLine("|cffd2a4ff" .. ns.L["Drops from:"] .. "|r " .. raw.bossName .. pct, 0.90, 0.86, 1.0)
                         end
                         if raw.isUpgrade then
                             local upTxt = raw.isTank
@@ -1355,7 +1355,7 @@ local function RebuildSidebar(f, snap)
                         local pad = ns.GetPadIcons(18)
                         GameTooltip:AddLine(pad.A .. " |cff4fd1ffHighlight on map|r", 0.30, 0.82, 1.0)
                     else
-                        GameTooltip:AddLine("Click to highlight on map", 0.30, 0.82, 1.0)
+                        GameTooltip:AddLine(ns.L["Click to highlight on map"], 0.30, 0.82, 1.0)
                     end
                     GameTooltip:Show()
                     if ns.PreviewCard and ns.PreviewCard.ShowForSpawn and type(it.npcId) == "number" and it.npcId > 0 then
@@ -1384,7 +1384,7 @@ local function RebuildSidebar(f, snap)
                             local pad = ns.GetPadIcons(18)
                             GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin to Compass|r", 0.3, 0.85, 1.0)
                         else
-                            GameTooltip:AddLine("|cff4fd1ffClick to Pin to Compass|r", 0.3, 0.85, 1.0)
+                            GameTooltip:AddLine("|cff4fd1ff" .. ns.L["Click to Pin to Compass"] .. "|r", 0.3, 0.85, 1.0)
                         end
                     elseif it.jumpFloor then
                         GameTooltip:AddLine(" ")
@@ -1392,7 +1392,7 @@ local function RebuildSidebar(f, snap)
                             local pad = ns.GetPadIcons(18)
                             GameTooltip:AddLine(pad.A .. " |cff4fd1ffJump to Floor & Pin Quest|r", 0.3, 0.85, 1.0)
                         else
-                            GameTooltip:AddLine("|cff4fd1ffClick to Jump to Floor & Pin Quest|r", 0.3, 0.85, 1.0)
+                            GameTooltip:AddLine("|cff4fd1ff" .. ns.L["Click to Jump to Floor & Pin Quest"] .. "|r", 0.3, 0.85, 1.0)
                         end
                     end
                     GameTooltip:Show()
@@ -1528,7 +1528,7 @@ function DungeonMap.ApplyLayoutMode()
         f.alphaLbl:SetWidth(34)
         f.alphaMinusBtn:SetSize(20, 24)
         f.overlayBtn:SetSize(64, 24)
-        f.overlayTxt:SetText("|cff00ff96Overlay|r")
+        f.overlayTxt:SetText("|cff00ff96" .. ns.L["Overlay"] .. "|r")
         f.tabBar:SetSize(curMapW, 24)
         f.mapFrame:SetSize(curMapW, curMapH)
         f.hintBox:Show()
@@ -1704,10 +1704,10 @@ local function UpdateWorldMapButtonLabel()
     if ns.IsGamepadActive() then
         local pad = ns.GetPadIcons(16)
         worldMapBtn:SetWidth(134)
-        worldMapBtn._lbl:SetText(string.format("%s |cffd2a4ffDungeon Map|r", pad.RS or "R3"))
+        worldMapBtn._lbl:SetText(string.format("%s |cffd2a4ff%s|r", pad.RS or "R3", ns.L["Dungeon Map"]))
     else
         worldMapBtn:SetWidth(118)
-        worldMapBtn._lbl:SetText("|cffd2a4ffDungeon Map|r")
+        worldMapBtn._lbl:SetText("|cffd2a4ff" .. ns.L["Dungeon Map"] .. "|r")
     end
 end
 

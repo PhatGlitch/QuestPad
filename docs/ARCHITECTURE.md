@@ -10,7 +10,7 @@ All modules share one private addon namespace (`local _, ns = ...`) and keep eve
 
 | Layer | Modules | Responsibility |
 | --- | --- | --- |
-| **1. Core** | `Core.lua` | SavedVariables (`QuestPadDB` / `QuestPadCharDB`), secret-value guards (`ns.IsSecret`, `ns.SafeNumber`, `ns.SafeString`), combat-safe gamepad helpers, callback bus, and `/qpad` slash commands. |
+| **1. Localization & Core** | `Locale.lua`, `Locales/*.lua`, `Core.lua` | Auto-locale (`GetLocale()`) + override (`ns.L` / format-safe `ns.LF`, 9 languages), SavedVariables (`QuestPadDB` / `QuestPadCharDB`), secret-value guards (`ns.IsSecret`, `ns.SafeNumber`, `ns.SafeString`), UTF-8 safe truncation, combat-safe gamepad helpers, callback bus, and `/qpad` slash commands. |
 | **2. Quest & Search Data** | `QuestData.lua`, `QuickFind.lua` | Runtime `LibQuestieDB-1.0` queries + `C_QuestLog` fallback, 40 Hz reused `GetPlayerPosition()` cache, permanent `uiMapId -> name` cache, and 1-tap town/NPC/rare search. |
 | **3. Navigation Engine** | `NavTransitData.lua`, `NavRoadData.lua`, `NavTerrainEK.lua`, `NavTerrainKal.lua`, `NavTerrain.lua`, `QuestNavGuides.lua`, `NavRouter.lua`, `QuestTour.lua` | Unified road graph + lazy-decompressed 8-yard 3D Recast/Detour cliff/slope navmesh (48-tile LRU cache, ~240 KB RAM) + multimodal A\* (`Safe` vs `Fast`, strict head-to-head walk-vs-transit verification) + 2-opt TSP Zone Tour. |
 | **4. HUD & Tooltips** | `PreviewCard.lua`, `Tooltips.lua`, `Compass.lua`, `Tracker.lua`, `PartyQuests.lua` | 3D mob/NPC preview card, gamepad-aware tooltips, smooth floating compass arrow, D-Pad focusable Quest Tracker & Party Quest HUD, and addon-channel (`QuestPad`) party sync. |
@@ -56,4 +56,5 @@ Every frame pool in QuestPad is **strictly reused** (zero frame/texture creation
 | `/qpad debugtaint` | Toggles verbose taint-block logging and prints the last `ADDON_ACTION_BLOCKED` / `ADDON_ACTION_FORBIDDEN` event if any occurred. |
 | `/qpad flights` | Lists faction/class profile, ready class teleports & Hearthstone bind coordinates, and synced Flight Masters per continent. |
 | `/qpad gps safe` / `fast` | Switches routing mode immediately and invalidates cached routes. |
+| `/qpad lang [code]` | Shows active locale or switches UI language (`auto`, `enUS`, `zhCN`, `zhTW`, `deDE`, `frFR`, `esES`, `ruRU`, `koKR`, `ptBR`). |
 | `/qpad reset` | Resets all movable QuestPad HUD frames back to default positions. |

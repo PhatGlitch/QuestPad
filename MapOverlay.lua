@@ -2095,16 +2095,16 @@ local function RefreshWorldMap()
                         if not d or not GameTooltip then return end
                         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                         GameTooltip:ClearLines()
-                        GameTooltip:AddLine(string.format("|cff00ff96Tour Stop #%d|r%s", d.stopNum or 1, d.isCurrent and " (Active)" or ""), 0, 1, 0.59)
+                        GameTooltip:AddLine(string.format("|cff00ff96%s|r%s", ns.LF("Tour Stop #%d", d.stopNum or 1), d.isCurrent and " (Active)" or ""), 0, 1, 0.59)
                         GameTooltip:AddLine(d.title or "Quest Stop", 1, 1, 1)
                         if d.isPartyShared then
-                            GameTooltip:AddLine("|cffb49bffShared with Party|r", 0.72, 0.58, 1.0)
+                            GameTooltip:AddLine("|cffb49bff" .. ns.L["Shared with Party"] .. "|r", 0.72, 0.58, 1.0)
                         end
                         if ns.IsGamepadActive() then
                             local pad = ns.GetPadIcons(18)
-                            GameTooltip:AddLine(pad.A .. " |cff4fd1ffPin This Tour Stop|r", 0.31, 0.82, 1.0)
+                            GameTooltip:AddLine(pad.A .. " |cff4fd1ff" .. ns.L["Pin This Tour Stop"] .. "|r", 0.31, 0.82, 1.0)
                         else
-                            GameTooltip:AddLine("|cff4fd1ffClick to Pin This Tour Stop|r", 0.31, 0.82, 1.0)
+                            GameTooltip:AddLine("|cff4fd1ff" .. ns.L["Pin This Tour Stop"] .. "|r", 0.31, 0.82, 1.0)
                         end
                         GameTooltip:Show()
                     end)
@@ -3546,7 +3546,9 @@ local function UpdateTaxiFlightHighlight()
     local isFast = (rec.mode == "FAST")
     local r, g, b = isFast and 1.00 or 0.08, isFast and 0.86 or 0.98, isFast and 0.20 or 0.68
     local hex = isFast and "|cffffd100" or "|cff00ff96"
-    local pillText = string.format("%sGPS: Fly Here|r |cffc8d6e5(%s)|r", hex, rec.etaText or "")
+    local pillText = string.format("%s%s|r |cffc8d6e5(%s)|r", hex, ns.L["GPS: Fly Here"], rec.etaText or "")
+    local locTaxiInfo = (rec.toTaxi and ns.NavRouter.GetLocalizedTaxiInfo) and ns.NavRouter.GetLocalizedTaxiInfo(rec.toTaxi) or nil
+    local locNormName = (locTaxiInfo and locTaxiInfo.norm and locTaxiInfo.norm ~= "") and locTaxiInfo.norm or nil
 
     local function PlaceMarker(parentFrame, anchorObj, offX, offY, flipBelow)
         local m = EnsureTaxiMarker(parentFrame)
@@ -3584,7 +3586,7 @@ local function UpdateTaxiFlightHighlight()
             if tStr == "REACHABLE" then
                 local okName, rawName = pcall(TaxiNodeName, i)
                 local nm = okName and ns.NavRouter.NormTaxiName(ns.SafeString(rawName, "")) or ""
-                if nm == rec.normToName then
+                if nm ~= "" and (nm == rec.normToName or (locNormName and nm == locNormName)) then
                     local btn = _G["TaxiButton" .. i]
                     local flipBelow = false
                     if type(TaxiNodePosition) == "function" then

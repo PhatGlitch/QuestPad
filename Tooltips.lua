@@ -391,7 +391,7 @@ local function OnUnitTooltip(tooltip, data)
                     if activeQ and activeQ.isComplete and not TooltipAlreadyHas(tooltip, activeQ.title) then
                         local _, xp = ns.QuestData.GetQuestXP(qid)
                         local xpTag = (xp and xp > 0) and (" |cff8899aa(+" .. ns.QuestData.FormatXP(xp) .. ")|r") or ""
-                        tooltip:AddLine(string.format("|cff00ff96[?] Turn in:|r [%d] %s%s", activeQ.level or 0, activeQ.title, xpTag))
+                        tooltip:AddLine(string.format("|cff00ff96[?] %s|r [%d] %s%s", ns.L["Turn in:"], activeQ.level or 0, activeQ.title, xpTag))
                         AddQuestSubDetails(qid, "TURNIN")
                         addedHeader = true
                     end
@@ -501,7 +501,7 @@ local function OnItemTooltip(tooltip, data)
             end
         end
         if hasAnyRateOrQuest then
-            tooltip:AddLine("|cff4fd1ffQuestPad Drop Rates:|r", 0.31, 0.82, 1.0)
+            tooltip:AddLine("|cff4fd1ff" .. ns.L["QuestPad Drop Rates:"] .. "|r", 0.31, 0.82, 1.0)
             for i = 1, #topSources do
                 local src = topSources[i]
                 local lvPart = (src.levelText and src.levelText ~= "") and (" |cff8899aa(" .. src.levelText .. (src.rankLabel ~= "" and (" " .. src.rankLabel) or "") .. ")|r") or ""

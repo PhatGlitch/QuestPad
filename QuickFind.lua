@@ -30,7 +30,18 @@ local PRESET_DEFS = {
 }
 
 function QuickFind.GetPresets()
-    return PRESET_DEFS
+    local L = ns.L
+    local out = {}
+    for i = 1, #PRESET_DEFS do
+        local p = PRESET_DEFS[i]
+        out[i] = {
+            key = p.key,
+            label = L[p.label],
+            color = p.color,
+            desc = p.desc,
+        }
+    end
+    return out
 end
 
 local function GetLib()
@@ -202,8 +213,12 @@ local function EnsureServiceIndex()
     local F_AUCTION = flagsEnum.AUCTIONEER or 4096
     local F_FLIGHT  = flagsEnum.FLIGHT_MASTER or 8
 
-    local _, classToken = (type(UnitClass) == "function") and UnitClass("player") or nil, nil
+    local locClassName, classToken = nil, nil
+    if type(UnitClass) == "function" then
+        locClassName, classToken = UnitClass("player")
+    end
     local classPat = classToken and CLASS_TRAINER_PATTERNS[classToken] or nil
+    local locClassLow = (type(locClassName) == "string" and locClassName ~= "") and string.lower(locClassName) or nil
 
     local okIds, npcIds = pcall(lib.Npc.GetAllIds)
     if okIds and type(npcIds) == "table" then
@@ -273,7 +288,9 @@ local function EnsureServiceIndex()
                                     addedSvc = addedSvc or "FLIGHT"
                                 end
                                 if HasFlag(flags, F_TRAINER) then
-                                    if classPat and string.find(subLow, classPat, 1, true) then
+                                    local isMyClass = (classPat and string.find(subLow, classPat, 1, true))
+                                        or (locClassLow and string.find(subLow, locClassLow, 1, true))
+                                    if isMyClass then
                                         serviceBuckets.CLASS[#serviceBuckets.CLASS + 1] = entry
                                         addedSvc = addedSvc or "CLASS"
                                     elseif MatchesAnyPattern(subLow, PROF_TRAINER_PATTERNS) then

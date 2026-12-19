@@ -129,18 +129,18 @@ local function UpdateCompassDisplay(target, playerPos)
         if isArrived then
             distFS:SetText((floorRel.dir == "UP") and "|cff00ff96▲ UP!|r" or "|cffffb84d▼ DN!|r")
         elseif not target.sameContinent then
-            distFS:SetText("|cff8899aaFar|r")
+            distFS:SetText("|cff8899aa" .. ns.L["Far"] .. "|r")
         else
             distFS:SetText(fArrow .. "|cffffffff" .. ns.FormatYards(target.dist) .. "|r")
         end
     elseif isArrived then
         if needEnterCave then
-            distFS:SetText("|cffffbe44Below!|r")
+            distFS:SetText("|cffffbe44" .. ns.L["Below!"] .. "|r")
         else
-            distFS:SetText("|cff00ff96Here!|r")
+            distFS:SetText("|cff00ff96" .. ns.L["Here!"] .. "|r")
         end
     elseif not target.sameContinent then
-        distFS:SetText("|cff8899aaFar|r")
+        distFS:SetText("|cff8899aa" .. ns.L["Far"] .. "|r")
     else
         distFS:SetText("|cffffffff" .. ns.FormatYards(target.dist) .. "|r")
     end
@@ -150,17 +150,18 @@ local function UpdateCompassDisplay(target, playerPos)
         sub = target.zoneName
     end
     if target.isEscort then
-        sub = (sub ~= "" and ("|cffffa834[Escort]|r " .. sub)) or "|cffffa834[Escort]|r"
+        local escTag = "|cffffa834[" .. ns.L["Escort"] .. "]|r"
+        sub = (sub ~= "" and (escTag .. " " .. sub)) or escTag
     end
     if floorRel then
-        local fTag = (floorRel.dir == "UP") and "|cff00ff96▲ Upstairs|r" or "|cffffb84d▼ Lower Floor|r"
+        local fTag = (floorRel.dir == "UP") and ("|cff00ff96▲ " .. ns.L["Upstairs"] .. "|r") or ("|cffffb84d▼ " .. ns.L["Lower Floor"] .. "|r")
         sub = (sub ~= "" and (fTag .. " • " .. sub)) or fTag
     elseif needEnterCave then
-        sub = "|cffffbe44Enter Cave / Below|r • " .. sub
+        sub = "|cffffbe44" .. ns.L["Enter Cave / Below"] .. "|r • " .. sub
     elseif needGoOutside then
-        sub = "|cff4fd1ffExit Outside|r • " .. sub
+        sub = "|cff4fd1ff" .. ns.L["Exit Outside"] .. "|r • " .. sub
     elseif isArrived and playerIndoors then
-        sub = (sub ~= "" and (sub .. " • |cff8899aaCheck above/below|r")) or "|cff8899aaCheck above/below|r"
+        sub = (sub ~= "" and (sub .. " • |cff8899aa" .. ns.L["Check above/below"] .. "|r")) or ("|cff8899aa" .. ns.L["Check above/below"] .. "|r")
     elseif target.loc and ns.QuestData and ns.QuestData.FormatLocationTag then
         local locTag = ns.QuestData.FormatLocationTag(target.loc)
         if locTag ~= "" then
@@ -194,7 +195,7 @@ local function UpdateCompassDisplay(target, playerPos)
             end
         end
         local isSafe = (cachedRoute.mode ~= "FAST")
-        gpsModeTxt:SetText(isSafe and "|cff00ff96Safe|r" or "|cffffd100Fast|r")
+        gpsModeTxt:SetText(isSafe and ("|cff00ff96" .. ns.L["Safe"] .. "|r") or ("|cffffd100" .. ns.L["Fast"] .. "|r"))
         gpsModeBtn:Show()
     else
         if frame:GetHeight() ~= 54 then
@@ -396,7 +397,7 @@ local function CreateCompassFrame()
             if cachedTarget.kind == "PICKUP" then
                 GameTooltip:AddLine("|cffffa834Escort Quest:|r NPC may be away if another player is escorting them", 1.0, 0.72, 0.28, true)
             else
-                GameTooltip:AddLine("|cffffa834Escort Quest|r", 1.0, 0.72, 0.28)
+                GameTooltip:AddLine("|cffffa834" .. ns.L["Escort Quest"] .. "|r", 1.0, 0.72, 0.28)
             end
         end
         if cachedTarget.loc and ns.QuestData and ns.QuestData.FormatLocationTooltipLine then
@@ -407,7 +408,7 @@ local function CreateCompassFrame()
         end
         if cachedRoute and cachedRoute.legs and #cachedRoute.legs > 0 then
             GameTooltip:AddLine(" ", 1, 1, 1)
-            local mLbl = (cachedRoute.mode == "SAFE") and "|cff00ff96Safest / Common-Sense|r" or "|cffffd100Shortest / Fastest|r"
+            local mLbl = (cachedRoute.mode == "SAFE") and ("|cff00ff96" .. ns.L["Path: Safest / Common-Sense"] .. "|r") or ("|cffffd100" .. ns.L["Path: Shortest / Fastest"] .. "|r")
             local etaSuffix = (cachedRoute.etaText and cachedRoute.etaText ~= "") and ("  |cffffffffETA " .. cachedRoute.etaText .. "|r") or ""
             GameTooltip:AddLine("GPS Route (" .. mLbl .. ")" .. etaSuffix .. ":", 0.31, 0.85, 1.0)
             for li = 1, math.min(#cachedRoute.legs, 6) do
@@ -437,7 +438,7 @@ local function CreateCompassFrame()
             if cachedRoute.compare then
                 local cmp = cachedRoute.compare
                 GameTooltip:AddLine(" ", 1, 1, 1)
-                GameTooltip:AddLine("|cff4fd1ffRoute Comparison:|r", 0.31, 0.82, 1.0)
+                GameTooltip:AddLine("|cff4fd1ff" .. ns.L["Route Comparison:"] .. "|r", 0.31, 0.82, 1.0)
                 local costTxt = (cmp.estCopper and cmp.estCopper > 0) and (" (~" .. ns.FormatCopper(cmp.estCopper) .. ")") or " (|cff00ff96Free|r)"
                 local actEta = (ns.NavRouter and ns.NavRouter.FormatETA and ns.NavRouter.FormatETA(cmp.activeSec)) or (cachedRoute.etaText or "")
                 GameTooltip:AddLine(string.format("  |cff00ff96Active:|r %s — %s%s", cmp.activeKind or "Route", actEta, costTxt), 0.92, 0.96, 1.0)
@@ -540,7 +541,7 @@ local function CreateCompassFrame()
     ns.ApplyBackdropStyle(gpsModeBtn, ns.BACKDROP_CLASSIC_CARD, 0.08, 0.13, 0.20, 0.95, 0.30, 0.65, 0.85, 0.85)
     gpsModeTxt = gpsModeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     gpsModeTxt:SetPoint("CENTER", 0, 0)
-    gpsModeTxt:SetText("|cff00ff96Safe|r")
+    gpsModeTxt:SetText("|cff00ff96" .. ns.L["Safe"] .. "|r")
     gpsModeBtn:SetScript("OnClick", function()
         if ns.NavRouter and ns.NavRouter.SetMode then
             ns.PlayClickSound(true)

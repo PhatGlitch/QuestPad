@@ -424,7 +424,7 @@ local function PopulateTooltipCard(card, role, roleColor, nameText, subText, npc
     ns.ApplyBackdropStyle(card, ns.BACKDROP_CLASSIC_CARD, 0.04, 0.05, 0.08, bgA, r, g, b, 0.85)
     card.stripe:SetColorTexture(r, g, b, 0.95)
     card.roleFS:SetTextColor(r, g, b, 1.0)
-    card.roleFS:SetText(role or "QUEST PREVIEW")
+    card.roleFS:SetText(ns.L[role or "QUEST PREVIEW"])
     card.nameFS:SetText(ns.SafeString(nameText, ""))
     card.subFS:SetText(ns.SafeString(subText, ""))
 
@@ -530,7 +530,7 @@ function PreviewCard.ShowForSpawn(anchorTooltip, spawnData)
     if spawnData.rankLabel and spawnData.rankLabel ~= "" then
         sub = (sub ~= "" and (sub .. " " .. spawnData.rankLabel)) or spawnData.rankLabel
     end
-    if sub == "" and isObj then sub = "Interactive Object" end
+    if sub == "" and isObj then sub = ns.L["Interactive Object"] end
 
     local displayName = spawnData.npcName or spawnData.name or "Quest Target"
     local npcId = (not isObj and type(spawnData.npcId) == "number" and spawnData.npcId > 0) and spawnData.npcId or nil
@@ -685,7 +685,9 @@ local function EnhanceNativeMapQuestTooltipBody(tooltip, qid, isComp, kindHint)
         or TooltipHasText(tooltip, "Heads up:")
         or TooltipHasText(tooltip, "Escort Quest")
         or TooltipHasText(tooltip, "Follows:")
+        or TooltipHasText(tooltip, ns.L["Follows:"])
         or TooltipHasText(tooltip, "Leads to:")
+        or TooltipHasText(tooltip, ns.L["Leads to:"])
         or TooltipHasText(tooltip, "Location:")
     if ns.QuestData and not alreadyEnhanced then
         local intel = ns.QuestData.GetQuestIntel and ns.QuestData.GetQuestIntel(qid) or nil
@@ -736,11 +738,11 @@ local function EnhanceNativeMapQuestTooltipBody(tooltip, qid, isComp, kindHint)
             end
             if intel.prevNames and #intel.prevNames > 0 then
                 EnsureSpacer()
-                tooltip:AddLine("|cff8899aaFollows:|r " .. table.concat(intel.prevNames, ", "), 0.78, 0.84, 0.90, true)
+                tooltip:AddLine("|cff8899aa" .. ns.L["Follows:"] .. "|r " .. table.concat(intel.prevNames, ", "), 0.78, 0.84, 0.90, true)
             end
             if intel.nextName and intel.nextName ~= "" then
                 EnsureSpacer()
-                tooltip:AddLine("|cff8899aaLeads to:|r " .. intel.nextName, 0.78, 0.84, 0.90, true)
+                tooltip:AddLine("|cff8899aa" .. ns.L["Leads to:"] .. "|r " .. intel.nextName, 0.78, 0.84, 0.90, true)
             end
             if ns.QuestData and ns.QuestData.GetLocationContext and ns.QuestData.FormatLocationTooltipLine then
                 local mapId = (WorldMapFrame and type(WorldMapFrame.GetMapID) == "function") and ns.SafeNumber(WorldMapFrame:GetMapID(), 0) or 0
