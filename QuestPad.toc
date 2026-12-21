@@ -11,7 +11,7 @@
 ## Notes-koKR: 게임패드 최적화 WoW: Forever 퀘스트 도우미: 위성 지형 지도, 3D GPS 내비게이션, 지역 투어, 빠른 찾기 및 던전 도감.
 ## Notes-ptBR: Companheiro de missões para controle em WoW: Forever: mapa satélite, GPS 3D, rota de zona, busca rápida e atlas de masmorras.
 ## Author: PhatGlitch
-## Version: 1.1.4
+## Version: 1.1.5
 ## License: GPL-3.0-or-later
 ## X-License: GPL-3.0-or-later
 ## X-Curse-Project-ID: 1840923

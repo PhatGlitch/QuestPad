@@ -5,6 +5,8 @@ ns.Tracker = Tracker
 
 local frame = nil
 local headerTitle = nil
+local headerDiv = nil
+local collapseBtn = nil
 local hubBtn = nil
 local tourBtn = nil
 local tourBtnFS = nil
@@ -22,6 +24,8 @@ local focusEnteredAt = 0
 local focusIdx = 1
 local visibleRowCount = 0
 local lastTotalQuests = 0
+local lastInInstance = nil
+local instanceAutoCollapsed = false
 local MAX_ROW_POOL = 45
 local MAX_VIEWPORT_H = 310
 local tickerElapsed = 0
@@ -249,9 +253,40 @@ local function CreateTrackerFrame()
     hdr:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -4)
     hdr:SetHeight(20)
 
+    collapseBtn = CreateFrame("Button", nil, hdr)
+    collapseBtn:SetSize(20, 18)
+    collapseBtn:SetPoint("RIGHT", hdr, "RIGHT", 0, 0)
+    local colBg = collapseBtn:CreateTexture(nil, "BACKGROUND")
+    colBg:SetAllPoints(collapseBtn)
+    colBg:SetColorTexture(0.14, 0.18, 0.26, 0.88)
+    local colFS = collapseBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    colFS:SetPoint("CENTER", collapseBtn, "CENTER", 0, 0)
+    colFS:SetText("-")
+    collapseBtn.fs = colFS
+    collapseBtn:SetScript("OnClick", function()
+        Tracker.ToggleCollapsed()
+    end)
+    collapseBtn:SetScript("OnEnter", function(self)
+        if hoverBorder then hoverBorder:Show() end
+        if GameTooltip then
+            local isMin = ns.db and ns.db.tracker and ns.db.tracker.collapsed
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:AddLine(isMin and ns.L["Expand Tracker"] or ns.L["Minimize Tracker"], 0.31, 0.82, 1.0)
+            if ns.IsGamepadActive() then
+                local pad = ns.GetPadIcons(18)
+                GameTooltip:AddLine(pad.RS .. " " .. ns.L["Minimize Tracker"] .. " (" .. ns.L["Focus"] .. ")", 0.85, 0.85, 0.85, true)
+            end
+            GameTooltip:Show()
+        end
+    end)
+    collapseBtn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+        if hoverBorder and frame and not frame:IsMouseOver() and not isFocused then hoverBorder:Hide() end
+    end)
+
     hubBtn = CreateFrame("Button", nil, hdr)
-    hubBtn:SetSize(44, 18)
-    hubBtn:SetPoint("RIGHT", hdr, "RIGHT", 0, 0)
+    hubBtn:SetSize(38, 18)
+    hubBtn:SetPoint("RIGHT", collapseBtn, "LEFT", -4, 0)
     local hubBg = hubBtn:CreateTexture(nil, "BACKGROUND")
     hubBg:SetAllPoints(hubBtn)
     hubBg:SetColorTexture(0.14, 0.22, 0.30, 0.85)
@@ -267,7 +302,7 @@ local function CreateTrackerFrame()
     end)
 
     local padFocusBtn = CreateFrame("Button", nil, hdr)
-    padFocusBtn:SetSize(40, 18)
+    padFocusBtn:SetSize(34, 18)
     padFocusBtn:SetPoint("RIGHT", hubBtn, "LEFT", -4, 0)
     local pfBg = padFocusBtn:CreateTexture(nil, "BACKGROUND")
     pfBg:SetAllPoints(padFocusBtn)
@@ -310,7 +345,7 @@ local function CreateTrackerFrame()
     end)
 
     tourBtn = CreateFrame("Button", nil, hdr)
-    tourBtn:SetSize(38, 18)
+    tourBtn:SetSize(34, 18)
     tourBtn:SetPoint("RIGHT", padFocusBtn, "LEFT", -4, 0)
     tourBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     tourBtnBg = tourBtn:CreateTexture(nil, "BACKGROUND")
@@ -377,6 +412,7 @@ local function CreateTrackerFrame()
     div:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -26)
     div:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -26)
     div:SetColorTexture(0.31, 0.82, 1.0, 0.30)
+    headerDiv = div
 
     hoverBorder = CreateFrame("Frame", nil, f, "BackdropTemplate")
     hoverBorder:SetPoint("TOPLEFT", f, "TOPLEFT", -1, 1)
@@ -604,6 +640,8 @@ local function CreateTrackerFrame()
                 ns.QuestTour.Start()
                 Tracker.Refresh()
             end
+        elseif button == "PADRSTICK" then
+            Tracker.ToggleCollapsed()
         else
             handled = false
         end
@@ -661,13 +699,15 @@ local function CreateTrackerFrame()
                 TryRegisterNativeHudFocus()
             end
             -- Only rebuild distance text when the player actually moved (> 3 yd) or changed map;
-            -- quest/pin/tour changes already call Tracker.Refresh() directly via events!
-            local pp = ns.QuestData and ns.QuestData.GetPlayerPosition and ns.QuestData.GetPlayerPosition() or nil
-            local px, py, pm = pp and pp.worldX, pp and pp.worldY, pp and pp.uiMapId
-            if pm ~= lastTickMap or not lastTickX or not px or not py
-                or ((px - lastTickX) * (px - lastTickX) + (py - lastTickY) * (py - lastTickY)) >= 9.0 then
-                lastTickX, lastTickY, lastTickMap = px, py, pm
-                Tracker.Refresh()
+            -- skip completely when tracker is minimized (0 wasted CPU in dungeons!).
+            if not (ns.db and ns.db.tracker and ns.db.tracker.collapsed) then
+                local pp = ns.QuestData and ns.QuestData.GetPlayerPosition and ns.QuestData.GetPlayerPosition() or nil
+                local px, py, pm = pp and pp.worldX, pp and pp.worldY, pp and pp.uiMapId
+                if pm ~= lastTickMap or not lastTickX or not px or not py
+                    or ((px - lastTickX) * (px - lastTickX) + (py - lastTickY) * (py - lastTickY)) >= 9.0 then
+                    lastTickX, lastTickY, lastTickMap = px, py, pm
+                    Tracker.Refresh()
+                end
             end
         end
 
@@ -740,9 +780,57 @@ function Tracker.IsFocused()
     return isFocused and true or false
 end
 
+function Tracker.ToggleCollapsed(forceState)
+    if not (ns.db and ns.db.tracker) then return end
+    local nextState
+    if forceState ~= nil then
+        nextState = forceState and true or false
+    else
+        nextState = not ns.db.tracker.collapsed
+    end
+    ns.db.tracker.collapsed = nextState
+    instanceAutoCollapsed = false
+    ns.PlayClickSound(not nextState)
+    if nextState and isFocused then
+        Tracker.SetFocus(false)
+        return
+    end
+    Tracker.Refresh()
+end
+
+function Tracker.SyncInstanceCollapse(fromSetting)
+    if not (ns.db and ns.db.tracker) then return end
+    local inInst = (ns.QuestData and ns.QuestData.IsInInstanceMap) and ns.QuestData.IsInInstanceMap() or false
+    if ns.db.tracker.autoCollapseInInstances then
+        if inInst and (lastInInstance ~= true or fromSetting) then
+            if not ns.db.tracker.collapsed then
+                ns.db.tracker.collapsed = true
+                instanceAutoCollapsed = true
+                if isFocused then
+                    Tracker.SetFocus(false)
+                end
+            end
+        elseif (not inInst) and instanceAutoCollapsed then
+            ns.db.tracker.collapsed = false
+            instanceAutoCollapsed = false
+        end
+    else
+        if instanceAutoCollapsed then
+            ns.db.tracker.collapsed = false
+            instanceAutoCollapsed = false
+        end
+    end
+    lastInInstance = inInst
+    Tracker.Refresh()
+end
+
 function Tracker.SetFocus(active)
     if active and (ns.InCombat() or not frame or not frame:IsShown()) then
         active = false
+    end
+    if active and ns.db and ns.db.tracker and ns.db.tracker.collapsed then
+        ns.db.tracker.collapsed = false
+        instanceAutoCollapsed = false
     end
     isFocused = active and true or false
     if isFocused and ns.PartyQuests and ns.PartyQuests.IsFocused and ns.PartyQuests.IsFocused() then
@@ -804,6 +892,27 @@ function Tracker.Refresh()
         return
     end
 
+    if collapseBtn and collapseBtn.fs then
+        collapseBtn.fs:SetText(cfg.collapsed and "+" or "-")
+    end
+
+    if cfg.collapsed then
+        headerTitle:SetText(string.format("|cff4fd1ffQuestPad|r |cff8899aa(%d)|r", total))
+        if headerDiv then headerDiv:Hide() end
+        if scrollFrame then scrollFrame:Hide() end
+        if scrollHintFS then scrollHintFS:Hide() end
+        if focusHighlight then focusHighlight:Hide() end
+        frame:SetHeight(28)
+        frame:Show()
+        if ns.PartyQuests and ns.PartyQuests.UpdatePosition then
+            ns.PartyQuests.UpdatePosition()
+        end
+        return
+    end
+
+    if headerDiv then headerDiv:Show() end
+    if scrollFrame then scrollFrame:Show() end
+
     -- Build display order: pinned quest first (if any), then closest quests
     local pinnedId = ns.QuestData.GetPinnedQuestId()
     local ordered = {}
@@ -829,7 +938,7 @@ function Tracker.Refresh()
     local limit = expanded and math.min(MAX_ROW_POOL, #ordered) or math.min(pageSize, #ordered)
     visibleRowCount = limit
 
-    headerTitle:SetText(string.format("|cff4fd1ffQuestPad|r |cff8899aa(%d active)|r", total))
+    headerTitle:SetText(string.format("|cff4fd1ffQuestPad|r |cff8899aa(%d)|r", total))
 
     local yOff = -2
     for i = 1, MAX_ROW_POOL do
@@ -1031,6 +1140,15 @@ end
 ns.RegisterCallback("PLAYER_LOGIN", function()
     CreateTrackerFrame()
     Tracker.ApplySettings()
+    Tracker.SyncInstanceCollapse()
+end)
+
+ns.RegisterEvent("PLAYER_ENTERING_WORLD", function()
+    Tracker.SyncInstanceCollapse()
+end)
+
+ns.RegisterEvent("ZONE_CHANGED_NEW_AREA", function()
+    Tracker.SyncInstanceCollapse()
 end)
 
 ns.RegisterCallback("QUESTDATA_UPDATED", function()

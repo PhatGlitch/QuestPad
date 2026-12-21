@@ -1547,7 +1547,7 @@ end
 local function BuildSettingsTab(panel)
     local scrollOuter, content = CreateScrollArea(panel, 650, 422, 4)
     scrollOuter:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -4)
-    content:SetHeight(1296)
+    content:SetHeight(1324)
 
     local refreshers = {}
     local function AddRefresh(fn) table.insert(refreshers, fn) end
@@ -1684,7 +1684,7 @@ local function BuildSettingsTab(panel)
         function() ns.db.tracker.maxQuests = ns.Clamp((ns.db.tracker.maxQuests or 6) + 1, 2, 10); ns.Tracker.Refresh() end))
 
     -- Card 3 (Bottom-Left): Compass, Tracker, Party Box & Questie Coexistence
-    local c3 = CreateCard(content, 298, 322, "Compass, Trackers & Party")
+    local c3 = CreateCard(content, 298, 348, "Compass, Trackers & Party")
     c3:SetPoint("TOPLEFT", c1, "BOTTOMLEFT", 0, -8)
 
     local c3Boxes = {
@@ -1703,6 +1703,12 @@ local function BuildSettingsTab(panel)
         { "Show QuestPad Quest Tracker",
           function() return ns.db.tracker.enabled end,
           function(v) ns.db.tracker.enabled = v; ns.Tracker.ApplySettings(); ns.QuestData.ApplyTrackerCoexistence() end },
+        { "Auto-Minimize Tracker in Dungeons",
+          function() return ns.db.tracker.autoCollapseInInstances == true end,
+          function(v)
+              ns.db.tracker.autoCollapseInInstances = v
+              if ns.Tracker and ns.Tracker.SyncInstanceCollapse then ns.Tracker.SyncInstanceCollapse(true) end
+          end },
         { "Lock Tracker Position",
           function() return ns.db.tracker.locked end,
           function(v) ns.db.tracker.locked = v end },

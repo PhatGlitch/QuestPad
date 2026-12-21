@@ -3,7 +3,7 @@ local addonName, ns = ...
 _G.QuestPad = ns
 ns.addonName = addonName
 ns.displayName = "|cff4fd1ffQuestPad|r"
-ns.version = "1.1.4"
+ns.version = "1.1.5"
 
 -- WoW Keybinding / Gamepad Binding Labels (Bindings.xml)
 function ns.RefreshBindingLabels()
@@ -848,6 +848,8 @@ ns.DEFAULT_DB = {
     tracker = {
         enabled = true,
         locked = false,
+        collapsed = false,
+        autoCollapseInInstances = false,
         scale = 1.0,
         alpha = 0.88,
         maxQuests = 6,
@@ -1447,6 +1449,17 @@ SlashCmdList["QUESTPAD"] = function(msg)
             ns.db.tracker.locked = not ns.db.tracker.locked
             ns.ApplyAllStyles()
             ns.Print("Quest Tracker: " .. (ns.db.tracker.locked and "|cffffcc00Locked|r" or "|cff4fd1ffUnlocked (Drag to Move)|r"))
+        elseif arg == "min" or arg == "minimize" or arg == "collapse" or arg == "toggle" then
+            if ns.Tracker and ns.Tracker.ToggleCollapsed then
+                ns.Tracker.ToggleCollapsed()
+            end
+            ns.Print("Quest Tracker: " .. (ns.db.tracker.collapsed and "|cffffcc00Minimized|r" or "|cff00ff96Expanded|r"))
+        elseif arg == "dungeon" or arg == "dungeons" or arg == "instance" or arg == "instances" or arg == "automin" then
+            ns.db.tracker.autoCollapseInInstances = not ns.db.tracker.autoCollapseInInstances
+            if ns.Tracker and ns.Tracker.SyncInstanceCollapse then
+                ns.Tracker.SyncInstanceCollapse(true)
+            end
+            ns.Print("Auto-Minimize Tracker in Dungeons: " .. (ns.db.tracker.autoCollapseInInstances and "|cff00ff96ON|r" or "|cffffcc00OFF|r"))
         else
             ns.db.tracker.enabled = not ns.db.tracker.enabled
             ns.ApplyAllStyles()
